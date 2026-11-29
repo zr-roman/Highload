@@ -60,7 +60,7 @@ images:
     newTag: a6114505534d
     newName: ghcr.io/zr-roman/ledger-service
   - name: bank-emulator
-    newTag: 17fb5be5f485
+    newTag: 883964ecbf96
     newName: ghcr.io/zr-roman/bank-emulator
   - name: antifraud
     newTag: 4fc44b5104e0
