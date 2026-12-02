@@ -23,7 +23,9 @@ KUSTOMIZATION = "deploy/k8s/kustomization.yaml"
 BUILD_CONTEXT = [".dockerignore"]
 DOTNET_SHARED = ["src/Platform", "src/Contracts", "Directory.Build.props", "Directory.Packages.props"]
 CATALOG = {
-    "payments-api": {"dockerfile": "src/Payments.Api/Dockerfile", "sources": ["src/Payments.Api", *DOTNET_SHARED, *BUILD_CONTEXT]},
+    "payments-api": {"dockerfile": "src/Payments.Api/Dockerfile", "sources": [
+        "src/Payments.Api", "src/antifraud-service/antifraud/antifraud_v1.proto", *DOTNET_SHARED, *BUILD_CONTEXT,
+    ]},
     "ledger-service": {"dockerfile": "src/Ledger.Service/Dockerfile", "sources": ["src/Ledger.Service", *DOTNET_SHARED, *BUILD_CONTEXT]},
     "bank-emulator": {"dockerfile": "src/bank-emulator/Dockerfile", "sources": ["src/bank-emulator", *BUILD_CONTEXT]},
     "antifraud": {"dockerfile": "src/antifraud-service/Dockerfile", "sources": ["src/antifraud-service", *BUILD_CONTEXT]},

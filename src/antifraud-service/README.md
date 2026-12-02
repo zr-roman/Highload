@@ -85,6 +85,34 @@ $body = '{"paymentId":"0192f0c8-0000-7000-8000-000000000001","merchantId":42,"am
 Invoke-RestMethod -Method Post -Uri http://localhost:5400/v1/checks -ContentType "application/json" -Body $body
 ```
 
+### Проверка по gRPC
+
+Для сравнения транспортов запустите антифрод с двумя портами. В PowerShell из корня репозитория:
+
+```powershell
+cd src\antifraud-service
+uv sync --locked
+$env:ANTIFRAUD_GRPC_BIND = "127.0.0.1:5401"
+uv run uvicorn antifraud.main:app --host 127.0.0.1 --port 5400 --workers 1
+```
+
+В другом окне из корня репозитория запустите Payments.Api:
+
+```powershell
+$env:Antifraud__Mode = "Grpc"
+dotnet run --project src\Payments.Api
+```
+
+Оба транспорта используют один Redis, одни правила и общий лимит одновременных проверок. Для сравнения с HTTP задайте
+`$env:Antifraud__Mode = "Http"` и перезапустите только Payments.Api. `Http` — режим по умолчанию. Адрес gRPC задаётся
+через `Antifraud__GrpcAddress` (локально `http://localhost:5401`, в Kubernetes `http://antifraud:5401`).
+Для проверки через `POST /payments` запускайте банк и остальной стенд как в корневом README. Используйте новый
+`Idempotency-Key` для каждого нового платежа. Метрика `payments.antifraud.decisions` показывает исход проверки.
+
+Контракт — [antifraud_v1.proto](antifraud/antifraud_v1.proto), метод `highload.antifraud.v1.Antifraud/CheckPayment`.
+Оба решения, `allow` и `deny`, приходят с успешным статусом RPC. Ошибка входных данных даёт `INVALID_ARGUMENT`,
+отказ Redis — `UNAVAILABLE`, перегрузка — `RESOURCE_EXHAUSTED`. Повтор использует тот же `paymentId`.
+
 ## Тесты и линтер
 
 ```powershell

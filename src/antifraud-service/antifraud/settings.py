@@ -15,6 +15,7 @@ class Settings:
     max_in_flight: int = 8
     redis_sentinels: tuple[tuple[str, int], ...] = ()  # if set, Redis is found through these Sentinels, not redis_url
     redis_master: str = "mymaster"  # the name the Sentinels know the master by
+    grpc_bind: str = ""  # Empty on HTTP-only stands. Use an explicit interface when exposing the second listener.
 
     def __post_init__(self) -> None:
         # 0 is allowed on purpose: every payment is denied, which is how the saga's compensation is tested.
@@ -32,6 +33,7 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
+            grpc_bind=os.environ.get("ANTIFRAUD_GRPC_BIND", ""),
             redis_url=os.environ.get("ANTIFRAUD_REDIS_URL", "redis://127.0.0.1:6379/0"),
             redis_sentinels=parse_sentinels(os.environ.get("ANTIFRAUD_REDIS_SENTINELS", "")),
             redis_master=os.environ.get("ANTIFRAUD_REDIS_MASTER", "mymaster"),

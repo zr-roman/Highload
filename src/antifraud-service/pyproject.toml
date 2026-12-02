@@ -5,6 +5,8 @@ description = "Antifraud check for Payments.Api: allow or deny a payment after t
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
+    "grpcio>=1.85",
+    "grpcio-tools>=1.85",
     "uvicorn[standard]>=0.32",
     "redis>=5.2",
 ]

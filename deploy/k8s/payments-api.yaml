@@ -100,6 +100,8 @@ spec:
             # Port 8000 of the antifraud Service (antifraud.yaml); NetworkPolicy from-payments-api lets this pod in.
             - name: Antifraud__BaseAddress
               value: http://antifraud:8000/
+            - name: Antifraud__GrpcAddress
+              value: http://antifraud:5401
             # The antifraud's budget on this stand: 150 ms an attempt and 400 ms in all, not the 50 and 150 of
             # appsettings.json. Those come from the antifraud's benchmark, with a processor to itself. Here the
             # cluster at 50 payments a second keeps about four of the laptop's eight logical cores busy, and a check

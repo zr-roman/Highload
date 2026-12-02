@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package highload.antifraud.v1;
+option csharp_namespace = "Payments.Api.Antifraud.V1";
+
+import "google/protobuf/timestamp.proto";
+
+service Antifraud {
+  rpc CheckPayment(CheckPaymentRequest) returns (CheckPaymentReply);
+}
+
+message CheckPaymentRequest {
+  string payment_id = 1; // Canonical UUID, shared with the HTTP endpoint and Redis.
+  int64 merchant_id = 2;
+  int64 amount = 3; // Minor currency units.
+  string currency = 4;
+  google.protobuf.Timestamp created_at = 5;
+  // Only merchants with a custom quota have this field; its presence means "large".
+  optional double quota_per_second = 6;
+}
+
+enum Decision {
+  DECISION_UNSPECIFIED = 0;
+  DECISION_ALLOW = 1;
+  DECISION_DENY = 2;
+}
+
+message CheckPaymentReply {
+  string payment_id = 1;
+  Decision decision = 2;
+  double score = 3;
+  repeated string reasons = 4;
+  string model_version = 5;
+}

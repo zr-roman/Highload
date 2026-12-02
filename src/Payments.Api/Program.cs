@@ -105,11 +105,7 @@ if (acquirer.Mode == AcquirerMode.Http)
 else
     builder.Services.AddSingleton<IAcquirer, FakeAcquirer>();
 
-var antifraud = builder.Configuration.GetSection("Antifraud").Get<AntifraudOptions>() ?? new AntifraudOptions();
-if (antifraud.Mode == AntifraudMode.Http)
-    builder.Services.AddHttpAntifraud(builder.Configuration.GetSection("Antifraud"));
-else
-    builder.Services.AddSingleton<IAntifraud, FakeAntifraud>();
+builder.Services.AddAntifraud(builder.Configuration.GetSection("Antifraud"));
 
 builder.Services.AddHealthChecks()
     .AddCheck<PostgresHealthCheck>("postgres", tags: [HealthCheckEndpoints.ReadyTag], timeout: TimeSpan.FromSeconds(2));

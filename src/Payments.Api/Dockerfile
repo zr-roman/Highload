@@ -21,6 +21,7 @@ RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
 COPY src/Contracts/ src/Contracts/
 COPY src/Platform/ src/Platform/
 COPY src/Payments.Api/ src/Payments.Api/
+COPY src/antifraud-service/antifraud/antifraud_v1.proto src/antifraud-service/antifraud/
 # Database/schema.sql goes into the output with the dll (CopyToOutputDirectory in the csproj).
 # -r linux-x64: without a RID, librdkafka.redist (Confluent.Kafka, through Platform) copies its native libraries for
 # every platform into runtimes/, about 110 MB of output instead of about 40.

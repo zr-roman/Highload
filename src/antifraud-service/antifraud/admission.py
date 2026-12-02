@@ -20,6 +20,22 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 CHECKS_PATH = "/v1/checks"
 
 
+class CheckCapacity:
+    """Both listeners use the same counter on the worker's event loop."""
+
+    def __init__(self) -> None:
+        self.in_flight = 0
+
+    def try_enter(self, limit: int) -> bool:
+        if limit and self.in_flight >= limit:
+            return False
+        self.in_flight += 1
+        return True
+
+    def leave(self) -> None:
+        self.in_flight -= 1
+
+
 class AdmissionLimit:
     """Pure ASGI middleware, not BaseHTTPMiddleware: the refusal must cost as little as possible.
 
@@ -27,9 +43,9 @@ class AdmissionLimit:
     per worker process: the event loop is single-threaded, and nothing awaits between the check and the increment.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, capacity: CheckCapacity) -> None:
         self.app = app
-        self.in_flight = 0
+        self.capacity = capacity
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] != CHECKS_PATH:
@@ -38,13 +54,12 @@ class AdmissionLimit:
 
         settings = getattr(scope["app"].state, "settings", None)
         limit = settings.max_in_flight if settings else 0
-        if limit and self.in_flight >= limit:
+        if not self.capacity.try_enter(limit):
             response = JSONResponse(status_code=503, content={"error": "overloaded"})
             await response(scope, receive, send)
             return
 
-        self.in_flight += 1
         try:
             await self.app(scope, receive, send)
         finally:
-            self.in_flight -= 1
+            self.capacity.leave()

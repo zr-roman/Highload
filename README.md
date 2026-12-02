@@ -84,6 +84,8 @@ stateDiagram-v2
    uv sync
    uv run uvicorn antifraud.main:app --host 127.0.0.1 --port 5400 --workers 1
    ```
+   По умолчанию Payments.Api вызывает антифрод по HTTP/JSON. Для проверки gRPC на тех же правилах и Redis см. [запуск обоих транспортов](src/antifraud-service/README.md#проверка-по-grpc).
+
    Антифрод слушает порт 5400, счётчики и решения держит в Redis из `docker compose`. Одного процесса для стенда хватает, а с несколькими (`--workers`) на Windows uvicorn перезапускает их с WinError 10022. Без антифрода сага не получает решения: платёж меньше 500 ₽ проводится без проверки (fail open), а платёж от 500 ₽ получает 202, ждёт в `authorized`, и восстановление ждёт антифрод — в его логе `Antifraud unavailable`. Заглушка антифрода внутри процесса включается переменной `$env:Antifraud__Mode = "Fake"` перед запуском Payments.Api: она разрешает все платежи, а с `$env:Antifraud__DenyRatePercent = "10"` отклоняет 10 %. У отклонённых сага отменяет авторизацию в банке, и платёж получает статус `voided`.
 5. **Сервисы** — в трёх окнах:
    ```powershell

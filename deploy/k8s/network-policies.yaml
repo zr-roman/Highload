@@ -85,6 +85,7 @@ spec:
       ports:
         - port: 5300 # bank-emulator
         - port: 8000 # antifraud
+        - port: 5401 # antifraud gRPC
 ---
 # Telemetry: the .NET services send OTLP to the Collector, the Collector sends it on to the dashboard.
 apiVersion: networking.k8s.io/v1

@@ -11,6 +11,8 @@ spec:
   ports:
     - name: http
       port: 8000
+    - name: grpc
+      port: 5401
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -53,6 +55,8 @@ spec:
           image: antifraud:dev
           imagePullPolicy: IfNotPresent
           env:
+            - name: ANTIFRAUD_GRPC_BIND
+              value: "0.0.0.0:5401"
             # The Sentinels say which copy of Redis is the master now (redis.yaml); ANTIFRAUD_REDIS_URL, a single
             # Redis, is for docker-compose.yml and the local run.
             - name: ANTIFRAUD_REDIS_SENTINELS
@@ -69,6 +73,8 @@ spec:
           ports:
             - name: http
               containerPort: 8000
+            - name: grpc
+              containerPort: 5401
           readinessProbe:
             httpGet:
               path: /healthz

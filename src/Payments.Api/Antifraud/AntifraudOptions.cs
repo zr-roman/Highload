@@ -2,9 +2,12 @@
 
 public sealed class AntifraudOptions
 {
+    public Microsoft.Extensions.Http.Resilience.HttpStandardResilienceOptions Resilience { get; set; } = new();
+
     public AntifraudMode Mode { get; set; } = AntifraudMode.Fake;
 
     public Uri BaseAddress { get; set; } = new("http://localhost:5400/");
+    public Uri GrpcAddress { get; set; } = new("http://localhost:5401");
 
     /// <summary>
     /// Fail open, in kopecks: when the antifraud gives no decision in the request, a payment below this amount is

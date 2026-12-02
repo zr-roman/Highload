@@ -21,7 +21,7 @@ COPY --from=build /app/antifraud ./antifraud
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 USER antifraud
-EXPOSE 8000
+EXPOSE 8000 5401
 # Exec form: uvicorn is PID 1 and gets SIGTERM from Kubernetes itself, so it finishes the requests in flight.
 # One process per pod: Kubernetes scales with replicas, not with uvicorn workers.
 CMD ["uvicorn", "antifraud.main:app", "--host", "0.0.0.0", "--port", "8000"]
