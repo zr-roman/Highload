@@ -23,7 +23,12 @@ try {
     if (!$files.Count) { throw 'No Cobertura reports found.' }
     $assemblies = 'Payments.Api', 'Ledger.Service', 'History.Service', 'Platform', 'Contracts'
     $filters = ($assemblies | ForEach-Object { "+$_" }) -join ';'
-    Invoke-Dotnet reportgenerator "-reports:$($files.FullName -join ';')" "-targetdir:$report" "-assemblyfilters:$filters" '-filefilters:-*/obj/*;-*\obj\*' '-reporttypes:Html;Cobertura;TextSummary;MarkdownSummaryGithub'
+    $thresholds = @(
+        '--minimumCoverageThresholds:lineCoverage=90'
+        '--minimumCoverageThresholds:branchCoverage=75'
+        '--minimumCoverageThresholds:methodCoverage=90'
+    )
+    Invoke-Dotnet reportgenerator @thresholds "-reports:$($files.FullName -join ';')" "-targetdir:$report" "-assemblyfilters:$filters" '-filefilters:-*/obj/*;-*\obj\*' '-reporttypes:Html;Cobertura;TextSummary;MarkdownSummaryGithub'
     Get-Content "$report/Summary.txt"
     $xml = [xml](Get-Content "$report/Cobertura.xml" -Raw)
     $missing = $assemblies | Where-Object { $_ -notin $xml.coverage.packages.package.name }

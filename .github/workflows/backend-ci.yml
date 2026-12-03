@@ -73,6 +73,7 @@ jobs:
         shell: pwsh
         run: ./tests/coverage.ps1
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('artifacts/coverage/report/index.html') != '' }}
         with:
           name: dotnet-coverage
           path: artifacts/coverage/report/
