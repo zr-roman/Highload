@@ -92,8 +92,7 @@ public sealed class PaymentsConsumer(
                 if (logger.IsEnabled(LogLevel.Information))
                 {
                     var partitionList = string.Join(", ", partitions.Select(p => p.Partition.Value));
-                    PaymentsConsumerLog.Assigned(logger,
-                        partitionList);
+                    PaymentsConsumerLog.Assigned(logger, partitionList);
                 }
             })
             .SetPartitionsRevokedHandler((_, partitions) =>
@@ -108,8 +107,7 @@ public sealed class PaymentsConsumer(
                 if (logger.IsEnabled(LogLevel.Information))
                 {
                     var partitionList = string.Join(", ", partitions.Select(p => p.Partition.Value));
-                    PaymentsConsumerLog.Revoked(logger,
-                        partitionList);
+                    PaymentsConsumerLog.Revoked(logger, partitionList);
                 }
             })
             .SetErrorHandler((_, error) => PaymentsConsumerLog.KafkaError(logger, error.Reason))
@@ -133,6 +131,7 @@ public sealed class PaymentsConsumer(
     private void Add(ConsumeResult<string, string> result)
     {
         var partition = result.Partition.Value;
+
         if (!_batches.TryGetValue(partition, out var batch))
             _batches[partition] = batch = new PartitionBatch(partition, result.Offset);
 
@@ -201,9 +200,7 @@ public sealed class PaymentsConsumer(
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            PaymentsConsumerLog.WriteFailed(logger, e,
-                batch.Payments.Count, batch.Partition);
-
+            PaymentsConsumerLog.WriteFailed(logger, e, batch.Payments.Count, batch.Partition);
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
             return false;
         }

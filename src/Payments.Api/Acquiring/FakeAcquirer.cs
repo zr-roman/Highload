@@ -12,6 +12,7 @@ public sealed class FakeAcquirer(IOptions<AcquirerOptions> options) : IAcquirer
     public async Task<AcquirerDecision> AuthorizeAsync(Payment payment, CancellationToken cancellationToken)
     {
         var settings = options.Value;
+
         if (settings.LatencyMs > 0)
             await Task.Delay(settings.LatencyMs, cancellationToken);
 

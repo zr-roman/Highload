@@ -44,6 +44,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
                 throw new InvalidOperationException($"Contract violation, paymentId = {payment.Id}");
 
             var decision = CreateAcquirerDecision(payment.Id, body);
+
             if (decision.Outcome == AcquirerOutcome.Voided)
             {
                 // Only a payment voided before can get this: the saga voids an authorization it has already written.
@@ -133,6 +134,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
                 throw new InvalidOperationException($"Bank answered {(int)response.StatusCode} to the void of payment {payment.Id}");
 
             var body = await response.Content.ReadFromJsonAsync<BankAuthorizationResponse>(cancellationToken);
+
             if (body?.Status != VoidedStatus)
                 throw new InvalidOperationException($"Contract violation: the void of payment {payment.Id} answered status '{body?.Status}'");
 
