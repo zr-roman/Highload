@@ -44,3 +44,5 @@ src/antifraud-service/tests
 **/Dockerfile*
 docker-compose.yml
 deploy
+
+artifacts/coverage

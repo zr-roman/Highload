@@ -22,6 +22,7 @@ BACKEND_FILES = {
 }
 FRONTEND_PREFIXES = ("frontend/",)
 FRONTEND_FILES = {
+    "tests/coverage-extra.ps1",
     ".dockerignore",
     ".github/scripts/detect-changes.py",
     ".github/workflows/frontend-ci.yml",

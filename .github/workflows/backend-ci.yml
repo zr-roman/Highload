@@ -101,7 +101,15 @@ jobs:
           version: v2.5.0
           working-directory: src/bank-emulator
       # -race needs a C compiler: there is none on the laptop, here there is.
-      - run: go test -race ./...
+      - name: Test go with coverage
+        shell: pwsh
+        working-directory: .
+        run: ./tests/coverage-extra.ps1 -Component go -Race
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage
+          path: artifacts/coverage/go/
+          if-no-files-found: error
 
   python:
     name: Antifraud tests
@@ -117,7 +125,15 @@ jobs:
         run: curl -LsSf https://astral.sh/uv/install.sh | sh
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest
+      - name: Test python with coverage
+        shell: pwsh
+        working-directory: .
+        run: ./tests/coverage-extra.ps1 -Component python
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage
+          path: artifacts/coverage/python/
+          if-no-files-found: error
 
   backend-check:
     name: Backend checks

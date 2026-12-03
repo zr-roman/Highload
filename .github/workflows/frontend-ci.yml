@@ -6,6 +6,7 @@ on:
     paths:
       - ".dockerignore"
       - "frontend/**"
+      - "tests/coverage-extra.ps1"
       - "deploy/ci-release.py"
       - ".github/scripts/detect-changes.py"
       - ".github/workflows/frontend-ci.yml"
@@ -71,7 +72,15 @@ jobs:
       - if: steps.lint_tools.outcome == 'success'
         continue-on-error: true
         run: npm run format:check
-      - run: npm test
+      - name: Test frontend with coverage
+        shell: pwsh
+        working-directory: .
+        run: ./tests/coverage-extra.ps1 -Component frontend
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: artifacts/coverage/frontend/
+          if-no-files-found: error
       - run: npm run build
 
   image-check:

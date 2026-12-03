@@ -13,6 +13,14 @@ export default defineConfig(({ mode }) => {
       environment: 'jsdom',
       setupFiles: './src/test-setup.ts',
       restoreMocks: true,
+      coverage: {
+        provider: 'v8',
+        thresholds: { lines: 85, branches: 75, functions: 90 },
+        include: ['src/**/*.{ts,tsx}'],
+        exclude: ['src/**/*.{test,spec}.{ts,tsx}', 'src/**/*.d.ts', 'src/test-setup.ts', 'src/testing.ts'],
+        reporter: ['text', 'html', 'lcovonly', 'json-summary'],
+        reportsDirectory: '../artifacts/coverage/frontend',
+      },
     },
     server: {
       strictPort: true,
