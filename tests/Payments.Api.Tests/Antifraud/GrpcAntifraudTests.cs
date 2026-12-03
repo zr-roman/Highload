@@ -1,6 +1,7 @@
 using Grpc.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Payments.Api.Antifraud;
 using Payments.Api.Antifraud.V1;
 using Payments.Api.Payments;
@@ -86,6 +87,49 @@ public sealed class GrpcAntifraudTests
         Assert.Equal(AntifraudDecision.Unknown, result);
         Assert.Equal(2, stub.Requests.Count);
         Assert.False(stub.Requests[0].HasQuotaPerSecond);
+    }
+
+    [Fact]
+    public async Task Open_Circuit_Stops_Grpc_Calls_And_Signals_Recovery_To_Pause()
+    {
+        var stub = new Stub((_, _) => throw new RpcException(new Status(StatusCode.Unavailable, "redis unavailable")));
+        using var services = Services(stub);
+        var resilience = services.GetRequiredService<IOptions<AntifraudOptions>>().Value.Resilience;
+        var threshold = resilience.CircuitBreaker.MinimumThroughput;
+        var attempts = 1 + resilience.Retry.MaxRetryAttempts;
+        var ct = TestContext.Current.CancellationToken;
+        var client = services.GetRequiredService<IAntifraud>();
+
+        // The breaker counts individual attempts, including retries.
+        for (var i = 0; i < threshold; i += attempts)
+        {
+            var result = await client.CheckAsync(Payment with { Id = Guid.NewGuid() }, ct);
+            Assert.Equal(AntifraudOutcome.Unknown, result.Outcome);
+        }
+        Assert.Equal(threshold, stub.Requests.Count);
+
+        // A new saga resolves a new client, but the circuit is shared across payments.
+        var nextClient = services.GetRequiredService<IAntifraud>();
+        var rejected = await nextClient.CheckAsync(Payment with { Id = Guid.NewGuid() }, ct);
+        Assert.Equal(AntifraudOutcome.Unknown, rejected.Outcome);
+        Assert.True(rejected.CircuitOpen);
+        Assert.Equal(threshold, stub.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("antifraud/checks")]
+    [InlineData("ftp://antifraud:5401")]
+    public void Invalid_GrpcAddress_Fails_At_Startup(string address)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Antifraud:Mode"] = "Grpc",
+            ["Antifraud:GrpcAddress"] = address,
+        }).Build();
+        var services = new ServiceCollection();
+
+        var error = Assert.Throws<InvalidOperationException>(() => services.AddAntifraud(config.GetSection("Antifraud")));
+        Assert.Contains("Antifraud:GrpcAddress", error.Message);
     }
 
     [Fact]
