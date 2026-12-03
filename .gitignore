@@ -20,3 +20,6 @@ deploy/k8s/postgres.env
 *.log
 
 /artifacts/coverage/
+
+/.sonarqube/
+/.scannerwork/

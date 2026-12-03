@@ -1,0 +1,98 @@
+name: SonarQube Cloud
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'frontend/**'
+      - 'tests/**'
+      - 'Directory.*'
+      - 'global.json'
+      - 'payments-platform.slnx'
+      - '.config/dotnet-tools.json'
+      - '.github/workflows/sonar.yml'
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: SonarQube Quality Gate
+    if: >-
+      (github.event_name == 'workflow_dispatch' || vars.SONAR_PROJECT_KEY != '') &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+    steps:
+      - name: Check configuration
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          : "${SONAR_ORGANIZATION:?Set SONAR_ORGANIZATION in repository variables}"
+          : "${SONAR_PROJECT_KEY:?Set SONAR_PROJECT_KEY in repository variables}"
+          : "${SONAR_TOKEN:?Set SONAR_TOKEN in repository secrets}"
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: src/bank-emulator/go.mod
+          cache: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.12'
+      - run: npm ci --prefix frontend
+      - name: Collect coverage before scanner changes MSBuild settings
+        shell: pwsh
+        run: |
+          ./tests/coverage.ps1
+          ./tests/coverage-extra.ps1
+      - name: Prepare repository-relative paths
+        run: |
+          cd artifacts/coverage
+          sed -i 's|^SF:src/|SF:frontend/src/|' frontend/lcov.info
+          sed -i 's|^bank-emulator/|src/bank-emulator/|' go/coverage.out
+          grep -q '^SF:frontend/src/' frontend/lcov.info
+          grep -q '^src/bank-emulator/' go/coverage.out
+          test -s python/coverage.xml
+          test -s report/SonarQube.xml
+      - name: Install .NET scanner
+        run: dotnet tool install dotnet-sonarscanner --version 12.1.0 --tool-path "$RUNNER_TEMP/sonar"
+      - name: Begin analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          "$RUNNER_TEMP/sonar/dotnet-sonarscanner" begin \
+            "/k:$SONAR_PROJECT_KEY" "/o:$SONAR_ORGANIZATION" "/d:sonar.token=$SONAR_TOKEN" \
+            /d:sonar.host.url=https://sonarcloud.io "/d:sonar.projectBaseDir=$GITHUB_WORKSPACE" \
+            /d:sonar.scanner.scanAll=true /d:sonar.qualitygate.wait=true /d:sonar.qualitygate.timeout=300 \
+            '/d:sonar.inclusions=src/**/*.cs,src/antifraud-service/antifraud/**/*.py,src/bank-emulator/**/*.go,src/bank-emulator/go.mod,frontend/src/**/*.ts,frontend/src/**/*.tsx' \
+            '/d:sonar.exclusions=**/obj/**,**/bin/**,**/node_modules/**,**/.venv/**,**/*_test.go,**/*.test.ts,**/*.test.tsx,**/*.spec.ts,**/*.spec.tsx,**/*.d.ts,frontend/src/testing.ts,frontend/src/test-setup.ts,**/*_pb2.py,**/*_pb2_grpc.py' \
+            /d:sonar.coverageReportPaths=artifacts/coverage/report/SonarQube.xml \
+            /d:sonar.python.coverage.reportPaths=artifacts/coverage/python/coverage.xml \
+            /d:sonar.go.coverage.reportPaths=artifacts/coverage/go/coverage.out \
+            /d:sonar.javascript.lcov.reportPaths=artifacts/coverage/frontend/lcov.info
+      - run: dotnet build payments-platform.slnx --no-incremental --no-restore
+      - name: Publish analysis and wait for Quality Gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: '"$RUNNER_TEMP/sonar/dotnet-sonarscanner" end "/d:sonar.token=$SONAR_TOKEN"'

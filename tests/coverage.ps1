@@ -28,7 +28,7 @@ try {
         '--minimumCoverageThresholds:branchCoverage=75'
         '--minimumCoverageThresholds:methodCoverage=90'
     )
-    Invoke-Dotnet reportgenerator @thresholds "-reports:$($files.FullName -join ';')" "-targetdir:$report" "-assemblyfilters:$filters" '-filefilters:-*/obj/*;-*\obj\*' '-reporttypes:Html;Cobertura;TextSummary;MarkdownSummaryGithub'
+    Invoke-Dotnet reportgenerator @thresholds "-reports:$($files.FullName -join ';')" "-targetdir:$report" "-assemblyfilters:$filters" '-filefilters:-*/obj/*;-*\obj\*' '-reporttypes:Html;Cobertura;SonarQube;TextSummary;MarkdownSummaryGithub'
     Get-Content "$report/Summary.txt"
     $xml = [xml](Get-Content "$report/Cobertura.xml" -Raw)
     $missing = $assemblies | Where-Object { $_ -notin $xml.coverage.packages.package.name }
