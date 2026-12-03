@@ -1,4 +1,4 @@
-﻿using StackExchange.Redis;
+using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using Testcontainers.Redis;
 
@@ -9,7 +9,7 @@ public sealed class RedisFixture : IAsyncLifetime
 {
     private readonly RedisContainer container = new RedisBuilder("redis:7.4-alpine").Build();
 
-    private IConnectionMultiplexer connection = null!;
+    private ConnectionMultiplexer connection = null!;
 
     public async ValueTask InitializeAsync()
     {

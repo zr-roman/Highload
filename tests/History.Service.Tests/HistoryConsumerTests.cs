@@ -1,4 +1,5 @@
-﻿using System.Diagnostics.Metrics;
+using System.Globalization;
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Confluent.Kafka;
 using Contracts;
@@ -114,17 +115,17 @@ public sealed class HistoryConsumerTests(ConsumerFixture platform)
         return await store.Payments.CountDocumentsAsync(filter, cancellationToken: Ct);
     }
 
-    private static Task ProduceAsync(IProducer<string, string> producer, PaymentCaptured payment) =>
+    private static Task<DeliveryResult<string, string>> ProduceAsync(IProducer<string, string> producer, PaymentCaptured payment) =>
         producer.ProduceAsync(Topics.PaymentsCaptured, new Message<string, string>
         {
-            Key = payment.MerchantId.ToString(),
+            Key = payment.MerchantId.ToString(CultureInfo.InvariantCulture),
             Value = JsonSerializer.Serialize(payment, ContractsJson.Default.PaymentCaptured),
         }, Ct);
 
-    private static Task ProduceAsync(IProducer<string, string> producer, PaymentFinalized payment) =>
+    private static Task<DeliveryResult<string, string>> ProduceAsync(IProducer<string, string> producer, PaymentFinalized payment) =>
         producer.ProduceAsync(Topics.PaymentsFinalized, new Message<string, string>
         {
-            Key = payment.MerchantId.ToString(),
+            Key = payment.MerchantId.ToString(CultureInfo.InvariantCulture),
             Value = JsonSerializer.Serialize(payment, ContractsJson.Default.PaymentFinalized),
         }, Ct);
 

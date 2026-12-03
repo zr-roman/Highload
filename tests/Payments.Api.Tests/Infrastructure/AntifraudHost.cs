@@ -1,4 +1,5 @@
-﻿using Microsoft.Extensions.Configuration;
+using System.Globalization;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Payments.Api.Acquiring;
 using Payments.Api.Antifraud;
@@ -28,7 +29,7 @@ public sealed class AntifraudHost : IDisposable
             .AddJsonFile("appsettings.json")
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:TokensPerSecond"] = LargeMerchantQuota.ToString(),
+                [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:TokensPerSecond"] = LargeMerchantQuota.ToString(CultureInfo.InvariantCulture),
                 [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:Burst"] = "2000",
             })
             .Build();

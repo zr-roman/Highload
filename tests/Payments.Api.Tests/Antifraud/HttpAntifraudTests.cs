@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using Payments.Api.Acquiring;
@@ -14,6 +14,8 @@ namespace Payments.Api.Tests.Antifraud;
 /// </summary>
 public sealed class HttpAntifraudTests : IDisposable
 {
+    private static readonly string[] ExpectedReasons = ["velocity"];
+
     private readonly StubAntifraudHandler antifraud = new();
     private readonly StubBankHandler bank = new();
     private readonly AntifraudHost host;
@@ -35,7 +37,7 @@ public sealed class HttpAntifraudTests : IDisposable
 
         Assert.Equal(outcome, result.Outcome);
         Assert.Equal(0.9, result.Score);
-        Assert.Equal(new[] { "velocity" }, result.Reasons);
+        Assert.Equal(ExpectedReasons, result.Reasons);
         Assert.Equal("rules-2", result.ModelVersion);
         Assert.Single(antifraud.Requests);
     }

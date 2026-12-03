@@ -1,3 +1,4 @@
+using System.Globalization;
 using Grpc.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,8 +13,10 @@ namespace Payments.Api.Tests.Antifraud;
 
 public sealed class GrpcAntifraudTests
 {
+    private static readonly string[] ExpectedReasons = ["velocity"];
+
     private static readonly Payment Payment = new(Guid.NewGuid(), 42, "key", "hash", 150000, "RUB", null,
-        PaymentStatus.Authorized, DateTimeOffset.Parse("2026-11-21T12:00:00+03:00"));
+        PaymentStatus.Authorized, DateTimeOffset.Parse("2026-11-21T12:00:00+03:00", CultureInfo.InvariantCulture));
 
     private sealed class Stub(Func<CheckPaymentRequest, CallOptions, Task<CheckPaymentReply>> reply) : GrpcClient
     {
@@ -73,7 +76,7 @@ public sealed class GrpcAntifraudTests
         using var services = Services(stub);
         var result = await services.GetRequiredService<IAntifraud>().CheckAsync(Payment, TestContext.Current.CancellationToken);
         Assert.Equal(AntifraudOutcome.Deny, result.Outcome);
-        Assert.Equal(new[] { "velocity" }, result.Reasons);
+        Assert.Equal(ExpectedReasons, result.Reasons);
         Assert.Equal(2, stub.Requests.Count);
         Assert.Equal(stub.Requests[0], stub.Requests[1]);
         var request = stub.Requests[0];
