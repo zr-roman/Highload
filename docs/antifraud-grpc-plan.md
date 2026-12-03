@@ -7,11 +7,27 @@
 ## Задачи
 
 1. **Готово. Добавить второй транспорт.** [GrpcAntifraud](../src/Payments.Api/Antifraud/GrpcAntifraud.cs) и [обработчик Python](../src/antifraud-service/antifraud/grpc_service.py) используют [общий контракт](../src/antifraud-service/antifraud/antifraud_v1.proto). Режим выбирается при старте через `Antifraud:Mode`. [Запуск обоих обработчиков](../src/antifraud-service/README.md#проверка-по-grpc).
-2. **Проверить совместимость.** Прогнать тесты обоих клиентов и сервиса. Через реальный клиент C# и сервер Python проверить разрешение, отказ с отменой авторизации, недоступность Redis и восстановление. Повтор одной проверки через другой транспорт должен вернуть сохранённое решение и не увеличить счётчик платежей. Ошибка контракта должна исключать fail open.
+2. **Готово. Совместимость транспортов.** [AntifraudTransportTests](../tests/Payments.Api.Tests/Payments/AntifraudTransportTests.cs) запускает сагу с настоящими клиентами C#, Python-сервисом, PostgreSQL и Redis. Для HTTP и gRPC проверяются проведение платежа, отмена авторизации в тестовом банке, пауза Redis и продолжение саги после восстановления. Повтор через другой транспорт должен вернуть сохранённое решение без увеличения счётчика. Ошибка контракта на малой сумме должна исключать fail open. 03.12.2026 успешно прошли 21 тест C#, 1 сквозной тест и 55 тестов Python. Команды запуска см. в разделе [все три группы тестов](#проверка-совместимости).
 3. **Подготовить прямой замер.** Добавить в [AntifraudBench](../load/AntifraudBench) выбор транспорта и сценарий k6 для `CheckPayment` по образцу [HTTP-сценария](../load/antifraud.js). Использовать один набор входных данных, переиспользовать соединения, отдельно считать решения, перегрузку и недоступность Redis. Проверять готовность выбранного порта до прогрева.
 4. **Подготовить сквозной замер.** В [Matrix](../load/Matrix/Stand.cs) добавить выбор HTTP или gRPC при включённом антифроде. В [контейнере](../load/Matrix/AntifraudContainer.cs) настроить `ANTIFRAUD_GRPC_BIND`, проброс порта и `Antifraud__GrpcAddress`. Выводить выбранный режим и фактическое число RPC в отчёт. Проверить по трассам, что обращения доходят до нужного обработчика.
 5. **Провести парные серии** по [методике](load-testing.md#сравнение-http-и-grpc-в-антифроде). Сохранить отчёты каждого повтора, включая неудачные. Если стенду не хватает CPU, повторить на стенде с запасом ресурсов.
 6. **Зафиксировать результат.** Внести в отчёт дату, SHA проверенной версии, конфигурацию стенда, команды и таблицу «HTTP / gRPC» с разбросом и медианами. Записать вывод в [таблицу решений](../README.md#решения-и-откуда-они-взялись) и обновить задачу 10.
+
+## Проверка совместимости
+
+Из корня проекта в PowerShell с запущенным Docker Desktop. Testcontainers собирает образ Python из исходников и поднимает отдельные контейнеры для теста.
+
+```powershell
+dotnet build tests/Payments.Api.Tests/Payments.Api.Tests.csproj
+if ($LASTEXITCODE -ne 0) { throw "Ошибка сборки" }
+$runner = "tests/Payments.Api.Tests/bin/Debug/net10.0/Payments.Api.Tests.exe"
+& $runner -namespace Payments.Api.Tests.Antifraud
+if ($LASTEXITCODE -ne 0) { throw "Ошибка тестов клиентов" }
+& $runner -class Payments.Api.Tests.Payments.AntifraudTransportTests
+if ($LASTEXITCODE -ne 0) { throw "Ошибка сквозного теста" }
+uv run --directory src/antifraud-service --locked pytest -q
+if ($LASTEXITCODE -ne 0) { throw "Ошибка тестов Python" }
+```
 
 ## Критерий готовности
 

@@ -1,8 +1,10 @@
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC
 
 import grpc
+from google.protobuf import timestamp_pb2
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
@@ -10,6 +12,10 @@ from antifraud.admission import CheckCapacity
 from antifraud.checker import check_payment
 from antifraud.models import CheckRequest, Decision, MerchantClass
 from antifraud.settings import Settings
+
+# On Windows grpc_tools splits paths on backslashes, but protoc emits forward slashes.
+if sys.platform == "win32":
+    sys.modules.setdefault("google/protobuf/timestamp_pb2", timestamp_pb2)
 
 # Generated once when this listener starts, from the same file Grpc.Tools compiles for Payments.Api.
 messages, services = grpc.protos_and_services("antifraud/antifraud_v1.proto")
