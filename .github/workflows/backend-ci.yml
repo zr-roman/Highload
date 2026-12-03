@@ -15,6 +15,7 @@ on:
       - "tests/**"
       - "db/**"
       - ".editorconfig"
+      - ".config/dotnet-tools.json"
       - "Directory.Build.props"
       - "Directory.Packages.props"
       - "global.json"
@@ -68,7 +69,14 @@ jobs:
       - name: Check C# formatting
         continue-on-error: true
         run: dotnet format whitespace payments-platform.slnx --verify-no-changes --include src tests
-      - run: dotnet test
+      - name: Test .NET and merge coverage
+        shell: pwsh
+        run: ./tests/coverage.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-coverage
+          path: artifacts/coverage/report/
+          if-no-files-found: error
 
   go:
     name: Bank emulator tests

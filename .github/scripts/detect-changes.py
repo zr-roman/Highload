@@ -13,6 +13,7 @@ BACKEND_FILES = {
     ".github/scripts/detect-changes.py",
     ".github/workflows/backend-ci.yml",
     ".editorconfig",
+    ".config/dotnet-tools.json",
     "Directory.Build.props",
     "Directory.Packages.props",
     "global.json",
