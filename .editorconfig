@@ -1,0 +1,15 @@
+root = true
+
+[*.cs]
+indent_style = space
+indent_size = 4
+tab_width = 4
+csharp_new_line_before_open_brace = all
+dotnet_diagnostic.CA2016.severity = warning
+
+# Test scenarios use underscores and xUnit collection fixtures use the Collection suffix.
+[tests/**/*.cs]
+dotnet_diagnostic.CA1707.severity = none
+
+[tests/**/Infrastructure/*Fixture.cs]
+dotnet_diagnostic.CA1711.severity = none

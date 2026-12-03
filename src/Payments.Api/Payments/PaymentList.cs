@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Npgsql;
 
@@ -61,7 +62,7 @@ public sealed class PaymentList(NpgsqlDataSource dataSource)
         {
             var placeholders = values.Select((_, i) => (object)$"${parameters.Count + i + 1}").ToArray();
             parameters.AddRange(values);
-            sql.Append("\n  AND ").AppendFormat(condition, placeholders);
+            sql.Append("\n  AND ").AppendFormat(CultureInfo.InvariantCulture, condition, placeholders);
         }
 
         if (query.From is { } from)
@@ -80,7 +81,7 @@ public sealed class PaymentList(NpgsqlDataSource dataSource)
 
         // One more than the page: whether there is a next page, without a count.
         parameters.Add(new NpgsqlParameter<int> { TypedValue = query.Limit + 1 });
-        sql.Append($"\nORDER BY created_at DESC, id DESC\nLIMIT ${parameters.Count}");
+        sql.Append(CultureInfo.InvariantCulture, $"\nORDER BY created_at DESC, id DESC\nLIMIT ${parameters.Count}");
 
         var command = dataSource.CreateCommand(sql.ToString());
         command.Parameters.AddRange(parameters.ToArray());

@@ -14,6 +14,7 @@ on:
       - "src/**"
       - "tests/**"
       - "db/**"
+      - ".editorconfig"
       - "Directory.Build.props"
       - "Directory.Packages.props"
       - "global.json"
@@ -64,6 +65,9 @@ jobs:
         with:
           dotnet-version: 10.0.x
       # Testcontainers starts Postgres, Kafka and Redis in the Docker of the runner, as on the laptop.
+      - name: Check C# formatting
+        continue-on-error: true
+        run: dotnet format whitespace payments-platform.slnx --verify-no-changes --include src tests
       - run: dotnet test
 
   go:
@@ -81,6 +85,12 @@ jobs:
           go-version-file: src/bank-emulator/go.mod
           cache: false # standard library only: nothing to cache
       - run: go vet ./...
+      - name: Run golangci-lint
+        continue-on-error: true
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.5.0
+          working-directory: src/bank-emulator
       # -race needs a C compiler: there is none on the laptop, here there is.
       - run: go test -race ./...
 

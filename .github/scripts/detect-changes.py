@@ -12,6 +12,7 @@ BACKEND_FILES = {
     ".github/dependabot.yml",
     ".github/scripts/detect-changes.py",
     ".github/workflows/backend-ci.yml",
+    ".editorconfig",
     "Directory.Build.props",
     "Directory.Packages.props",
     "global.json",
