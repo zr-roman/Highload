@@ -9,7 +9,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "lint": "oxlint",
+    "lint": "oxlint src e2e",
+    "lint:setup": "npm install --prefix tools/lint --ignore-scripts --no-package-lock",
+    "lint:eslint": "node tools/lint/node_modules/eslint/bin/eslint.js src",
+    "format:check": "node tools/lint/node_modules/prettier/bin/prettier.cjs --check src",
+    "format": "node tools/lint/node_modules/prettier/bin/prettier.cjs --write src",
     "preview": "vite preview"
   },
   "dependencies": {

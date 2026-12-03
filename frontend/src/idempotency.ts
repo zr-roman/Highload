@@ -18,8 +18,14 @@ function read(): PendingAttempt | null {
     const raw = sessionStorage.getItem(STORAGE_KEY);
     if (!raw) return inMemory;
     const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && "fingerprint" in parsed && "key" in parsed &&
-        typeof parsed.fingerprint === "string" && typeof parsed.key === "string") {
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      "fingerprint" in parsed &&
+      "key" in parsed &&
+      typeof parsed.fingerprint === "string" &&
+      typeof parsed.key === "string"
+    ) {
       return { fingerprint: parsed.fingerprint, key: parsed.key };
     }
   } catch {

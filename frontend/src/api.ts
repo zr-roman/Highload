@@ -43,11 +43,7 @@ export class ApiError extends Error {
   readonly status: number;
   readonly retryAfterSeconds: number | null;
 
-  constructor(
-    message: string,
-    status: number,
-    retryAfterSeconds: number | null = null,
-  ) {
+  constructor(message: string, status: number, retryAfterSeconds: number | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
@@ -79,7 +75,27 @@ function isTimeout(error: unknown): boolean {
   return error instanceof DOMException && error.name === "TimeoutError";
 }
 
-async function request<T>(url: string, { timeoutMs = REQUEST_TIMEOUT_MS, signal, ...init }: RequestOptions = {}): Promise<T> {
+function errorMessage(body: unknown, response: Response): string {
+  const problem = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const validationErrors =
+    problem.errors && typeof problem.errors === "object"
+      ? Object.values(problem.errors as Record<string, unknown[]>)
+          .flat()
+          .join(" ")
+      : "";
+  return (
+    (typeof problem.detail === "string" && problem.detail) ||
+    validationErrors ||
+    (typeof problem.title === "string" && problem.title) ||
+    (typeof body === "string" && body) ||
+    `API вернул ошибку ${response.status}.`
+  );
+}
+
+async function request<T>(
+  url: string,
+  { timeoutMs = REQUEST_TIMEOUT_MS, signal, ...init }: RequestOptions = {},
+): Promise<T> {
   // The caller's signal (a new submit, leaving the page) and the timeout, whichever comes first. The timeout also
   // covers reading the body: a server that sends the headers and then hangs is caught as well.
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -109,16 +125,7 @@ async function request<T>(url: string, { timeoutMs = REQUEST_TIMEOUT_MS, signal,
   }
 
   if (!response.ok) {
-    const problem = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-    const validationErrors = problem.errors && typeof problem.errors === "object"
-      ? Object.values(problem.errors as Record<string, unknown[]>).flat().join(" ")
-      : "";
-    const message =
-      (typeof problem.detail === "string" && problem.detail) ||
-      validationErrors ||
-      (typeof problem.title === "string" && problem.title) ||
-      (typeof body === "string" && body) ||
-      `API вернул ошибку ${response.status}.`;
+    const message = errorMessage(body, response);
     throw new ApiError(message, response.status, retryAfterSeconds(response.headers.get("Retry-After")));
   }
 
@@ -146,10 +153,9 @@ export function getPayment(id: string, signal?: AbortSignal): Promise<Payment> {
 }
 
 export function getMerchantBalance(merchantId: number, signal?: AbortSignal): Promise<MerchantBalance> {
-  return request<MerchantBalance>(
-    `${appConfig.ledgerApiUrl}/balances/merchants/${encodeURIComponent(merchantId)}`,
-    { signal },
-  );
+  return request<MerchantBalance>(`${appConfig.ledgerApiUrl}/balances/merchants/${encodeURIComponent(merchantId)}`, {
+    signal,
+  });
 }
 
 export function getPlatformFees(signal?: AbortSignal): Promise<PlatformFees> {
@@ -173,8 +179,12 @@ export async function getLedgerInvariants(signal: AbortSignal): Promise<LedgerIn
     cache: "no-store",
     timeoutMs: INVARIANTS_TIMEOUT_MS,
   });
-  if (typeof snapshot?.ok !== "boolean" ||
-      ![snapshot.payments, snapshot.unbalancedPayments, snapshot.mismatchedAccounts, snapshot.totalBalance].every(Number.isSafeInteger)) {
+  if (
+    typeof snapshot?.ok !== "boolean" ||
+    ![snapshot.payments, snapshot.unbalancedPayments, snapshot.mismatchedAccounts, snapshot.totalBalance].every(
+      Number.isSafeInteger,
+    )
+  ) {
     throw new Error("Ledger вернул некорректный результат проверки.");
   }
   return snapshot;

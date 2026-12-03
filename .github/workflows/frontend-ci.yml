@@ -60,6 +60,17 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm run lint
+      - name: Install isolated lint tools
+        id: lint_tools
+        continue-on-error: true
+        run: npm run lint:setup
+      - if: steps.lint_tools.outcome == 'success'
+        continue-on-error: true
+        run: npm run lint:eslint
+      - if: steps.lint_tools.outcome == 'success'
+        continue-on-error: true
+        run: npm run format:check
       - run: npm test
       - run: npm run build
 

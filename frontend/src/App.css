@@ -193,7 +193,9 @@ input {
   color: #172b45;
   font: inherit;
   font-weight: 450;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 input::placeholder {
@@ -248,7 +250,9 @@ button {
   font: inherit;
   font-size: 0.86rem;
   font-weight: 700;
-  transition: background 140ms ease, transform 140ms ease;
+  transition:
+    background 140ms ease,
+    transform 140ms ease;
 }
 
 button:hover:not(:disabled) {
@@ -296,7 +300,9 @@ button:disabled {
 }
 
 @keyframes spin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .message,
@@ -355,9 +361,18 @@ button:disabled {
   white-space: nowrap;
 }
 
-.is-positive { background: #e4f4ec; color: #28754f; }
-.is-negative { background: #fae9e7; color: #a0443c; }
-.is-pending { background: #fff3d9; color: #8d671a; }
+.is-positive {
+  background: #e4f4ec;
+  color: #28754f;
+}
+.is-negative {
+  background: #fae9e7;
+  color: #a0443c;
+}
+.is-pending {
+  background: #fff3d9;
+  color: #8d671a;
+}
 
 .details-grid {
   display: grid;
@@ -486,16 +501,36 @@ code {
 }
 
 @media (max-width: 760px) {
-  .app-shell { width: min(100% - 1.25rem, 38rem); padding-top: 0.9rem; }
-  .hero { padding: 2rem 0 1.3rem; }
-  .workspace { grid-template-columns: 1fr; }
-  .create-panel { grid-row: auto; }
+  .app-shell {
+    width: min(100% - 1.25rem, 38rem);
+    padding-top: 0.9rem;
+  }
+  .hero {
+    padding: 2rem 0 1.3rem;
+  }
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+  .create-panel {
+    grid-row: auto;
+  }
 }
 
 @media (max-width: 440px) {
-  .environment { padding: 0.4rem 0.55rem; font-size: 0.7rem; }
-  .panel { padding: 1.05rem; }
-  .balance-form { grid-template-columns: 1fr; }
-  .balance-form .secondary-button { width: 100%; }
-  .details-grid { grid-template-columns: 1fr; }
+  .environment {
+    padding: 0.4rem 0.55rem;
+    font-size: 0.7rem;
+  }
+  .panel {
+    padding: 1.05rem;
+  }
+  .balance-form {
+    grid-template-columns: 1fr;
+  }
+  .balance-form .secondary-button {
+    width: 100%;
+  }
+  .details-grid {
+    grid-template-columns: 1fr;
+  }
 }

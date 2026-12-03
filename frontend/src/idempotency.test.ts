@@ -21,8 +21,12 @@ it("keeps the key across a reload of the page", async () => {
 });
 
 it("works on memory when storage is unavailable", () => {
-  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
-  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new Error("blocked");
+  });
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("blocked");
+  });
 
   const key = idempotencyKeyFor("7:100:RUB");
   expect(idempotencyKeyFor("7:100:RUB")).toBe(key);

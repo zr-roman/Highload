@@ -7,7 +7,10 @@ export function minorUnitsToRubles(amount: number): string {
 
 /** "1 250,50" -> 125050 kopecks. BigInt, so no float rounding sneaks in on the way. */
 export function parseAmount(value: string): number {
-  const normalized = value.trim().replace(/[\s\u00a0\u202f]/g, "").replace(",", ".");
+  const normalized = value
+    .trim()
+    .replace(/[\s\u00a0\u202f]/g, "")
+    .replace(",", ".");
   if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
     throw new Error("Введите сумму в рублях, не более двух знаков после запятой.");
   }

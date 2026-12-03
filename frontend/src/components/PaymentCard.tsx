@@ -26,8 +26,13 @@ interface PaymentCardProps {
 
 export function PaymentCard({ payment, message, onRefresh, refreshing }: PaymentCardProps) {
   return (
-    <section className="result-card" aria-live="polite" aria-label="Платёж" data-testid="payment-card"
-      aria-busy={isPending(payment.status) || refreshing ? true : undefined}>
+    <section
+      className="result-card"
+      aria-live="polite"
+      aria-label="Платёж"
+      data-testid="payment-card"
+      aria-busy={isPending(payment.status) || refreshing ? true : undefined}
+    >
       <div className="result-heading">
         <div>
           <span className="section-kicker">Платёж</span>
@@ -38,10 +43,24 @@ export function PaymentCard({ payment, message, onRefresh, refreshing }: Payment
         </span>
       </div>
       <dl className="details-grid">
-        <div><dt>ID платежа</dt><dd className="mono" data-testid="payment-id">{payment.id}</dd></div>
-        <div><dt>ID продавца</dt><dd>{payment.merchantId}</dd></div>
-        <div><dt>Комиссия</dt><dd>{payment.fee === null ? "Пока не рассчитана" : minorUnitsToRubles(payment.fee)}</dd></div>
-        <div><dt>Создан</dt><dd>{new Date(payment.createdAt).toLocaleString("ru-RU")}</dd></div>
+        <div>
+          <dt>ID платежа</dt>
+          <dd className="mono" data-testid="payment-id">
+            {payment.id}
+          </dd>
+        </div>
+        <div>
+          <dt>ID продавца</dt>
+          <dd>{payment.merchantId}</dd>
+        </div>
+        <div>
+          <dt>Комиссия</dt>
+          <dd>{payment.fee === null ? "Пока не рассчитана" : minorUnitsToRubles(payment.fee)}</dd>
+        </div>
+        <div>
+          <dt>Создан</dt>
+          <dd>{new Date(payment.createdAt).toLocaleString("ru-RU")}</dd>
+        </div>
       </dl>
       {message && <p className="inline-note">{message}</p>}
       {onRefresh && (

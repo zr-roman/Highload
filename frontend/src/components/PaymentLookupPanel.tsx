@@ -34,13 +34,29 @@ export function PaymentLookupPanel() {
       <form className="form-stack" onSubmit={handleSubmit}>
         <label>
           ID платежа
-          <input value={lookupId} onChange={(event) => setLookupId(event.target.value)} placeholder="UUID платежа" required />
+          <input
+            value={lookupId}
+            onChange={(event) => setLookupId(event.target.value)}
+            placeholder="UUID платежа"
+            required
+          />
         </label>
         <button className="secondary-button" type="submit" disabled={lookup.loading}>
-          {lookup.loading ? <><span className="spinner dark" />Ищем…</> : "Найти по ID"}
+          {lookup.loading ? (
+            <>
+              <span className="spinner dark" />
+              Ищем…
+            </>
+          ) : (
+            "Найти по ID"
+          )}
         </button>
       </form>
-      {lookup.error !== null && <p className="message error-message" role="alert">{describeError(lookup.error, "lookup")}</p>}
+      {lookup.error !== null && (
+        <p className="message error-message" role="alert">
+          {describeError(lookup.error, "lookup")}
+        </p>
+      )}
       {lookup.data && <PaymentCard payment={lookup.data} onRefresh={refresh} refreshing={lookup.loading} />}
     </section>
   );

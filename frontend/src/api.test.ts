@@ -5,22 +5,29 @@ describe("API client", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
 
   it("sends the payment in kopecks with an idempotency key", async () => {
-    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ id: "payment-1", status: "created" }), { status: 201 }));
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify({ id: "payment-1", status: "created" }), { status: 201 }),
+    );
 
     await createPayment({ merchantId: 42, amount: 125050, currency: "RUB" }, "key-1");
 
-    expect(fetch).toHaveBeenCalledWith("/payments", expect.objectContaining({
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": "key-1" },
-      body: JSON.stringify({ merchantId: 42, amount: 125050, currency: "RUB" }),
-    }));
+    expect(fetch).toHaveBeenCalledWith(
+      "/payments",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": "key-1" },
+        body: JSON.stringify({ merchantId: 42, amount: 125050, currency: "RUB" }),
+      }),
+    );
   });
 
   it("preserves API validation errors and Retry-After", async () => {
-    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ detail: "Too many requests" }), {
-      status: 429,
-      headers: { "Retry-After": "7" },
-    }));
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify({ detail: "Too many requests" }), {
+        status: 429,
+        headers: { "Retry-After": "7" },
+      }),
+    );
 
     await expect(getMerchantBalance(42)).rejects.toMatchObject({
       status: 429,
@@ -34,7 +41,10 @@ describe("API client", () => {
 
     await expect(getPlatformFees()).resolves.toEqual({ balance: 123450 });
     // No signal from the caller, still one for the timeout.
-    expect(fetch).toHaveBeenCalledWith("/balances/platform-fees", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(fetch).toHaveBeenCalledWith(
+      "/balances/platform-fees",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
   it("parses the payment status into the known set, whatever its case", async () => {
@@ -60,10 +70,13 @@ describe("API client", () => {
     const timeout = new AbortController();
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
     let seen: AbortSignal | undefined;
-    vi.mocked(fetch).mockImplementation((_url, init) => new Promise((_resolve, reject) => {
-      seen = init?.signal ?? undefined;
-      seen?.addEventListener("abort", () => reject(seen?.reason));
-    }));
+    vi.mocked(fetch).mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          seen = init?.signal ?? undefined;
+          seen?.addEventListener("abort", () => reject(seen?.reason));
+        }),
+    );
 
     const pending = getPayment("payment-1");
     expect(timeoutSpy).toHaveBeenCalledWith(REQUEST_TIMEOUT_MS);

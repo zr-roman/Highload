@@ -40,7 +40,8 @@ export function CreatePaymentPanel() {
       }
       setMessage("Платёж всё ещё обрабатывается. Можно проверить его позже кнопкой «Обновить статус».");
     } catch (pollError) {
-      if (!signal.aborted) setMessage(`Платёж создан, но статус не удалось обновить: ${describeError(pollError, "lookup")}`);
+      if (!signal.aborted)
+        setMessage(`Платёж создан, но статус не удалось обновить: ${describeError(pollError, "lookup")}`);
     }
   }
 
@@ -113,26 +114,57 @@ export function CreatePaymentPanel() {
       <form className="form-stack" onSubmit={handleSubmit}>
         <label>
           ID продавца
-          <input value={merchantId} onChange={(event) => setMerchantId(event.target.value)} inputMode="numeric" placeholder="Например, 42" required />
+          <input
+            value={merchantId}
+            onChange={(event) => setMerchantId(event.target.value)}
+            inputMode="numeric"
+            placeholder="Например, 42"
+            required
+          />
         </label>
         {/* The label names the field with its text alone: the currency suffix and the hint stay out of the name,
             and the hint reaches a screen reader as the field's description. */}
         <div className="field">
           <label htmlFor={amountId}>Сумма платежа</label>
           <div className="input-suffix">
-            <input id={amountId} aria-describedby={amountHintId} value={amount} onChange={(event) => setAmount(event.target.value)}
-              inputMode="decimal" placeholder="1250,00" required />
+            <input
+              id={amountId}
+              aria-describedby={amountHintId}
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+              inputMode="decimal"
+              placeholder="1250,00"
+              required
+            />
             <span aria-hidden="true">₽ RUB</span>
           </div>
-          <small id={amountHintId} className="field-hint">В рублях; в API сумма уходит в копейках.</small>
+          <small id={amountHintId} className="field-hint">
+            В рублях; в API сумма уходит в копейках.
+          </small>
         </div>
         <button className="primary-button" type="submit" disabled={creating}>
-          {creating ? <><span className="spinner" />Обрабатываем…</> : "Создать платёж"}
+          {creating ? (
+            <>
+              <span className="spinner" />
+              Обрабатываем…
+            </>
+          ) : (
+            "Создать платёж"
+          )}
         </button>
       </form>
-      {error && <p className="message error-message" role="alert">{error}</p>}
+      {error && (
+        <p className="message error-message" role="alert">
+          {error}
+        </p>
+      )}
       {payment && (
-        <PaymentCard payment={payment} message={message} onRefresh={() => void refresh()} refreshing={creating || refreshing} />
+        <PaymentCard
+          payment={payment}
+          message={message}
+          onRefresh={() => void refresh()}
+          refreshing={creating || refreshing}
+        />
       )}
     </section>
   );

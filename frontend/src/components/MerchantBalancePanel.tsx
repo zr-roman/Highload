@@ -32,16 +32,35 @@ export function MerchantBalancePanel() {
       <form className="balance-form" onSubmit={handleSubmit}>
         <label>
           ID продавца
-          <input value={merchantId} onChange={(event) => setMerchantId(event.target.value)} inputMode="numeric" placeholder="Например, 42" required />
+          <input
+            value={merchantId}
+            onChange={(event) => setMerchantId(event.target.value)}
+            inputMode="numeric"
+            placeholder="Например, 42"
+            required
+          />
         </label>
         <button className="secondary-button" type="submit" disabled={balance.loading}>
-          {balance.loading ? <><span className="spinner dark" />Загружаем…</> : "Показать баланс"}
+          {balance.loading ? (
+            <>
+              <span className="spinner dark" />
+              Загружаем…
+            </>
+          ) : (
+            "Показать баланс"
+          )}
         </button>
       </form>
       {balance.error !== null && !noAccount && (
-        <p className="message error-message" role="alert">{describeError(balance.error, "balance")}</p>
+        <p className="message error-message" role="alert">
+          {describeError(balance.error, "balance")}
+        </p>
       )}
-      {noAccount && <p className="empty-state" role="status">У продавца пока нет счёта в Ledger.</p>}
+      {noAccount && (
+        <p className="empty-state" role="status">
+          У продавца пока нет счёта в Ledger.
+        </p>
+      )}
       {balance.data && (
         <div className="balance-result" aria-live="polite" data-testid="merchant-balance">
           <span>Доступный баланс · продавец {balance.data.merchantId}</span>

@@ -33,7 +33,11 @@ describe("creating a payment", () => {
     submit();
 
     expect(await screen.findByTestId("payment-status")).toHaveTextContent("Проведён");
-    expect(createPayment).toHaveBeenCalledWith({ merchantId: 42, amount: 125050, currency: "RUB" }, expect.any(String), expect.any(AbortSignal));
+    expect(createPayment).toHaveBeenCalledWith(
+      { merchantId: 42, amount: 125050, currency: "RUB" },
+      expect.any(String),
+      expect.any(AbortSignal),
+    );
     expect(screen.getByTestId("payment-id")).toHaveTextContent(payment.id);
   });
 
@@ -53,7 +57,9 @@ describe("creating a payment", () => {
       render(<CreatePaymentPanel />);
       submit();
 
-      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
       expect(screen.getByTestId("payment-status")).toHaveTextContent("Проведён");
       expect(getPayment).toHaveBeenCalledWith(payment.id, expect.any(AbortSignal));
     } finally {
@@ -67,7 +73,9 @@ describe("creating a payment", () => {
       vi.mocked(createPayment).mockResolvedValue({ ...payment, status: "created" });
       const { unmount } = render(<CreatePaymentPanel />);
       submit();
-      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
 
       unmount();
       // The pause was aborted: no timer is left to fire, and no status is asked for afterwards.
@@ -80,9 +88,7 @@ describe("creating a payment", () => {
   });
 
   it("reuses the idempotency key after a network error for the same payment", async () => {
-    vi.mocked(createPayment)
-      .mockRejectedValueOnce(new Error("Сеть недоступна"))
-      .mockResolvedValueOnce(payment);
+    vi.mocked(createPayment).mockRejectedValueOnce(new Error("Сеть недоступна")).mockResolvedValueOnce(payment);
     render(<CreatePaymentPanel />);
     submit();
     await screen.findByRole("alert");
@@ -93,9 +99,7 @@ describe("creating a payment", () => {
   });
 
   it("reuses the idempotency key after the page is reloaded", async () => {
-    vi.mocked(createPayment)
-      .mockRejectedValueOnce(new Error("Сеть недоступна"))
-      .mockResolvedValueOnce(payment);
+    vi.mocked(createPayment).mockRejectedValueOnce(new Error("Сеть недоступна")).mockResolvedValueOnce(payment);
     const { unmount } = render(<CreatePaymentPanel />);
     submit();
     await screen.findByRole("alert");

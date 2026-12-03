@@ -9,10 +9,17 @@ function App() {
     <main className="app-shell">
       <header className="topbar">
         <a className="brand" href="#top" aria-label="Платёжная платформа, начало">
-          <span className="brand-mark" aria-hidden="true">H</span>
-          <span>Highload <small>PAYMENTS</small></span>
+          <span className="brand-mark" aria-hidden="true">
+            H
+          </span>
+          <span>
+            Highload <small>PAYMENTS</small>
+          </span>
         </a>
-        <span className="environment"><span />Учебный стенд</span>
+        <span className="environment">
+          <span />
+          Учебный стенд
+        </span>
       </header>
 
       <section className="hero" id="top">
@@ -29,8 +36,12 @@ function App() {
 
       <footer className="footer">
         <a href="/diagnostics">Диагностика Ledger</a>
-        <span>Payments API <code>{appConfig.paymentsApiUrl || `через Vite → ${appConfig.apiProxyTarget}`}</code></span>
-        <span>Ledger <code>{appConfig.ledgerApiUrl || `через Vite → ${appConfig.apiProxyTarget}`}</code></span>
+        <span>
+          Payments API <code>{appConfig.paymentsApiUrl || `через Vite → ${appConfig.apiProxyTarget}`}</code>
+        </span>
+        <span>
+          Ledger <code>{appConfig.ledgerApiUrl || `через Vite → ${appConfig.apiProxyTarget}`}</code>
+        </span>
       </footer>
     </main>
   );
