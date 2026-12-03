@@ -16,7 +16,7 @@ public sealed class Report(string folder, BenchOptions options, string k6Image, 
     public void Write(IReadOnlyList<StepResult> steps)
     {
         var text = new StringBuilder();
-        text.AppendLine($"# Антифрод под нагрузкой, {started.LocalDateTime.ToString("dd.MM.yyyy HH:mm", Russian)}");
+        text.AppendLine($"# Антифрод ({(options.Grpc ? "gRPC" : "HTTP")}) под нагрузкой, {started.LocalDateTime.ToString("dd.MM.yyyy HH:mm", Russian)}");
         text.AppendLine();
         text.AppendLine("| | |");
         text.AppendLine("|---|---|");
@@ -35,7 +35,7 @@ public sealed class Report(string folder, BenchOptions options, string k6Image, 
 
         text.AppendLine("## Медианы повторов");
         text.AppendLine();
-        text.AppendLine("| Процессов | Нагрузка, /с | Обработано, /с | Решений, /с | p50, мс | p95, мс | p99, мс | Ошибок | Не отправлено, /с | " +
+        text.AppendLine("| Процессов | Нагрузка, /с | Попыток, /с | Решений, /с | p50, мс | p95, мс | p99, мс | Ошибок | Не отправлено, /с | " +
                         "CPU антифрода | CPU Redis | CPU k6 | Байт Redis на проверку | Критерий |");
         text.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         foreach (var group in steps.GroupBy(step => (step.Workers, step.Rate)))
@@ -57,7 +57,7 @@ public sealed class Report(string folder, BenchOptions options, string k6Image, 
 
         text.AppendLine("## Каждый повтор");
         text.AppendLine();
-        text.AppendLine("| Процессов | Нагрузка, /с | Повтор | Обработано, /с | Решений, /с | p50, мс | p95, мс | p99, мс | Ошибок | 503: лимит / Redis | " +
+        text.AppendLine("| Процессов | Нагрузка, /с | Повтор | Попыток, /с | Решений, /с | p50, мс | p95, мс | p99, мс | Ошибок | Отказы: лимит / Redis | " +
                         "Не отправлено, /с | CPU антифрода, медиана / пик | CPU Redis | CPU k6 | Ключей в Redis | Память Redis, МБ | Пороги k6 |");
         text.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         foreach (var step in steps)

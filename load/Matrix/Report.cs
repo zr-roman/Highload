@@ -36,8 +36,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
             ? "эмулятор банка отвечает 500 на каждую авторизацию горячего продавца, остальных обслуживает с настройками по умолчанию (`--bank-fails-hot`). "
             : "эмулятор банка с настройками по умолчанию. ");
         text.Append(options.Antifraud
-            ? $"Антифрод — сервис из `src/antifraud-service` в Linux-контейнере рядом с Redis из docker compose, процессов uvicorn — {options.Workers}, " +
-              $"на 127.0.0.1:5400 и базе 1 Redis (`--antifraud`). Правило частоты пропускает продавцу без своей квоты {Count(options.Velocity)} платежей в минуту " +
+            ? $"Антифрод ({(options.Grpc ? "gRPC, порт 5401" : "HTTP, порт 5400")}) — сервис из `src/antifraud-service` в Linux-контейнере рядом с Redis из docker compose, процессов uvicorn — {options.Workers}, " +
+              $"на 127.0.0.1 и базе 1 Redis (`--antifraud`). Правило частоты пропускает продавцу без своей квоты {Count(options.Velocity)} платежей в минуту " +
               "(`--antifraud-velocity`): горячий продавец тоже без квоты, и сверх этого его платежи антифрод отклоняет, а сага отменяет. Payments.Api ждёт его с бюджетом стенда в кластере, 150 мс на попытку и 400 мс всего (`deploy/k8s/payments-api.yaml`), а не 50 и 150 из `appsettings.json`; без решения платёж ниже порога fail open " +
               "проводится без проверки, остальные ждут восстановления в `authorized`. "
             : "Антифрод — `FakeAntifraud` в процессе Payments.Api: разрешает каждый платёж. ");

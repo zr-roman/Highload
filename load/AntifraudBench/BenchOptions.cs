@@ -5,7 +5,7 @@ namespace AntifraudBench;
 /// <summary>The command line of the bench.</summary>
 public sealed record BenchOptions(
     IReadOnlyList<int> Workers, IReadOnlyList<int> Rates, int Repeats, int DurationSeconds, int WarmupSeconds,
-    int RedisTimeoutMs, int? MaxInFlight, double Cpus, string? K6Image, bool Build)
+    int RedisTimeoutMs, int? MaxInFlight, double Cpus, string? K6Image, bool Build, bool Grpc = false)
 {
     public const string Usage = """
         Antifraud bench: runs the antifraud service in a Linux container next to Redis, with every number of uvicorn
@@ -28,6 +28,7 @@ public sealed record BenchOptions(
                              existed (default: the service's own default)
           --cpus C           a processor limit of the antifraud container, as a pod's limit (default: 0, none)
           --k6-image IMAGE   the k6 image (default: grafana/k6 of the version of the k6 installed on Windows)
+          --grpc             use gRPC instead of HTTP
           --no-build         use the image highload-antifraud:bench built before instead of building it again
         """;
 
@@ -61,6 +62,7 @@ public sealed record BenchOptions(
                 "--max-in-flight" => options with { MaxInFlight = ParseNumber(name, Value(), min: 0) },
                 "--cpus" => options with { Cpus = ParseCpus(Value()) },
                 "--k6-image" => options with { K6Image = Value() },
+                "--grpc" => options with { Grpc = true },
                 "--no-build" => options with { Build = false },
                 _ => throw Error($"Unknown option {name}"),
             };

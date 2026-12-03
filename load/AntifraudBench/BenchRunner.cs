@@ -10,6 +10,7 @@ public static class BenchRunner
         Directory.CreateDirectory(reports);
 
         var stand = await Stand.PrepareAsync(repository, ct);
+        stand.Grpc = options.Grpc;
         var k6Image = await K6.ResolveImageAsync(options.K6Image, ct);
         if (options.Build)
             await stand.BuildAsync(Path.Combine(reports, "docker-build.log"), ct);

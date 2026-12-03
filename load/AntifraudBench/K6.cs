@@ -71,6 +71,7 @@ public sealed partial class K6(string image, string repository, Stand stand, str
         [
             "run", "-d", "--name", Container, "--network", stand.Network,
             "--mount", $"type=bind,source={Path.Combine(repository, "load")},target=/scripts,readonly",
+            "--mount", $"type=bind,source={Path.Combine(repository, "src", "antifraud-service", "antifraud")},target=/proto,readonly",
             "--mount", $"type=bind,source={reports},target=/out",
         ];
         foreach (var (name, value) in environment)
@@ -79,6 +80,9 @@ public sealed partial class K6(string image, string repository, Stand stand, str
         [
             Image, "run", .. options,
             "-e", $"BASE_URL=http://{Stand.Container}:{Stand.Port}",
+            "-e", $"TRANSPORT={(stand.Grpc ? "grpc" : "http")}",
+            "-e", $"GRPC_ADDRESS={Stand.Container}:50051",
+            "-e", "PROTO_DIR=/proto",
             "-e", $"RATE={rate}",
             "-e", $"DURATION={seconds}s",
             "/scripts/antifraud.js",
@@ -145,14 +149,14 @@ public sealed record K6Result(
                         crossed.Add($"{metric.Name} {threshold.Name}");
 
         return new K6Result(
-            Requests: (long)Get("http_reqs", "count"),
-            RequestsPerSecond: Get("http_reqs", "rate"),
-            P50: Get("http_req_duration", "med"),
-            P95: Get("http_req_duration", "p(95)"),
-            P99: Get("http_req_duration", "p(99)"),
-            // http_req_failed is a rate: its "passes" are the requests for which it is true, that is the failed ones.
-            Failed: (long)Get("http_req_failed", "passes"),
-            Status503: (long)Get("http_reqs{status:503}", "count"),
+            Requests: (long)Get("attempts", "count"),
+            RequestsPerSecond: Get("attempts", "rate"),
+            P50: Get("decision_ms", "med"),
+            P95: Get("decision_ms", "p(95)"),
+            P99: Get("decision_ms", "p(99)"),
+            // check_failed is a rate: its "passes" are the requests for which it is true, that is the failed ones.
+            Failed: (long)Get("check_failed", "passes"),
+            Status503: (long)Get("refusals", "count"),
             Overloaded: (long)Get("refusals{reason:overloaded}", "count"),
             RedisTimeouts: (long)Get("refusals{reason:redis}", "count"),
             // Checks that got allow or deny: what the service is for. Over its capacity it can answer many requests

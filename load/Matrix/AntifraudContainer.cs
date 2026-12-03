@@ -68,6 +68,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
 
         var run = await Processes.RunCommandAsync("docker",
             "run", "-d", "--name", Container, "--network", network, "-p", $"127.0.0.1:5400:{Port}",
+            "-p", "127.0.0.1:5401:50051", "-e", "ANTIFRAUD_GRPC_BIND=0.0.0.0:50051",
             "-e", $"ANTIFRAUD_REDIS_URL=redis://{RedisContainer}:6379/{RedisDatabase}",
             "-e", $"ANTIFRAUD_VELOCITY_LIMIT={velocityLimit}",
             Image,

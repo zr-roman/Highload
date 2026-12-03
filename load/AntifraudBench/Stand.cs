@@ -11,6 +11,7 @@ public sealed partial class Stand(string repository, string network)
     public const string Container = "highload-antifraud-bench";
 
     // Inside the container. The service listens on 8000, as in the cluster (Dockerfile).
+    public bool Grpc { get; set; }
     public const int Port = 8000;
 
     public string Network { get; } = network;
@@ -67,7 +68,8 @@ public sealed partial class Stand(string repository, string network)
         List<string> arguments =
         [
             "run", "-d", "--name", Container, "--network", Network,
-            "-e", $"ANTIFRAUD_REDIS_URL=redis://{RedisContainer}:6379/0",
+            "-e", "ANTIFRAUD_GRPC_BIND=0.0.0.0:50051",
+            "-e", $"ANTIFRAUD_REDIS_URL=redis://{RedisContainer}:6379/2",
             "-e", $"ANTIFRAUD_REDIS_TIMEOUT_MS={redisTimeoutMs}",
         ];
 
@@ -111,7 +113,8 @@ public sealed partial class Stand(string repository, string network)
 
             var health = await Shell.RunAsync("docker",
                 ["exec", Container, "python", "-c",
-                 $"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{Port}/healthz', timeout=1)"], ct);
+                 $"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{Port}/healthz', timeout=1)" +
+                 (Grpc ? "; import grpc; grpc.channel_ready_future(grpc.insecure_channel('127.0.0.1:50051')).result(timeout=2)" : "")], ct);
             healthy = health.ExitCode == 0;
 
             // docker top runs ps in the VM of Docker, so the slim image needs no ps of its own.
@@ -140,11 +143,11 @@ public sealed partial class Stand(string repository, string network)
 
     /// <summary>Every step starts on an empty Redis: the steps start alike, and the keys after it are the step's own.</summary>
     public async Task FlushRedisAsync(CancellationToken ct) =>
-        await Shell.RunCheckedAsync("FLUSHDB of Redis", "docker", ["exec", RedisContainer, "redis-cli", "flushdb"], ct);
+        await Shell.RunCheckedAsync("FLUSHDB of Redis", "docker", ["exec", RedisContainer, "redis-cli", "-n", "2", "flushdb"], ct);
 
     public async Task<RedisUsage> ReadRedisAsync(CancellationToken ct)
     {
-        var keys = await Shell.RunCheckedAsync("DBSIZE of Redis", "docker", ["exec", RedisContainer, "redis-cli", "dbsize"], ct);
+        var keys = await Shell.RunCheckedAsync("DBSIZE of Redis", "docker", ["exec", RedisContainer, "redis-cli", "-n", "2", "dbsize"], ct);
         var memory = await Shell.RunCheckedAsync("INFO of Redis", "docker", ["exec", RedisContainer, "redis-cli", "info", "memory"], ct);
         var used = UsedMemory().Match(memory);
         return new RedisUsage(long.Parse(keys), used.Success ? long.Parse(used.Groups[1].Value) : 0);

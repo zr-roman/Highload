@@ -195,11 +195,12 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
             ["RateLimiting__Merchant__Enabled"] = limiter ? "true" : "false",
             // Without --antifraud it decides in the process: the matrix measures the way of a payment and stays comparable
             // with the matrices before the saga. With it, the service of the container: the cost of the check in the way.
-            ["Antifraud__Mode"] = Antifraud is null ? "Fake" : "Http",
+            ["Antifraud__Mode"] = Antifraud is null ? "Fake" : options.Grpc ? "Grpc" : "Http",
         };
 
         if (Antifraud is not null)
         {
+            settings["Antifraud__GrpcAddress"] = "http://127.0.0.1:5401";
             settings["Antifraud__BaseAddress"] = $"{AntifraudContainer.Url}/";
             // The budget of the stand in the cluster, not the 50 and 150 ms of appsettings.json, for the same reason
             // (deploy/k8s/payments-api.yaml): on a laptop busy with the whole stand an attempt of 50 ms is often cut
@@ -231,7 +232,8 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
                 Add(unknownChecks);
             else if (line.Contains("Antifraud gave no decision on payment", StringComparison.Ordinal))
                 Add(failOpen);
-            else if (line.Contains("EventName: 'OnCircuitOpened', Source: 'IAntifraud-standard", StringComparison.Ordinal))
+            else if (line.Contains("EventName: 'OnCircuitOpened', Source: 'IAntifraud-standard", StringComparison.Ordinal) ||
+                     line.Contains("EventName: 'OnCircuitOpened', Source: 'antifraud-grpc", StringComparison.Ordinal))
                 Add(circuitOpened);
             else if (line.Contains("Antifraud unavailable, recovery paused", StringComparison.Ordinal))
                 Add(recoveryPaused);
