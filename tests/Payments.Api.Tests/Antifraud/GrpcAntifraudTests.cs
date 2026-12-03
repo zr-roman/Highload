@@ -27,7 +27,7 @@ public sealed class GrpcAntifraudTests
         }
     }
 
-    private static ServiceProvider Services(Stub stub)
+    private static ServiceProvider Services(Stub stub, IEnumerable<KeyValuePair<string, string?>>? overrides = null)
     {
         var config = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json")
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -36,7 +36,10 @@ public sealed class GrpcAntifraudTests
                 ["Antifraud:Resilience:TotalRequestTimeout:Timeout"] = "00:00:03",
                 ["RateLimiting:Merchant:Overrides:42:TokensPerSecond"] = "1000",
                 ["RateLimiting:Merchant:Overrides:42:Burst"] = "2000",
-            }).Build();
+            })
+            .AddInMemoryCollection(overrides ?? [])
+            .Build();
+
         var section = config.GetSection("Antifraud");
         var services = new ServiceCollection();
         services.AddLogging();
@@ -52,17 +55,21 @@ public sealed class GrpcAntifraudTests
     public async Task Retry_Preserves_Payment_And_Returns_The_Business_Denial()
     {
         var tries = 0;
+
         var stub = new Stub((request, options) =>
         {
             Assert.NotNull(options.Deadline);
+
             if (++tries == 1)
                 throw new RpcException(new Status(StatusCode.Unavailable, "redis unavailable"));
+
             return Task.FromResult(new CheckPaymentReply
             {
                 PaymentId = request.PaymentId, Decision = Decision.Deny, Score = 1,
                 Reasons = { "velocity" }, ModelVersion = "rules-2",
             });
         });
+
         using var services = Services(stub);
         var result = await services.GetRequiredService<IAntifraud>().CheckAsync(Payment, TestContext.Current.CancellationToken);
         Assert.Equal(AntifraudOutcome.Deny, result.Outcome);
@@ -90,49 +97,6 @@ public sealed class GrpcAntifraudTests
     }
 
     [Fact]
-    public async Task Open_Circuit_Stops_Grpc_Calls_And_Signals_Recovery_To_Pause()
-    {
-        var stub = new Stub((_, _) => throw new RpcException(new Status(StatusCode.Unavailable, "redis unavailable")));
-        using var services = Services(stub);
-        var resilience = services.GetRequiredService<IOptions<AntifraudOptions>>().Value.Resilience;
-        var threshold = resilience.CircuitBreaker.MinimumThroughput;
-        var attempts = 1 + resilience.Retry.MaxRetryAttempts;
-        var ct = TestContext.Current.CancellationToken;
-        var client = services.GetRequiredService<IAntifraud>();
-
-        // The breaker counts individual attempts, including retries.
-        for (var i = 0; i < threshold; i += attempts)
-        {
-            var result = await client.CheckAsync(Payment with { Id = Guid.NewGuid() }, ct);
-            Assert.Equal(AntifraudOutcome.Unknown, result.Outcome);
-        }
-        Assert.Equal(threshold, stub.Requests.Count);
-
-        // A new saga resolves a new client, but the circuit is shared across payments.
-        var nextClient = services.GetRequiredService<IAntifraud>();
-        var rejected = await nextClient.CheckAsync(Payment with { Id = Guid.NewGuid() }, ct);
-        Assert.Equal(AntifraudOutcome.Unknown, rejected.Outcome);
-        Assert.True(rejected.CircuitOpen);
-        Assert.Equal(threshold, stub.Requests.Count);
-    }
-
-    [Theory]
-    [InlineData("antifraud/checks")]
-    [InlineData("ftp://antifraud:5401")]
-    public void Invalid_GrpcAddress_Fails_At_Startup(string address)
-    {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Antifraud:Mode"] = "Grpc",
-            ["Antifraud:GrpcAddress"] = address,
-        }).Build();
-        var services = new ServiceCollection();
-
-        var error = Assert.Throws<InvalidOperationException>(() => services.AddAntifraud(config.GetSection("Antifraud")));
-        Assert.Contains("Antifraud:GrpcAddress", error.Message);
-    }
-
-    [Fact]
     public async Task Invalid_Request_Is_Never_Retried_Or_Converted_To_Fail_Open()
     {
         var stub = new Stub((_, _) => throw new RpcException(new Status(StatusCode.InvalidArgument, "currency")));
@@ -141,5 +105,48 @@ public sealed class GrpcAntifraudTests
         var error = await Assert.ThrowsAsync<RpcException>(() => client.CheckAsync(Payment, TestContext.Current.CancellationToken));
         Assert.Equal(StatusCode.InvalidArgument, error.StatusCode);
         Assert.Single(stub.Requests);
+    }
+
+    [Fact]
+    public async Task Open_Circuit_Of_Antifraud_Stops_Calling_It_And_Is_Reported_In_The_Decision()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var healthy = false;
+        var stub = new Stub((request, _) => healthy
+            ? Task.FromResult(new CheckPaymentReply { PaymentId = request.PaymentId, Decision = Decision.Allow, ModelVersion = "rules-2" })
+            : throw new RpcException(new Status(StatusCode.Unavailable, "redis unavailable")));
+        using var services = Services(stub);
+        var resilience = services.GetRequiredService<IOptions<AntifraudOptions>>().Value.Resilience;
+        var attempts = resilience.Retry.MaxRetryAttempts + 1;
+        var minimumThroughput = resilience.CircuitBreaker.MinimumThroughput;
+        var client = services.GetRequiredService<IAntifraud>();
+
+        // Each failing check makes `attempts` attempts, and the breaker counts attempts: these checks make enough of
+        // them to open it. No clock is moved: the circuit opens on the count, and BreakDuration only decides when it
+        // would close again.
+        var calls = minimumThroughput / attempts + 1;
+        for (var i = 0; i < calls; i++)
+            Assert.Equal(AntifraudOutcome.Unknown, (await client.CheckAsync(Payment, ct)).Outcome);
+
+        // Open circuit: antifraud answers again, but the check fails fast with Unknown and does not reach it. The
+        // decision says so, because recovery pauses on it instead of asking every stale payment in turn.
+        healthy = true;
+        var rejected = await client.CheckAsync(Payment, ct);
+        Assert.Equal(AntifraudOutcome.Unknown, rejected.Outcome);
+        Assert.True(rejected.CircuitOpen);
+        Assert.Equal(minimumThroughput, stub.Requests.Count);
+    }
+
+    // Program.cs registers the antifraud with this same AddAntifraud, so a throw here is a service that does not start.
+    [Theory]
+    [InlineData("antifraud:5401")]        // no scheme: .NET reads "antifraud" as the scheme
+    [InlineData("ftp://antifraud:5401")]  // absolute, but not HTTP
+    [InlineData("antifraud/check")]       // not absolute
+    public void Grpc_Address_That_Is_Not_Absolute_Http_Stops_The_Start(string address)
+    {
+        var stub = new Stub((_, _) => throw new InvalidOperationException("the start must fail before any call"));
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            Services(stub, new Dictionary<string, string?> { ["Antifraud:GrpcAddress"] = address }).Dispose());
+        Assert.Contains("Antifraud:GrpcAddress must be an absolute HTTP or HTTPS URI", error.Message);
     }
 }
