@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text;
 
 namespace AntifraudBench;
@@ -16,16 +16,16 @@ public sealed class Report(string folder, BenchOptions options, string k6Image, 
     public void Write(IReadOnlyList<StepResult> steps)
     {
         var text = new StringBuilder();
-        text.AppendLine($"# Антифрод ({(options.Grpc ? "gRPC" : "HTTP")}) под нагрузкой, {started.LocalDateTime.ToString("dd.MM.yyyy HH:mm", Russian)}");
+        text.AppendLine(Russian, $"# Антифрод ({(options.Grpc ? "gRPC" : "HTTP")}) под нагрузкой, {started.LocalDateTime.ToString("dd.MM.yyyy HH:mm", Russian)}");
         text.AppendLine();
         text.AppendLine("| | |");
         text.AppendLine("|---|---|");
-        text.AppendLine($"| Коммит | {commit} |");
-        text.AppendLine($"| Антифрод | `{Stand.Image}`, Linux-контейнер в сети docker compose рядом с Redis; " +
+        text.AppendLine(Russian, $"| Коммит | {commit} |");
+        text.AppendLine(Russian, $"| Антифрод | `{Stand.Image}`, Linux-контейнер в сети docker compose рядом с Redis; " +
                         $"`ANTIFRAUD_REDIS_TIMEOUT_MS` = {options.RedisTimeoutMs}; " +
-                        $"`ANTIFRAUD_MAX_IN_FLIGHT` = {(options.MaxInFlight is { } limit ? (limit == 0 ? "0, без лимита" : limit.ToString()) : "по умолчанию сервиса")}; " +
+                        $"`ANTIFRAUD_MAX_IN_FLIGHT` = {(options.MaxInFlight is { } limit ? (limit == 0 ? "0, без лимита" : limit.ToString(Russian)) : "по умолчанию сервиса")}; " +
                         $"{(options.Cpus > 0 ? $"лимит процессора {Number(options.Cpus, "0.##")}" : "без лимита процессора")} |");
-        text.AppendLine($"| Нагрузка | `{k6Image}` в контейнере в той же сети, [load/antifraud.js](../../antifraud.js), " +
+        text.AppendLine(Russian, $"| Нагрузка | `{k6Image}` в контейнере в той же сети, [load/antifraud.js](../../antifraud.js), " +
                         $"10 000 продавцов поровну; {options.DurationSeconds} с на ступень, прогрев {options.WarmupSeconds} с после каждого запуска, " +
                         $"{options.Repeats} повтор(а) на ступень, перед каждым Redis очищается |");
         text.AppendLine("| Процессор | `docker stats` раз в секунду, медиана за ступень; 100 % — одно ядро |");
@@ -44,7 +44,7 @@ public sealed class Report(string folder, BenchOptions options, string k6Image, 
             double Median(Func<StepResult, double> value) => MedianOf(repeats.Select(value));
             var met = repeats.Count(step => step.MeetsCriterion);
 
-            text.AppendLine(
+            text.AppendLine(Russian,
                 $"| {group.Key.Workers} | {group.Key.Rate} | {Number(Median(s => s.K6.RequestsPerSecond), "0")} | " +
                 $"{Number(Median(s => s.K6.DecisionsPerSecond), "0")} | " +
                 $"{Number(Median(s => s.K6.P50), "0.0")} | {Number(Median(s => s.K6.P95), "0.0")} | {Number(Median(s => s.K6.P99), "0.0")} | " +
@@ -62,7 +62,7 @@ public sealed class Report(string folder, BenchOptions options, string k6Image, 
         text.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         foreach (var step in steps)
         {
-            text.AppendLine(
+            text.AppendLine(Russian,
                 $"| {step.Workers} | {step.Rate} | {step.Repeat} | {Number(step.K6.RequestsPerSecond, "0")} | " +
                 $"{Number(step.K6.DecisionsPerSecond, "0")} | " +
                 $"{Number(step.K6.P50, "0.0")} | {Number(step.K6.P95, "0.0")} | {Number(step.K6.P99, "0.0")} | " +

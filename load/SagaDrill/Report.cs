@@ -15,16 +15,16 @@ public static class Report
     {
         var text = new StringBuilder();
         text.Append(options.Only == Part.Preflight ? "# Учения саги: предпроверка\n\n" : "# Учения саги\n\n");
-        text.Append($"{started:dd.MM.yyyy HH:mm}. ");
+        text.Append(CultureInfo.InvariantCulture, $"{started:dd.MM.yyyy HH:mm}. ");
         text.Append(commit is null ? "Коммит неизвестен. " : $"Коммит `{commit}`{(dirty ? " и незакоммиченные изменения" : "")}. ");
-        text.Append($"Prometheus — {route}.\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"Prometheus — {route}.\n\n");
 
         text.Append("## Проверки\n\n");
         Checks(text, "Предпроверка", preflight.Checks);
         foreach (var phase in phases)
         {
             if (phase.NotRun is { } why)
-                text.Append($"{phase.Title} не запускалась: {why}.\n\n");
+                text.Append(CultureInfo.InvariantCulture, $"{phase.Title} не запускалась: {why}.\n\n");
             else
                 Checks(text, phase.Title, phase.Checks);
         }
@@ -47,10 +47,10 @@ public static class Report
 
     private static void Checks(StringBuilder text, string title, IReadOnlyList<Check> checks)
     {
-        text.Append($"{title}:\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"{title}:\n\n");
 
         foreach (var check in checks)
-            text.Append($"- {(check.Ok ? "✓" : "✗")} **{check.Name}**: {check.Detail}\n");
+            text.Append(CultureInfo.InvariantCulture, $"- {(check.Ok ? "✓" : "✗")} **{check.Name}**: {check.Detail}\n");
 
         text.Append('\n');
     }
@@ -62,16 +62,16 @@ public static class Report
         text.Append($"{options.Rate} платежей в секунду, {options.DenySeconds} с, обычная смесь k6. Продавец {DenyPhase.HotMerchant} получает " +
             "около 10 % платежей — больше, чем правило частоты пропускает обычному продавцу (100 в минуту), — и его лишние платежи " +
             "антифрод отклоняет. Фаза начинается, когда платежи прогрева уже завершились; метрики — разница счётчиков до и после.\n\n");
-        text.Append($"k6: запросов {N(deny.K6.Requests)}, ошибок {N(deny.K6.Failed)}, пропущенных итераций {N(deny.K6.Dropped)}, " +
+        text.Append(CultureInfo.InvariantCulture, $"k6: запросов {N(deny.K6.Requests)}, ошибок {N(deny.K6.Failed)}, пропущенных итераций {N(deny.K6.Dropped)}, " +
             $"медиана {Ms(deny.K6.Median)}, p99 {Ms(deny.K6.P99)}.\n\n");
         text.Append("| | |\n|---|---|\n");
-        text.Append($"| Платежи фазы в базе | {string.Join(", ", deny.Statuses.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))} |\n");
-        text.Append($"| Решения антифрода | разрешил {N(c.Allow)}, отказал {N(c.Deny)}, нет решения {N(c.Unknown)} |\n");
-        text.Append($"| Отмены | после отказа: void {N(c.VoidedOnDeny)}, void ответил 404 — {N(c.VoidNotFound)}, 409 — {N(c.VoidConflict)}; " +
+        text.Append(CultureInfo.InvariantCulture, $"| Платежи фазы в базе | {string.Join(", ", deny.Statuses.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Решения антифрода | разрешил {N(c.Allow)}, отказал {N(c.Deny)}, нет решения {N(c.Unknown)} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Отмены | после отказа: void {N(c.VoidedOnDeny)}, void ответил 404 — {N(c.VoidNotFound)}, 409 — {N(c.VoidConflict)}; " +
             $"банк уже отменил — {N(c.BankVoided)} |\n");
-        text.Append($"| Без проверки (fail open) | {N(c.FailOpen)} |\n");
-        text.Append($"| Отменённые по продавцам | {(deny.VoidedByMerchant.Count == 0 ? "—" : string.Join(", ", deny.VoidedByMerchant.Select(m => $"{m.Merchant} — {N(m.Voided)}")))} |\n");
-        text.Append($"| Все платежи завершены | {(deny.Settled is { } s ? $"через {s.TotalSeconds:0} с после нагрузки" : $"нет, и через {options.SettleSeconds} с")} |\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Без проверки (fail open) | {N(c.FailOpen)} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Отменённые по продавцам | {(deny.VoidedByMerchant.Count == 0 ? "—" : string.Join(", ", deny.VoidedByMerchant.Select(m => $"{m.Merchant} — {N(m.Voided)}")))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Все платежи завершены | {(deny.Settled is { } s ? $"через {s.TotalSeconds:0} с после нагрузки" : $"нет, и через {options.SettleSeconds} с")} |\n\n");
     }
 
     private static void Outage(StringBuilder text, DrillOptions options, OutageResult outage)
@@ -87,40 +87,40 @@ public static class Report
             "без решения антифрода проводится без проверки (fail open, только в запросе), остальные ждут его в `authorized`, и " +
             "восстановление проверяет их снова, когда антифрод вернулся. Время — от остановки, по часам кластера; Prometheus " +
             $"вычисляет правила раз в {Value(outage.Interval)} с. Метрики — разница счётчиков до и после фазы.\n\n");
-        text.Append($"k6: запросов {N(outage.K6.Requests)}, ошибок {N(outage.K6.Failed)}, пропущенных итераций {N(outage.K6.Dropped)}, " +
+        text.Append(CultureInfo.InvariantCulture, $"k6: запросов {N(outage.K6.Requests)}, ошибок {N(outage.K6.Failed)}, пропущенных итераций {N(outage.K6.Dropped)}, " +
             $"медиана {Ms(outage.K6.Median)}, p99 {Ms(outage.K6.P99)}.\n\n");
 
         text.Append("| Событие | Время |\n|---|---|\n");
-        text.Append($"| Нагрузка началась | {OutagePhase.At(From(times.LoadStart))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Нагрузка началась | {OutagePhase.At(From(times.LoadStart))} |\n");
         text.Append("| Антифрод остановлен | 0 с |\n");
-        text.Append($"| Антифрод возвращён | {OutagePhase.At(From(times.Back))} |\n");
-        text.Append($"| Реплики антифрода готовы | {(times.Ready is { } ready ? OutagePhase.At(From(ready)) : "не дождались")} |\n");
-        text.Append($"| Нагрузка закончилась | {OutagePhase.At(From(times.LoadEnd))} |\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Антифрод возвращён | {OutagePhase.At(From(times.Back))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Реплики антифрода готовы | {(times.Ready is { } ready ? OutagePhase.At(From(ready)) : "не дождались")} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Нагрузка закончилась | {OutagePhase.At(From(times.LoadEnd))} |\n\n");
 
         text.Append("Алерты — по сэмплам `ALERTS`: первое вычисление в pending, первое в firing; погас — на вычислении после последнего в firing.\n\n");
         text.Append("| Алерт | Pending | Firing | Погас |\n|---|---|---|---|\n");
 
         foreach (var alert in outage.Alerts)
-            text.Append($"| `{alert.Name}` | {At(alert.Pending)} | {At(alert.Firing)} | {(alert.FiringAtEnd ? "горит" : At(alert.Resolved))} |\n");
+            text.Append(CultureInfo.InvariantCulture, $"| `{alert.Name}` | {At(alert.Pending)} | {At(alert.Firing)} | {(alert.FiringAtEnd ? "горит" : At(alert.Resolved))} |\n");
         
         text.Append('\n');
 
         var large = outage.Large;
         text.Append("| | |\n|---|---|\n");
-        text.Append($"| Платежи фазы в базе | {string.Join(", ", outage.Statuses.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))} |\n");
-        text.Append($"| Решения антифрода | разрешил {N(c.Allow)}, отказал {N(c.Deny)}; нет решения: в запросе {N(c.UnknownInRequest)}, " +
+        text.Append(CultureInfo.InvariantCulture, $"| Платежи фазы в базе | {string.Join(", ", outage.Statuses.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Решения антифрода | разрешил {N(c.Allow)}, отказал {N(c.Deny)}; нет решения: в запросе {N(c.UnknownInRequest)}, " +
             $"в восстановлении {N(c.UnknownInRecovery)} |\n");
-        text.Append($"| Без проверки (fail open) | {N(c.FailOpen)} |\n");
-        text.Append($"| Ждали антифрод в `authorized` | {N(c.WaitedInRequest)} платежей; восстановление застало антифрод молчащим {N(c.WaitedInRecovery)} раз |\n");
-        text.Append($"| Отмены | после отказа: void {N(c.VoidedOnDeny)}, void ответил 404 — {N(c.VoidNotFound)}, 409 — {N(c.VoidConflict)}; " +
+        text.Append(CultureInfo.InvariantCulture, $"| Без проверки (fail open) | {N(c.FailOpen)} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Ждали антифрод в `authorized` | {N(c.WaitedInRequest)} платежей; восстановление застало антифрод молчащим {N(c.WaitedInRecovery)} раз |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Отмены | после отказа: void {N(c.VoidedOnDeny)}, void ответил 404 — {N(c.VoidNotFound)}, 409 — {N(c.VoidConflict)}; " +
             $"банк уже отменил — {N(c.BankVoided)} |\n");
-        text.Append($"| Платежи от {OutagePhase.Roubles(outage.FailOpenBelow)}, созданные пока антифрод лежал (с +{OutagePhase.ShutDown.TotalSeconds:0} с: до того его поды ещё завершались) | " +
+        text.Append(CultureInfo.InvariantCulture, $"| Платежи от {OutagePhase.Roubles(outage.FailOpenBelow)}, созданные пока антифрод лежал (с +{OutagePhase.ShutDown.TotalSeconds:0} с: до того его поды ещё завершались) | " +
             $"{N(large.Made)}: проведены после его возвращения — {N(large.Captured - large.CapturedBeforeBack)}, отменены — {N(large.Voided)}, " +
             $"банк отклонил — {N(large.Declined)}, в работе — {N(large.InProgress)}, проведены до возвращения — {N(large.CapturedBeforeBack)} |\n");
-        text.Append($"| Дольше всех ждал в `authorized` | {(outage.LongestWait is var (seconds, at) ? $"{N(seconds)} с, в {OutagePhase.At(at)}" : "—")} |\n");
-        text.Append($"| Самый старый платёж, созданный до остановки и переждавший аварию | " +
+        text.Append(CultureInfo.InvariantCulture, $"| Дольше всех ждал в `authorized` | {(outage.LongestWait is var (seconds, at) ? $"{N(seconds)} с, в {OutagePhase.At(at)}" : "—")} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Самый старый платёж, созданный до остановки и переждавший аварию | " +
             $"{(outage.Carried is { } carried ? $"создан в {OutagePhase.At(carried)}" : "такого не было")} |\n");
-        text.Append($"| Все платежи завершены | {(outage.Settled is { } s ? $"через {s.TotalSeconds:0} с после нагрузки" : $"нет, и через {options.SettleSeconds} с")} |\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Все платежи завершены | {(outage.Settled is { } s ? $"через {s.TotalSeconds:0} с после нагрузки" : $"нет, и через {options.SettleSeconds} с")} |\n\n");
 
         Drain(text, outage);
     }
@@ -139,30 +139,30 @@ public static class Report
             "переходит на локальный лимит пода, антифрод отвечает 503: платёж меньше " +
             $"{OutagePhase.Roubles(redis.FailOpenBelow)} проводится без проверки, остальные ждут в `authorized`. Время — от остановки, по часам " +
             "кластера. Метрики — разница счётчиков до и после фазы.\n\n");
-        text.Append($"k6: запросов {N(redis.K6.Requests)}, ошибок {N(redis.K6.Failed)}, пропущенных итераций {N(redis.K6.Dropped)}, " +
+        text.Append(CultureInfo.InvariantCulture, $"k6: запросов {N(redis.K6.Requests)}, ошибок {N(redis.K6.Failed)}, пропущенных итераций {N(redis.K6.Dropped)}, " +
             $"медиана {Ms(redis.K6.Median)}, p99 {Ms(redis.K6.P99)}.\n\n");
 
         text.Append("| Событие | Время |\n|---|---|\n");
-        text.Append($"| Нагрузка началась | {OutagePhase.At(From(times.LoadStart))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Нагрузка началась | {OutagePhase.At(From(times.LoadStart))} |\n");
         text.Append("| Redis остановлен | 0 с |\n");
-        text.Append($"| Redis возвращён | {OutagePhase.At(From(times.Back))} |\n");
-        text.Append($"| Копии Redis готовы | {(times.Ready is { } ready ? OutagePhase.At(From(ready)) : "не дождались")} |\n");
-        text.Append($"| Нагрузка закончилась | {OutagePhase.At(From(times.LoadEnd))} |\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Redis возвращён | {OutagePhase.At(From(times.Back))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Копии Redis готовы | {(times.Ready is { } ready ? OutagePhase.At(From(ready)) : "не дождались")} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Нагрузка закончилась | {OutagePhase.At(From(times.LoadEnd))} |\n\n");
 
         var large = redis.Large;
         text.Append("| | |\n|---|---|\n");
-        text.Append($"| Платежи фазы в базе | {string.Join(", ", redis.Statuses.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))} |\n");
-        text.Append($"| Создано, пока Redis не было (с +{OutagePhase.ShutDown.TotalSeconds:0} с) | {N(redis.MadeWhileDown)} |\n");
-        text.Append($"| Решения антифрода | разрешил {N(c.Allow)}, отказал {N(c.Deny)}; нет решения: в запросе {N(c.UnknownInRequest)}, " +
+        text.Append(CultureInfo.InvariantCulture, $"| Платежи фазы в базе | {string.Join(", ", redis.Statuses.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Создано, пока Redis не было (с +{OutagePhase.ShutDown.TotalSeconds:0} с) | {N(redis.MadeWhileDown)} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Решения антифрода | разрешил {N(c.Allow)}, отказал {N(c.Deny)}; нет решения: в запросе {N(c.UnknownInRequest)}, " +
             $"в восстановлении {N(c.UnknownInRecovery)} |\n");
-        text.Append($"| Без проверки (fail open) | {N(c.FailOpen)} |\n");
-        text.Append($"| Ждали антифрод в `authorized` | {N(c.WaitedInRequest)} платежей; восстановление застало антифрод молчащим {N(c.WaitedInRecovery)} раз |\n");
-        text.Append($"| Отмены | после отказа: void {N(c.VoidedOnDeny)}, void ответил 404 — {N(c.VoidNotFound)}, 409 — {N(c.VoidConflict)}; " +
+        text.Append(CultureInfo.InvariantCulture, $"| Без проверки (fail open) | {N(c.FailOpen)} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Ждали антифрод в `authorized` | {N(c.WaitedInRequest)} платежей; восстановление застало антифрод молчащим {N(c.WaitedInRecovery)} раз |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Отмены | после отказа: void {N(c.VoidedOnDeny)}, void ответил 404 — {N(c.VoidNotFound)}, 409 — {N(c.VoidConflict)}; " +
             $"банк уже отменил — {N(c.BankVoided)} |\n");
-        text.Append($"| Платежи от {OutagePhase.Roubles(redis.FailOpenBelow)}, созданные без Redis | " +
+        text.Append(CultureInfo.InvariantCulture, $"| Платежи от {OutagePhase.Roubles(redis.FailOpenBelow)}, созданные без Redis | " +
             $"{N(large.Made)}: проведены после его возвращения — {N(large.Captured - large.CapturedBeforeBack)}, отменены — {N(large.Voided)}, " +
             $"банк отклонил — {N(large.Declined)}, в работе — {N(large.InProgress)}, проведены до возвращения — {N(large.CapturedBeforeBack)} |\n");
-        text.Append($"| Все платежи завершены | {(redis.Settled is { } s ? $"через {s.TotalSeconds:0} с после нагрузки" : $"нет, и через {options.SettleSeconds} с")} |\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Все платежи завершены | {(redis.Settled is { } s ? $"через {s.TotalSeconds:0} с после нагрузки" : $"нет, и через {options.SettleSeconds} с")} |\n\n");
     }
 
     private static void Kill(StringBuilder text, DrillOptions options, KillResult kill)
@@ -178,22 +178,22 @@ public static class Report
             "(`kubectl delete pod --grace-period=0 --force`): саги, которые они вели, обрываются на любом шаге, и брошенные платежи доводит " +
             "восстановление. Счётчики убитых подов теряются вместе с ними, поэтому фаза судит по базе и банку, а не по метрикам. " +
             "Время — от убийства, по часам кластера.\n\n");
-        text.Append($"k6: запросов {N(kill.K6.Requests)}, ошибок {N(kill.K6.Failed)}, пропущенных итераций {N(kill.K6.Dropped)}, " +
+        text.Append(CultureInfo.InvariantCulture, $"k6: запросов {N(kill.K6.Requests)}, ошибок {N(kill.K6.Failed)}, пропущенных итераций {N(kill.K6.Dropped)}, " +
             $"медиана {Ms(kill.K6.Median)}, p99 {Ms(kill.K6.P99)}. Ошибки — запросы, оборванные убийством, и ответы Traefik, пока новых подов не было.\n\n");
 
         text.Append("| Событие | Время |\n|---|---|\n");
-        text.Append($"| Нагрузка началась | {OutagePhase.At(From(times.LoadStart))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Нагрузка началась | {OutagePhase.At(From(times.LoadStart))} |\n");
         text.Append("| Поды Payments.Api убиты | 0 с |\n");
-        text.Append($"| Новые поды готовы | {(times.ApiReady is { } ready ? OutagePhase.At(From(ready)) : "не дождались")} |\n");
-        text.Append($"| Нагрузка закончилась | {OutagePhase.At(From(times.LoadEnd))} |\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Новые поды готовы | {(times.ApiReady is { } ready ? OutagePhase.At(From(ready)) : "не дождались")} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Нагрузка закончилась | {OutagePhase.At(From(times.LoadEnd))} |\n\n");
 
         text.Append("| | |\n|---|---|\n");
-        text.Append($"| Платежи фазы в базе | {string.Join(", ", kill.Statuses.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))} |\n");
-        text.Append($"| Проведены | от {OutagePhase.Roubles(kill.FailOpenBelow)} — {N(p.CapturedLarge)}, мельче без проверки — {N(p.CapturedSmall)} |\n");
-        text.Append($"| Отменены | {N(p.Voided)}, из них восстановлением (через {OutagePhase.Recovery("StaleAfter").TotalSeconds:0} с и позже после создания) — " +
+        text.Append(CultureInfo.InvariantCulture, $"| Платежи фазы в базе | {string.Join(", ", kill.Statuses.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Проведены | от {OutagePhase.Roubles(kill.FailOpenBelow)} — {N(p.CapturedLarge)}, мельче без проверки — {N(p.CapturedSmall)} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Отменены | {N(p.Voided)}, из них восстановлением (через {OutagePhase.Recovery("StaleAfter").TotalSeconds:0} с и позже после создания) — " +
             $"{N(p.VoidedByRecovery)}; `payments.voided` восстановления по счётчикам — {Whole(kill.RecoveryVoided)} |\n");
-        text.Append($"| Банк о случайных отменённых | {(kill.Bank is { } bank ? $"спрошено {N(bank.Asked)}: {string.Join(", ", bank.ByStatus.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))}" : "не спрашивали: отменённых нет")} |\n");
-        text.Append($"| Все платежи завершены | {(kill.Settled is { } s ? $"через {s.TotalSeconds:0} с после нагрузки" : $"нет, и через {options.SettleSeconds} с")} |\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Банк о случайных отменённых | {(kill.Bank is { } bank ? $"спрошено {N(bank.Asked)}: {string.Join(", ", bank.ByStatus.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))}" : "не спрашивали: отменённых нет")} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Все платежи завершены | {(kill.Settled is { } s ? $"через {s.TotalSeconds:0} с после нагрузки" : $"нет, и через {options.SettleSeconds} с")} |\n\n");
     }
 
     private static void Drain(StringBuilder text, OutageResult outage)
@@ -216,7 +216,7 @@ public static class Report
         text.Append("|---|---|---|---|---|\n");
 
         foreach (var (at, decisions, unknown, oldest, p50, p99) in drain.Points)
-            text.Append($"| {OutagePhase.At(at)} | {Value(decisions)} | {Value(unknown)} | {Whole(oldest)} | {Whole(p50)} / {Whole(p99)} |\n");
+            text.Append(CultureInfo.InvariantCulture, $"| {OutagePhase.At(at)} | {Value(decisions)} | {Value(unknown)} | {Whole(oldest)} | {Whole(p50)} / {Whole(p99)} |\n");
 
         text.Append('\n');
     }
@@ -247,7 +247,7 @@ public static class Report
             text.Append("| | Что | Серий | Значения | Запрос |\n|---|---|---|---|---|\n");
 
             foreach (var query in preflight.Queries)
-                text.Append($"| {(query.Ok ? "✓" : "✗")} | {Cell(query.What)} | {query.Result.Series.Count} | {Cell(Values(query))} | `{Cell(query.Expression)}` |\n");
+                text.Append(CultureInfo.InvariantCulture, $"| {(query.Ok ? "✓" : "✗")} | {Cell(query.What)} | {query.Result.Series.Count} | {Cell(Values(query))} | `{Cell(query.Expression)}` |\n");
 
             text.Append('\n');
         }

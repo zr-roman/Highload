@@ -36,7 +36,7 @@ public static class BenchRunner
                 if (options.WarmupSeconds > 0)
                 {
                     Console.WriteLine($"  warm-up: {options.Rates[0]}/s for {options.WarmupSeconds} s, not measured");
-                    await stand.FlushRedisAsync(ct);
+                    await Stand.FlushRedisAsync(ct);
                     await k6.WarmUpAsync(options.Rates[0], options.WarmupSeconds, ct);
                 }
 
@@ -44,12 +44,12 @@ public static class BenchRunner
                 {
                     for (var repeat = 1; repeat <= options.Repeats; repeat++)
                     {
-                        await stand.FlushRedisAsync(ct);
+                        await Stand.FlushRedisAsync(ct);
                         var result = await k6.MeasureAsync($"w{workers}-r{rate}-{repeat}", rate, options.DurationSeconds, sampler, ct);
                         var step = new StepResult(
                             workers, rate, repeat, result,
                             sampler.Of(Stand.Container), sampler.Of(Stand.RedisContainer), sampler.Of(K6.Container),
-                            await stand.ReadRedisAsync(ct));
+                            await Stand.ReadRedisAsync(ct));
 
                         steps.Add(step);
                         report.Write(steps);
@@ -57,15 +57,15 @@ public static class BenchRunner
                     }
                 }
 
-                await stand.SaveLogsAsync(Path.Combine(reports, $"antifraud-w{workers}.log"));
+                await Stand.SaveLogsAsync(Path.Combine(reports, $"antifraud-w{workers}.log"));
             }
         }
         finally
         {
             sampler.Stop();
             await K6.RemoveAsync();
-            await stand.SaveLogsAsync(Path.Combine(reports, "antifraud-last.log"));
-            await stand.RemoveAsync();
+            await Stand.SaveLogsAsync(Path.Combine(reports, "antifraud-last.log"));
+            await Stand.RemoveAsync();
             report.Write(steps);
             Console.WriteLine($"Table: {report.Path}");
         }

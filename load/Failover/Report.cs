@@ -14,8 +14,8 @@ public sealed class Report(
     public string Markdown()
     {
         var text = new StringBuilder();
-        text.Append($"# Отказ ноды: сценарий `{FailoverOptions.ScenarioName(options.Scenario)}`, режим `{FailoverOptions.ModeName(options.Mode)}`\n\n");
-        text.Append($"{started:dd.MM.yyyy HH:mm}. ");
+        text.Append(CultureInfo.InvariantCulture, $"# Отказ ноды: сценарий `{FailoverOptions.ScenarioName(options.Scenario)}`, режим `{FailoverOptions.ModeName(options.Mode)}`\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"{started:dd.MM.yyyy HH:mm}. ");
         text.Append(commit is null ? "Коммит неизвестен. " : $"Коммит `{commit}`{(dirty ? " и незакоммиченные изменения" : "")}. ");
         text.Append(options.Mode == FailureMode.Drain
             ? $"Нода `{options.NodeName}` выведена на обслуживание на {options.BeforeSeconds}-й секунде нагрузки на {options.DownSeconds} с (`kubectl drain`: поды выселяются по одному в пределах PodDisruptionBudget, затем `uncordon`). "
@@ -23,61 +23,61 @@ public sealed class Report(
             ? $"Нода `{options.NodeName}` отключена от сети на {options.BeforeSeconds}-й секунде нагрузки на {options.DownSeconds} с (`docker network disconnect`: всё на ней работает, но соединения с ней замолкают, ничего не закрывается). " +
               "После возвращения в сеть нода перезапускается: в k3d сеть подов после переподключения не восстанавливается сама. "
             : $"Нода `{options.NodeName}` остановлена на {options.BeforeSeconds}-й секунде нагрузки на {options.DownSeconds} с (`docker stop`: процессы завершаются и закрывают свои соединения). ");
-        text.Append($"Нагрузка — {options.Rate} платежей в секунду, {options.LoadSeconds} с, через Traefik.\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"Нагрузка — {options.Rate} платежей в секунду, {options.LoadSeconds} с, через Traefik.\n\n");
         if (outage.Checkpoint is { } checkpoint)
-            text.Append($"Перед отказом на основном выполнен `CHECKPOINT` (`--pre-checkpoint`): {checkpoint.TotalSeconds.ToString("0.0", Numbers)} с.\n\n");
+            text.Append(CultureInfo.InvariantCulture, $"Перед отказом на основном выполнен `CHECKPOINT` (`--pre-checkpoint`): {checkpoint.TotalSeconds.ToString("0.0", Numbers)} с.\n\n");
         if (options.Scenario == Scenario.PgPrimary)
             text.Append("Строки логов о переключении по времени — `switchover.md`.\n\n");
 
         text.Append("## Перед отказом\n\n");
-        text.Append($"- основной PostgreSQL — `{placement.PgPrimary}` на `{placement.PgPrimaryNode}`\n");
+        text.Append(CultureInfo.InvariantCulture, $"- основной PostgreSQL — `{placement.PgPrimary}` на `{placement.PgPrimaryNode}`\n");
         text.Append(options.Scenario == Scenario.KafkaBroker
             ? $"- лидер outbox — `{placement.OutboxLeaderPod}`, на останавливаемой ноде\n"
             : $"- лидер outbox — `{placement.OutboxLeaderPod}`\n");
-        text.Append($"- брокер Kafka {placement.BrokerOnNode} на останавливаемой ноде, лидер {placement.PartitionsLedOnNode} партиций из 8\n");
+        text.Append(CultureInfo.InvariantCulture, $"- брокер Kafka {placement.BrokerOnNode} на останавливаемой ноде, лидер {placement.PartitionsLedOnNode} партиций из 8\n");
         foreach (var move in placement.Moves)
-            text.Append($"- подготовка: {move}\n");
+            text.Append(CultureInfo.InvariantCulture, $"- подготовка: {move}\n");
         text.Append('\n');
 
         text.Append("## Хронология\n\nВремя — от остановки ноды.\n\n| Время | Событие |\n|---|---|\n");
         foreach (var (at, what) in Events())
-            text.Append($"| {Since(at)} | {what} |\n");
+            text.Append(CultureInfo.InvariantCulture, $"| {Since(at)} | {what} |\n");
         text.Append('\n');
 
         text.Append("## Пики\n\nС остановки ноды до конца замеров.\n\n| | |\n|---|---|\n");
         var stopped = outage.Stopped ?? TimeSpan.Zero;
         var samples = sampler.Samples.Where(s => s.At >= stopped).ToList();
         if (samples.Where(s => s.Outbox is not null).MaxBy(s => s.Outbox) is { } peak)
-            text.Append($"| Строк в outbox, наибольшее | {N(peak.Outbox!.Value)} ({Since(peak.At)}) |\n");
+            text.Append(CultureInfo.InvariantCulture, $"| Строк в outbox, наибольшее | {N(peak.Outbox!.Value)} ({Since(peak.At)}) |\n");
         if (samples.Where(s => s.OutboxAgeSeconds is not null).MaxBy(s => s.OutboxAgeSeconds) is { } oldest)
-            text.Append($"| Самое долгое ожидание в outbox | {oldest.OutboxAgeSeconds} с ({Since(oldest.At)}) |\n");
+            text.Append(CultureInfo.InvariantCulture, $"| Самое долгое ожидание в outbox | {oldest.OutboxAgeSeconds} с ({Since(oldest.At)}) |\n");
         var kafka = sampler.KafkaSamples.Where(k => k.At >= stopped).ToList();
         if (kafka.Where(k => k.Lag is not null).MaxBy(k => k.Lag) is { } lag)
-            text.Append($"| Отставание Ledger, наибольшее | {N(lag.Lag!.Value)} сообщений ({Since(lag.At)}) |\n");
+            text.Append(CultureInfo.InvariantCulture, $"| Отставание Ledger, наибольшее | {N(lag.Lag!.Value)} сообщений ({Since(lag.At)}) |\n");
         if (kafka.Where(k => k.MinIsr is not null).MinBy(k => k.MinIsr) is { } isr)
-            text.Append($"| Наименьший ISR | {isr.MinIsr} из 3 |\n");
+            text.Append(CultureInfo.InvariantCulture, $"| Наименьший ISR | {isr.MinIsr} из 3 |\n");
         if (samples.Count > 0)
-            text.Append($"| Готовых реплик Payments.Api, наименьшее | {samples.Min(s => s.ApiReady)} |\n");
+            text.Append(CultureInfo.InvariantCulture, $"| Готовых реплик Payments.Api, наименьшее | {samples.Min(s => s.ApiReady)} |\n");
         text.Append('\n');
 
         text.Append("## Клиенты\n\n| k6 | |\n|---|---|\n");
-        text.Append($"| Запросов | {N(k6.Requests)} |\n");
-        text.Append($"| Ошибок | {N(k6.Failed)} ({Percent(k6.Failed, k6.Requests)}) |\n");
-        text.Append($"| Пропущенных итераций | {N(k6.Dropped)} |\n");
-        text.Append($"| Медиана / p95 / p99 / максимум | {Ms(k6.Median)} / {Ms(k6.P95)} / {Ms(k6.P99)} / {Ms(k6.Max)} |\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Запросов | {N(k6.Requests)} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Ошибок | {N(k6.Failed)} ({Percent(k6.Failed, k6.Requests)}) |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Пропущенных итераций | {N(k6.Dropped)} |\n");
+        text.Append(CultureInfo.InvariantCulture, $"| Медиана / p95 / p99 / максимум | {Ms(k6.Median)} / {Ms(k6.P95)} / {Ms(k6.P99)} / {Ms(k6.Max)} |\n\n");
         if (attempts is null)
             text.Append("Счётчиков Traefik нет: его под перезапускался во время прогона.\n\n");
         else
         {
             text.Append("Попытки Traefik к Payments.Api по кодам (с повторами на другой под):\n\n| Код | Попыток |\n|---|---|\n");
             foreach (var (code, count) in attempts.OrderBy(a => a.Key))
-                text.Append($"| {code} | {N((long)count)} |\n");
+                text.Append(CultureInfo.InvariantCulture, $"| {code} | {N((long)count)} |\n");
             text.Append('\n');
         }
 
         text.Append("## Проверки\n\n");
         foreach (var check in checks)
-            text.Append($"- {(check.Ok ? "✓" : "✗")} **{check.Name}**: {check.Detail}\n");
+            text.Append(CultureInfo.InvariantCulture, $"- {(check.Ok ? "✓" : "✗")} **{check.Name}**: {check.Detail}\n");
         text.Append("\nВсе замеры — `samples.csv`, вывод k6 — `k6.txt`, его итоги — `k6.json`.\n");
         return text.ToString();
     }

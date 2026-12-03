@@ -9,6 +9,9 @@ namespace Failover;
 /// </summary>
 public sealed class KafkaProbe : IAsyncDisposable
 {
+    private static readonly string[] SleepCommand = ["sleep", "infinity"];
+    private static readonly string[] DroppedCapabilities = ["ALL"];
+
     public const string Name = "kafka-probe";
 
     public static async Task<KafkaProbe> StartAsync(CancellationToken ct)
@@ -30,12 +33,12 @@ public sealed class KafkaProbe : IAsyncDisposable
                     {
                         name = Name,
                         image,
-                        command = new[] { "sleep", "infinity" },
+                        command = SleepCommand,
                         securityContext = new
                         {
                             allowPrivilegeEscalation = false,
                             readOnlyRootFilesystem = true,
-                            capabilities = new { drop = new[] { "ALL" } },
+                            capabilities = new { drop = DroppedCapabilities },
                         },
                         resources = new
                         {

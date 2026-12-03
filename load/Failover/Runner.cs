@@ -32,7 +32,7 @@ public sealed class Outage(FailoverOptions options, PlacementInfo placement, Sto
         if (options.Mode == FailureMode.Partition)
         {
             var inspect = await Shell.RunAsync("docker",
-                ["inspect", "-f", "{{range $name, $n := .NetworkSettings.Networks}}{{$name}} {{$n.IPAddress}}{{end}}", options.NodeName]);
+                ["inspect", "-f", "{{range $name, $n := .NetworkSettings.Networks}}{{$name}} {{$n.IPAddress}}{{end}}", options.NodeName], ct: ct);
             var fields = inspect.Output.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (!inspect.Ok || fields.Length != 2)
                 throw new FailoverException($"Cannot read the network of {options.NodeName}: {inspect.Output} {inspect.Errors}");
@@ -83,9 +83,9 @@ public sealed class Outage(FailoverOptions options, PlacementInfo placement, Sto
             // Back even when the run is stopped halfway: a node left down would break the next run.
             var up = options.Mode switch
             {
-                FailureMode.Partition => await Shell.RunAsync("docker", ["network", "connect", "--ip", ip, network, options.NodeName], TimeSpan.FromSeconds(60)),
-                FailureMode.Drain => await Shell.RunAsync("kubectl", ["uncordon", options.NodeName], TimeSpan.FromSeconds(60)),
-                _ => await Shell.RunAsync("docker", ["start", options.NodeName], TimeSpan.FromSeconds(60)),
+                FailureMode.Partition => await Shell.RunAsync("docker", ["network", "connect", "--ip", ip, network, options.NodeName], TimeSpan.FromSeconds(60), CancellationToken.None),
+                FailureMode.Drain => await Shell.RunAsync("kubectl", ["uncordon", options.NodeName], TimeSpan.FromSeconds(60), CancellationToken.None),
+                _ => await Shell.RunAsync("docker", ["start", options.NodeName], TimeSpan.FromSeconds(60), CancellationToken.None),
             };
             Console.WriteLine(up.Ok ? $"{options.NodeName} is back" : $"Could not bring {options.NodeName} back: {up.Errors}");
             Started = clock.Elapsed;
@@ -97,7 +97,7 @@ public sealed class Outage(FailoverOptions options, PlacementInfo placement, Sto
             // is over by then.
             if (options.Mode == FailureMode.Partition && up.Ok)
             {
-                await Shell.RunAsync("docker", ["restart", options.NodeName], TimeSpan.FromSeconds(120));
+                await Shell.RunAsync("docker", ["restart", options.NodeName], TimeSpan.FromSeconds(120), CancellationToken.None);
                 Console.WriteLine($"{options.NodeName} restarted, so that k3s sets the pod network up again");
                 Restarted = clock.Elapsed;
             }
@@ -118,8 +118,8 @@ public static class Runner
 
         var reports = Path.Combine("load", "reports", $"failover-{DateTime.Now:yyyyMMdd-HHmmss}");
         Directory.CreateDirectory(reports);
-        var commit = await Shell.RunAsync("git", ["rev-parse", "--short=12", "HEAD"]);
-        var dirty = await Shell.RunAsync("git", ["status", "--porcelain", "--untracked-files=no"]);
+        var commit = await Shell.RunAsync("git", ["rev-parse", "--short=12", "HEAD"], ct: ct);
+        var dirty = await Shell.RunAsync("git", ["status", "--porcelain", "--untracked-files=no"], ct: ct);
 
         Console.WriteLine($"Scenario {FailoverOptions.ScenarioName(options.Scenario)}, mode {FailoverOptions.ModeName(options.Mode)}, node {options.NodeName}: preparing the stand");
         await using var probe = await KafkaProbe.StartAsync(ct);

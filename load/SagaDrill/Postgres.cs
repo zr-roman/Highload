@@ -29,7 +29,7 @@ public static class Postgres
     /// Prometheus stamps its samples, on the clock of the same WSL machine, and the clock of WSL can drift from Windows.
     /// </summary>
     public static async Task<double> ClockAsync() =>
-        (await QueryAsync("payments", "select extract(epoch from now())"))?.FirstOrDefault()?[0] is { } text
+        (await QueryAsync("payments", "select extract(epoch from now())")) is [[{ } text, ..], ..]
         && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
             ? seconds
             : throw new DrillException("Cannot read the time of PostgreSQL: is the cluster pg up?");

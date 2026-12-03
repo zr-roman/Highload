@@ -1,3 +1,4 @@
+using System.Globalization;
 ﻿using System.Text.Json;
 
 namespace Matrix;
@@ -25,17 +26,17 @@ public sealed record StandSettings(
         return new StandSettings(
             PaymentsDatabase: connections.GetProperty("Payments").GetString()!,
             LedgerDatabase: ledger.GetProperty("ConnectionStrings").GetProperty("Ledger").GetString()!,
-            Kafka: connections.GetProperty("Kafka").GetString()!,
-            Redis: connections.GetProperty("Redis").GetString()!,
+            Kafka: connections.GetProperty(nameof(Kafka)).GetString()!,
+            Redis: connections.GetProperty(nameof(Redis)).GetString()!,
             LedgerGroup: ledger.GetProperty("Consumer").GetProperty("GroupId").GetString()!,
-            TokensPerSecond: limit.GetProperty("TokensPerSecond").GetInt32(),
-            Burst: limit.GetProperty("Burst").GetInt32(),
+            TokensPerSecond: limit.GetProperty(nameof(TokensPerSecond)).GetInt32(),
+            Burst: limit.GetProperty(nameof(Burst)).GetInt32(),
             // Recovery takes a payment once it is this old: a payment finished later than that after it went through recovery.
-            StaleAfter: TimeSpan.Parse(paymentsApi.GetProperty("Recovery").GetProperty("StaleAfter").GetString()!, System.Globalization.CultureInfo.InvariantCulture));
+            StaleAfter: TimeSpan.Parse(paymentsApi.GetProperty("Recovery").GetProperty(nameof(StaleAfter)).GetString()!, System.Globalization.CultureInfo.InvariantCulture));
     }
 
     /// <summary>The port of Kafka: its bootstrap server is host:port.</summary>
-    public int KafkaPort => int.Parse(Kafka[(Kafka.LastIndexOf(':') + 1)..]);
+    public int KafkaPort => int.Parse(Kafka[(Kafka.LastIndexOf(':') + 1)..], CultureInfo.InvariantCulture);
 
     /// <summary>Host and port of Redis: its connection string starts with them, and the options follow after commas.</summary>
     public (string Host, int Port) RedisEndpoint
@@ -44,7 +45,7 @@ public sealed record StandSettings(
         {
             var endpoint = Redis.Split(',')[0];
             var colon = endpoint.LastIndexOf(':');
-            return (endpoint[..colon], int.Parse(endpoint[(colon + 1)..]));
+            return (endpoint[..colon], int.Parse(endpoint[(colon + 1)..], CultureInfo.InvariantCulture));
         }
     }
 

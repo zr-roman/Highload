@@ -1,3 +1,4 @@
+using System.Globalization;
 ﻿using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -96,7 +97,7 @@ public sealed partial class K6(string image, string repository, Stand stand, str
             var exit = await Shell.RunCheckedAsync("docker wait of k6", "docker", ["wait", Container], ct);
             var logs = await Shell.RunAsync("docker", ["logs", Container], CancellationToken.None);
             await File.WriteAllTextAsync(logPath, logs.Output + "\n" + logs.Errors, CancellationToken.None);
-            return int.Parse(exit);
+            return int.Parse(exit, CultureInfo.InvariantCulture);
         }
         finally
         {

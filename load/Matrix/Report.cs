@@ -24,9 +24,9 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         var text = new StringBuilder();
 
         text.Append("# Матрица этапа 3\n\n");
-        text.Append($"{started:dd.MM.yyyy}, {started:HH:mm}–{DateTimeOffset.Now:HH:mm}. ");
+        text.Append(Numbers, $"{started:dd.MM.yyyy}, {started:HH:mm}–{DateTimeOffset.Now:HH:mm}. ");
         text.Append(stand.Commit is { } commit ? $"Коммит `{commit}`{(stand.UncommittedChanges ? " и незакоммиченные изменения" : "")}. " : "Коммит неизвестен. ");
-        text.Append($"Прогоны: {string.Join(", ", options.Runs.Order())}; повторов — {options.Repeats}, по {options.DurationSeconds} с нагрузки; ");
+        text.Append(Numbers, $"Прогоны: {string.Join(", ", options.Runs.Order())}; повторов — {options.Repeats}, по {options.DurationSeconds} с нагрузки; ");
         text.Append(options.WarmupSeconds > 0 ? $"прогрев — {options.WarmupSeconds} с после каждого запуска Payments.Api.\n\n" : "без прогрева.\n\n");
         text.Append(options.Fresh
             ? "Перед матрицей базы payments и ledger очищены, топики payments.captured и payments.finalized и группа Ledger удалены (`--fresh`).\n\n"
@@ -41,22 +41,22 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
               "(`--antifraud-velocity`): горячий продавец тоже без квоты, и сверх этого его платежи антифрод отклоняет, а сага отменяет. Payments.Api ждёт его с бюджетом стенда в кластере, 150 мс на попытку и 400 мс всего (`deploy/k8s/payments-api.yaml`), а не 50 и 150 из `appsettings.json`; без решения платёж ниже порога fail open " +
               "проводится без проверки, остальные ждут восстановления в `authorized`. "
             : "Антифрод — `FakeAntifraud` в процессе Payments.Api: разрешает каждый платёж. ");
-        text.Append($"{K6.Merchants} продавцов, горячий — продавец {K6.HotMerchant}. Лимит продавца — {settings.TokensPerSecond} в секунду, всплеск {settings.Burst}. ");
+        text.Append(Numbers, $"{K6.Merchants} продавцов, горячий — продавец {K6.HotMerchant}. Лимит продавца — {settings.TokensPerSecond} в секунду, всплеск {settings.Burst}. ");
         if (options.HotQuota > 0)
-            text.Append($"Квота горячего продавца — {options.HotQuota} в секунду, всплеск {options.HotBurst} (`--hot-quota`). ");
-        text.Append($"{stand.K6Version}. Приоритет процесса Docker — {stand.DockerPriority ?? "не проверен"}.\n\n");
+            text.Append(Numbers, $"Квота горячего продавца — {options.HotQuota} в секунду, всплеск {options.HotBurst} (`--hot-quota`). ");
+        text.Append(Numbers, $"{stand.K6Version}. Приоритет процесса Docker — {stand.DockerPriority ?? "не проверен"}.\n\n");
         if (options.Instances > 1)
-            text.Append($"Экземпляров Payments.Api — {options.Instances}, k6 шлёт им запросы по очереди. ");
+            text.Append(Numbers, $"Экземпляров Payments.Api — {options.Instances}, k6 шлёт им запросы по очереди. ");
         if (options.RedisPauseSeconds > 0)
-            text.Append($"В середине каждого повтора Redis на паузе {options.RedisPauseSeconds} с (`CLIENT PAUSE`): все команды к нему ждут, как у зависшего Redis. ");
+            text.Append(Numbers, $"В середине каждого повтора Redis на паузе {options.RedisPauseSeconds} с (`CLIENT PAUSE`): все команды к нему ждут, как у зависшего Redis. ");
         if (options.Ledgers > 1)
-            text.Append($"Экземпляров Ledger — {options.Ledgers}, в одной группе: Kafka делит между ними партиции. ");
+            text.Append(Numbers, $"Экземпляров Ledger — {options.Ledgers}, в одной группе: Kafka делит между ними партиции. ");
         if (options.LedgerBatch > 0)
             text.Append(options.LedgerBatch == 1
                 ? "Пачка Ledger — один платёж: одна SQL-команда и один коммит смещения на платёж (`--ledger-batch 1`). "
                 : $"Пачка Ledger — не больше {options.LedgerBatch} платежей (`--ledger-batch`). ");
         if (options.PrefillRows > 0)
-            text.Append($"До прогрева в `payments` записано {Count(options.PrefillRows)} проведённых платежей суточной давности (`--prefill`). ");
+            text.Append(Numbers, $"До прогрева в `payments` записано {Count(options.PrefillRows)} проведённых платежей суточной давности (`--prefill`). ");
         if (options.StaleIndex is { } staleIndex)
             text.Append(staleIndex
                 ? $"Частичный индекс для поиска зависших платежей `{PaymentsTable.StaleIndex}` создан (`--stale-index on`). "
@@ -86,14 +86,14 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("Такой платёж ждёт восстановления, которое спросит банк о решении позже.\n");
         text.Append("- **429 у hot** — доля ответов 429 у горячего продавца; **hot прошло** — его платежи, которые сервис принял (201 и 202), в секунду.\n");
         text.Append("- **Сверх лимита** — на сколько принятых платежей горячего продавца больше, чем пропускает его корзина токенов за прогон: ");
-        text.Append($"всплеск и лимит за каждую секунду, {Count(settings.HotBurst)} + {Count(settings.HotTokensPerSecond)} × {options.DurationSeconds} = ");
-        text.Append($"{Count(settings.HotBurst + (double)settings.HotTokensPerSecond * options.DurationSeconds)}.\n");
+        text.Append(Numbers, $"всплеск и лимит за каждую секунду, {Count(settings.HotBurst)} + {Count(settings.HotTokensPerSecond)} × {options.DurationSeconds} = ");
+        text.Append(Numbers, $"{Count(settings.HotBurst + (double)settings.HotTokensPerSecond * options.DurationSeconds)}.\n");
         text.Append("- **Сбоев Redis** — строк `Redis did not answer` в логах Payments.Api, всех экземпляров, за прогон: столько раз Redis не ответил лимитеру за 100 мс. ");
         text.Append("Одна строка — один сбой: лимит на это время у каждого экземпляра Payments.Api свой, в памяти, пока пробный запрос не получит ответ Redis. ");
         text.Append("До шага 4а этапа 3 лимит в такие моменты не действовал совсем, а breaker мерцал, и строк на один сбой было много. Сколько платежей прошло сверх лимита, видно по «Сверх лимита».\n");
         text.Append("- **Не отправлено** — `dropped_iterations` от числа запланированных платежей.\n");
         text.Append("- **Через восстановление** — доля платежей повтора, которым итоговый статус дало восстановление: последнее изменение пришло через `Recovery:StaleAfter` ");
-        text.Append($"({Count(settings.StaleAfter.TotalSeconds)} с) или позже после создания. Без антифрода это платежи без ответа банка (те же 202), с ним — ещё и без решения антифрода от порога fail open. ");
+        text.Append(Numbers, $"({Count(settings.StaleAfter.TotalSeconds)} с) или позже после создания. Без антифрода это платежи без ответа банка (те же 202), с ним — ещё и без решения антифрода от порога fail open. ");
         text.Append("**Отменено у other** — сколько платежей остальных продавцов `voided`, **у hot** — доля `voided` от платежей горячего продавца в базе (без 429). **Очередь пуста через** — когда после нагрузки опустела очередь восстановления `pending_payments`; ");
         text.Append("следующий повтор начинается только после этого, и итоги платежей читаются тоже после.\n");
         if (options.Antifraud)
@@ -106,11 +106,11 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("- **Outbox** — возраст самой старой строки outbox, **lag** — сообщения партиции, ещё не закоммиченные Ledger; максимум замеров раз в секунду. ");
         text.Append("Горячая партиция — та, в которую за прогон пришло больше всего сообщений.\n");
         text.Append("- **Догнал за** — сколько после конца нагрузки outbox пустел, а lag всех партиций становился 0. Замер раз в секунду, поэтому «≤ 1» — догнал сразу.\n");
-        text.Append($"- **Запись, пик** — быстрее всего Ledger записывал горячую партицию и весь журнал: на сколько продвинулись закоммиченные смещения за {Count(BacklogSummary.PeakWindow.TotalSeconds)} с замеров, в секунду. ");
+        text.Append(Numbers, $"- **Запись, пик** — быстрее всего Ledger записывал горячую партицию и весь журнал: на сколько продвинулись закоммиченные смещения за {Count(BacklogSummary.PeakWindow.TotalSeconds)} с замеров, в секунду. ");
         text.Append("Пока партиция отстаёт, это скорость её писателя; пока не отстаёт — только то, что в неё приходит.\n");
         text.Append("- **`/invariants`** — проверка журнала после повтора: двойная запись, балансы равны проводкам, сумма всех балансов — ноль. ");
         text.Append("«нет ответа» — Ledger не ответил, и у повтора проверки нет.\n");
-        text.Append($"- **Самый долгий промежуток между замерами** — обычно секунда. Дольше — замер не удался или отброшен: Postgres или Kafka отвечали дольше {Count(Backlog.SlowSample.TotalSeconds)} с, ");
+        text.Append(Numbers, $"- **Самый долгий промежуток между замерами** — обычно секунда. Дольше — замер не удался или отброшен: Postgres или Kafka отвечали дольше {Count(Backlog.SlowSample.TotalSeconds)} с, ");
         text.Append("и lag в нём был бы завышен. За такой промежуток максимумы outbox и lag не видны.\n");
         text.Append("- **Платежей в журнале** — `payments` из ответа `/invariants`: журнал растёт от повтора к повтору, и проверка вместе с ним.\n");
         text.Append("- **Партиции экземпляров Ledger** — какие партиции были у каждого экземпляра в начале повтора и сколько сообщений в секунду в них пришло; горячая — жирным.\n");
@@ -124,7 +124,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
 
         string[] MedianRow(IGrouping<int, RunResult> repeats) =>
         [
-            repeats.Key.ToString(),
+            repeats.Key.ToString(Numbers),
             .. RunCells(repeats.First().Run),
             .. columns.Select(column => column.Format(Median(repeats.Select(column.Value)))),
             Agreed(repeats.Select(result => (bool?)(result.K6.CrossedThresholds.Count == 0)).ToList(), "не прошли"),
@@ -189,7 +189,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
     [
         result.Label,
         $"{result.K6.Started:HH:mm:ss}–{result.K6.Finished:HH:mm:ss}",
-        result.HotPartition?.ToString() ?? "—",
+        result.HotPartition?.ToString(Numbers) ?? "—",
         $"{Count(result.HotPartitionMessagesPerSecond)} / {Count(result.OtherPartitionsMessagesPerSecond)}",
         LedgerMembers(result),
         Count(result.Backlog.LongestGapSeconds),
@@ -227,7 +227,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
 
     // A check in the median line: ok if every repeat passed it, otherwise in how many it did not
     // and in how many there was no answer (null).
-    private static string Agreed(IReadOnlyList<bool?> passed, string failed)
+    private static string Agreed(List<bool?> passed, string failed)
     {
         var notPassed = passed.Count(ok => ok == false);
         var unanswered = passed.Count(ok => ok is null);

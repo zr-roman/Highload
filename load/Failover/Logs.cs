@@ -130,7 +130,7 @@ public sealed partial class LogStreams : IDisposable
             var first = events.Min(e => e.At);
             markdown.Append("| Время | Под | Строка |\n|---|---|---|\n");
             foreach (var (at, pod, text) in events.OrderBy(e => e.At))
-                markdown.Append($"| +{(at - first).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} с | `{pod}` | `{text.Replace("|", "\\|").Replace("`", "'")}` |\n");
+                markdown.Append(CultureInfo.InvariantCulture, $"| +{(at - first).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} с | `{pod}` | `{text.Replace("|", "\\|").Replace("`", "'")}` |\n");
         }
         File.WriteAllText(Path.Combine(reports, "switchover.md"), markdown.ToString());
     }

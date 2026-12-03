@@ -86,9 +86,9 @@ public static class Placement
             primary = target.Name;
         }
 
-        await WaitAsync("the cluster pg to be healthy", TimeSpan.FromMinutes(3), ct, async () =>
+        await WaitAsync("the cluster pg to be healthy", TimeSpan.FromMinutes(3), async () =>
             (await Shell.Kubectl("-n", Cluster.Namespace, "get", "cluster", "pg", "-o", "jsonpath={.status.phase}")).Output
-            == "Cluster in healthy state");
+            == "Cluster in healthy state", ct);
 
         // 2. A replica of Payments.Api on the node. The other agent is cordoned for a moment, so the replacement of a
         // deleted replica starts on this node or on the server, and the spread of payments-api.yaml prefers the node
@@ -173,9 +173,9 @@ public static class Placement
                 moves.Add($"основной PostgreSQL переключён с `{primary}` на `{onTheNode.Name}`");
                 primary = onTheNode.Name;
             }
-            await WaitAsync("the cluster pg to be healthy", TimeSpan.FromMinutes(3), ct, async () =>
+            await WaitAsync("the cluster pg to be healthy", TimeSpan.FromMinutes(3), async () =>
                 (await Shell.Kubectl("-n", Cluster.Namespace, "get", "cluster", "pg", "-o", "jsonpath={.status.phase}")).Output
-                == "Cluster in healthy state");
+                == "Cluster in healthy state", ct);
             pods = await Cluster.PaymentsApiPodsAsync() ?? pods;
             leader = (await LeaderPodAsync(primary, pods, ct))?.Name ?? "";
         }
@@ -209,7 +209,7 @@ public static class Placement
         var now = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
         var patch = $$$"""{"status":{"targetPrimary":"{{{target}}}","targetPrimaryTimestamp":"{{{now}}}","phase":"Switchover in progress","phaseReason":"Switching over to {{{target}}}"}}""";
         await Shell.KubectlOrThrow("-n", Cluster.Namespace, "patch", "cluster", "pg", "--subresource=status", "--type=merge", "-p", patch);
-        await WaitAsync($"{target} to become the primary", TimeSpan.FromMinutes(2), ct, async () => await Cluster.PgPrimaryAsync() == target);
+        await WaitAsync($"{target} to become the primary", TimeSpan.FromMinutes(2), async () => await Cluster.PgPrimaryAsync() == target, ct);
     }
 
     private static async Task DeletePodAndWaitAsync(string pod)
@@ -237,7 +237,7 @@ public static class Placement
         }
     }
 
-    private static async Task WaitAsync(string what, TimeSpan limit, CancellationToken ct, Func<Task<bool>> condition)
+    private static async Task WaitAsync(string what, TimeSpan limit, Func<Task<bool>> condition, CancellationToken ct)
     {
         var deadline = DateTimeOffset.Now + limit;
         while (!await condition())

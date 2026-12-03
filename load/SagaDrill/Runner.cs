@@ -21,8 +21,8 @@ public static class Runner
 
         var reports = Path.Combine("load", "reports", $"saga-drill-{DateTime.Now:yyyyMMdd-HHmmss}");
         Directory.CreateDirectory(reports);
-        var commit = await Shell.RunAsync("git", ["rev-parse", "--short=12", "HEAD"]);
-        var dirty = await Shell.RunAsync("git", ["status", "--porcelain", "--untracked-files=no"]);
+        var commit = await Shell.RunAsync("git", ["rev-parse", "--short=12", "HEAD"], ct: ct);
+        var dirty = await Shell.RunAsync("git", ["status", "--porcelain", "--untracked-files=no"], ct: ct);
         var started = DateTimeOffset.Now;
 
         Console.WriteLine($"Preflight: the stand, the rules of {Alerts.Group}, the queries of the saga's panels and alerts");

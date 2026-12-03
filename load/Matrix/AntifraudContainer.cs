@@ -112,7 +112,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
     /// Every repeat starts with no keys of the antifraud: the decisions of the repeats before would otherwise pile up
     /// in Redis, about 650 bytes a check, a gigabyte over a matrix (docs/load-testing.md, «Этап 4: антифрод, первый замер»).
     /// </summary>
-    public async Task FlushAsync()
+    public static async Task FlushAsync()
     {
         var flush = await Processes.RunCommandAsync("docker", "exec", RedisContainer, "redis-cli", "-n", $"{RedisDatabase}", "flushdb");
         if (flush is not { ExitCode: 0 })

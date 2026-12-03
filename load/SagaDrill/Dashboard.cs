@@ -37,7 +37,7 @@ public static partial class Dashboard
             Add(panel, everyQuery: inSagaRow);
         }
 
-        if (!queries.Any())
+        if (queries.Count == 0)
             throw new DrillException($"{path} has no row whose title starts with «{SagaRow}» and no query of a metric of the saga");
         return queries;
 

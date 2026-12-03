@@ -124,7 +124,7 @@ public static class MatrixRunner
             var updatesBefore = await table.ReadUpdatesAsync(ct);
             if (stand.Antifraud is { } antifraud)
             {
-                await antifraud.FlushAsync();
+                await AntifraudContainer.FlushAsync();
                 antifraud.StartSampling(label);
             }
 

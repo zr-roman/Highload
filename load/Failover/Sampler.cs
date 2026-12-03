@@ -98,11 +98,11 @@ public sealed class Sampler(FailoverOptions options, PlacementInfo placement, St
     {
         var text = new StringBuilder($"{s.At.TotalSeconds,5:0} s  ");
         text.Append(s.NodeReady switch { true => "node Ready     ", false => "node NotReady  ", null => "node ?         " });
-        text.Append($"pg {Short(s.PgPrimary)}  ");
+        text.Append(CultureInfo.InvariantCulture, $"pg {Short(s.PgPrimary)}  ");
         text.Append(s.Outbox is { } outbox ? $"outbox {outbox,5} ({s.OutboxAgeSeconds,3} s)  " : "outbox ?            ");
-        text.Append($"relay {Short(s.OutboxLeader)}  api {s.ApiReady}/{s.ApiPods}");
+        text.Append(CultureInfo.InvariantCulture, $"relay {Short(s.OutboxLeader)}  api {s.ApiReady}/{s.ApiPods}");
         if (k is not null)
-            text.Append($"  | kafka URP {Show(k.UnderReplicated)} ISR≥{Show(k.MinIsr)} led by {placement.BrokerOnNode}: {Show(k.LedOnNode)} lag {Show(k.Lag)}");
+            text.Append(CultureInfo.InvariantCulture, $"  | kafka URP {Show(k.UnderReplicated)} ISR≥{Show(k.MinIsr)} led by {placement.BrokerOnNode}: {Show(k.LedOnNode)} lag {Show(k.Lag)}");
         return text.ToString();
     }
 

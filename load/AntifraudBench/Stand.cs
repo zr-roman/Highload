@@ -1,3 +1,4 @@
+using System.Globalization;
 ﻿using System.Diagnostics;
 using System.Text.RegularExpressions;
 
@@ -77,14 +78,14 @@ public sealed partial class Stand(string repository, string network)
             arguments.AddRange(["-e", $"ANTIFRAUD_MAX_IN_FLIGHT={limit}"]);
 
         if (cpus > 0)
-            arguments.AddRange(["--cpus", cpus.ToString("0.##")]);
+            arguments.AddRange(["--cpus", cpus.ToString("0.##", CultureInfo.InvariantCulture)]);
 
         arguments.AddRange(
         [
             Image,
             // --log-level warning: at info uvicorn writes a line per request, and the bench would measure the log.
-            "uvicorn", "antifraud.main:app", "--host", "0.0.0.0", "--port", Port.ToString(),
-            "--workers", workers.ToString(), "--log-level", "warning",
+            "uvicorn", "antifraud.main:app", "--host", "0.0.0.0", "--port", Port.ToString(CultureInfo.InvariantCulture),
+            "--workers", workers.ToString(CultureInfo.InvariantCulture), "--log-level", "warning",
         ]);
 
         await Shell.RunCheckedAsync("docker run of antifraud", "docker", arguments, ct);
@@ -132,25 +133,25 @@ public sealed partial class Stand(string repository, string network)
             $"{spawned} of {expectedSpawned} spawned processes alive (docker logs {Container})");
     }
 
-    public async Task SaveLogsAsync(string path)
+    public static async Task SaveLogsAsync(string path)
     {
         var logs = await Shell.RunAsync("docker", ["logs", Container], CancellationToken.None);
         await File.WriteAllTextAsync(path, logs.Output + "\n" + logs.Errors);
     }
 
-    public async Task RemoveAsync() =>
+    public static async Task RemoveAsync() =>
         await Shell.RunAsync("docker", ["rm", "-f", Container], CancellationToken.None);
 
     /// <summary>Every step starts on an empty Redis: the steps start alike, and the keys after it are the step's own.</summary>
-    public async Task FlushRedisAsync(CancellationToken ct) =>
+    public static async Task FlushRedisAsync(CancellationToken ct) =>
         await Shell.RunCheckedAsync("FLUSHDB of Redis", "docker", ["exec", RedisContainer, "redis-cli", "-n", "2", "flushdb"], ct);
 
-    public async Task<RedisUsage> ReadRedisAsync(CancellationToken ct)
+    public static async Task<RedisUsage> ReadRedisAsync(CancellationToken ct)
     {
         var keys = await Shell.RunCheckedAsync("DBSIZE of Redis", "docker", ["exec", RedisContainer, "redis-cli", "-n", "2", "dbsize"], ct);
         var memory = await Shell.RunCheckedAsync("INFO of Redis", "docker", ["exec", RedisContainer, "redis-cli", "info", "memory"], ct);
         var used = UsedMemory().Match(memory);
-        return new RedisUsage(long.Parse(keys), used.Success ? long.Parse(used.Groups[1].Value) : 0);
+        return new RedisUsage(long.Parse(keys, CultureInfo.InvariantCulture), used.Success ? long.Parse(used.Groups[1].Value, CultureInfo.InvariantCulture) : 0);
     }
 
     [GeneratedRegex(@"^used_memory:(\d+)", RegexOptions.Multiline)]
