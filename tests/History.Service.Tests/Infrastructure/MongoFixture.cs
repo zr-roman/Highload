@@ -1,4 +1,5 @@
 ﻿using History.Service.History;
+using DotNet.Testcontainers.Containers;
 using Microsoft.Extensions.Options;
 using MongoDB.Driver;
 using Testcontainers.MongoDb;
@@ -8,9 +9,27 @@ namespace History.Service.Tests.Infrastructure;
 /// <summary>MongoDB as on the stand: the image of docker-compose.yml, one node.</summary>
 public sealed class MongoFixture : IAsyncLifetime
 {
-    private readonly MongoDbContainer container = new MongoDbBuilder("mongo:8.0").Build();
+    private MongoDbContainer container = CreateContainer();
 
-    public async ValueTask InitializeAsync() => await container.StartAsync();
+    private static MongoDbContainer CreateContainer() => new MongoDbBuilder("mongo:8.0").Build();
+
+    public async ValueTask InitializeAsync()
+    {
+        try
+        {
+            await container.StartAsync();
+        }
+        catch (ContainerNotRunningException ex) when (
+            ex.Message.Contains("0.0.0.0:27017", StringComparison.Ordinal) &&
+            ex.Message.Contains("Address already in use", StringComparison.Ordinal))
+        {
+            // Retry only the internal bind failure after the image's temporary mongod.
+            Console.WriteLine("MongoDB could not bind port 27017 inside the container. Retrying once in a fresh container.");
+            await container.DisposeAsync();
+            container = CreateContainer();
+            await container.StartAsync();
+        }
+    }
 
     public async ValueTask DisposeAsync() => await container.DisposeAsync();
 
