@@ -36,17 +36,17 @@ public static class RedisExtensions
             redis.ConnectionFailed += (_, e) =>
             {
                 if (e.ConnectionType == ConnectionType.Interactive)
-                    logger.LogWarning(e.Exception, "Redis connection lost ({FailureType})", e.FailureType);
+                    RedisExtensionsLog.Lost(logger, e.Exception, e.FailureType);
             };
 
             redis.ConnectionRestored += (_, e) =>
             {
                 if (e.ConnectionType == ConnectionType.Interactive)
-                    logger.LogInformation("Redis connection restored");
+                    RedisExtensionsLog.Restored(logger);
             };
 
             if (!redis.IsConnected)
-                logger.LogWarning("Redis is not available at startup; working without it and reconnecting");
+                RedisExtensionsLog.Unavailable(logger);
 
             return redis;
         });
@@ -59,4 +59,16 @@ public static class RedisExtensions
 
         return builder;
     }
+}
+
+internal static partial class RedisExtensionsLog
+{
+    [LoggerMessage(EventId = 1055, Level = LogLevel.Warning, Message = "Redis connection lost ({FailureType})")]
+    internal static partial void Lost(ILogger logger, Exception? exception, ConnectionFailureType failureType);
+
+    [LoggerMessage(EventId = 1056, Level = LogLevel.Information, Message = "Redis connection restored")]
+    internal static partial void Restored(ILogger logger);
+
+    [LoggerMessage(EventId = 1057, Level = LogLevel.Warning, Message = "Redis is not available at startup; working without it and reconnecting")]
+    internal static partial void Unavailable(ILogger logger);
 }

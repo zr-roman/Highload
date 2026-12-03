@@ -127,14 +127,17 @@ public sealed class PaymentSaga(
                 return await CaptureAsync(authorized, "the antifraud allowed it", cancellationToken);
 
             case AntifraudOutcome.Deny:
-                logger.LogInformation("Antifraud denied payment {PaymentId} ({Reasons}): voiding its authorization",
-                    authorized.Id, string.Join(", ", check.Reasons ?? []));
+                if (logger.IsEnabled(LogLevel.Information))
+                {
+                    var reasons = string.Join(", ", check.Reasons ?? []);
+                    PaymentSagaLog.Denied(logger,
+                        authorized.Id, reasons);
+                }
                 return await VoidAsync(authorized, path, cancellationToken);
 
             case AntifraudOutcome.Unknown when failOpen && authorized.Amount < threshold:
                 // Fail open: a small fraud costs less than a lost sale and a client kept waiting.
-                logger.LogInformation(
-                    "Antifraud gave no decision on payment {PaymentId}: captured unchecked, the amount {Amount} is below {FailOpenBelowAmount}",
+                PaymentSagaLog.CapturedUnchecked(logger,
                     authorized.Id, authorized.Amount, threshold);
                 var captured = await CaptureAsync(authorized, "captured unchecked, the antifraud gave no decision", cancellationToken);
                 if (captured.Step == SagaStep.Done)
@@ -176,7 +179,7 @@ public sealed class PaymentSaga(
             case VoidOutcome.NotFound or VoidOutcome.Conflict:
                 // The bank holds no money for the payment either way (it lost the decision, or declined the payment),
                 // and for the client the payment is refused after the bank, as by a void. A repeat would answer the same.
-                logger.LogWarning("Void of payment {PaymentId}: the bank answered {VoidOutcome}, recorded as voided",
+                PaymentSagaLog.VoidResolved(logger,
                     authorized.Id, outcome);
                 return await RecordVoidedAsync(authorized, $"the antifraud denied it, the void found {outcome}",
                     outcome == VoidOutcome.NotFound ? VoidReason.VoidNotFound : VoidReason.VoidConflict, path, cancellationToken);
@@ -184,7 +187,7 @@ public sealed class PaymentSaga(
             case VoidOutcome.Unknown:
                 // The void may or may not have happened. The payment stays in 'authorized': recovery gets the stored
                 // deny from the antifraud and voids again, which the bank takes as a repeat.
-                logger.LogWarning("Void of payment {PaymentId}: no answer from the bank, left in 'authorized'", authorized.Id);
+                PaymentSagaLog.VoidUnknown(logger, authorized.Id);
                 return new SagaResult(authorized, SagaStep.WaitsForBank, "no answer from the bank to the void");
 
             default:
@@ -206,7 +209,7 @@ public sealed class PaymentSaga(
     // request working on one payment at once. What that one wrote is the answer.
     private async Task<SagaResult> MovedOnAsync(Guid paymentId, CancellationToken cancellationToken)
     {
-        logger.LogInformation("Payment {PaymentId} moved on without this saga: answering with what is recorded", paymentId);
+        PaymentSagaLog.Superseded(logger, paymentId);
         var recorded = await store.FindByIdAsync(paymentId, cancellationToken)
             ?? throw new InvalidOperationException($"Payment {paymentId} is not in the database");
 
@@ -261,4 +264,22 @@ public sealed record SagaResult(Payment Payment, SagaStep Step, string Reason)
     /// a decision on this one payment (<see cref="AntifraudDecision.CircuitOpen"/>).
     /// </summary>
     public bool AntifraudDown { get; init; }
+}
+
+internal static partial class PaymentSagaLog
+{
+    [LoggerMessage(EventId = 1035, Level = LogLevel.Information, Message = "Antifraud denied payment {PaymentId} ({Reasons}): voiding its authorization")]
+    internal static partial void Denied(ILogger logger, Guid paymentId, string reasons);
+
+    [LoggerMessage(EventId = 1036, Level = LogLevel.Information, Message = "Antifraud gave no decision on payment {PaymentId}: captured unchecked, the amount {Amount} is below {FailOpenBelowAmount}")]
+    internal static partial void CapturedUnchecked(ILogger logger, Guid paymentId, long amount, long failOpenBelowAmount);
+
+    [LoggerMessage(EventId = 1037, Level = LogLevel.Warning, Message = "Void of payment {PaymentId}: the bank answered {VoidOutcome}, recorded as voided")]
+    internal static partial void VoidResolved(ILogger logger, Guid paymentId, VoidOutcome voidOutcome);
+
+    [LoggerMessage(EventId = 1038, Level = LogLevel.Warning, Message = "Void of payment {PaymentId}: no answer from the bank, left in 'authorized'")]
+    internal static partial void VoidUnknown(ILogger logger, Guid paymentId);
+
+    [LoggerMessage(EventId = 1039, Level = LogLevel.Information, Message = "Payment {PaymentId} moved on without this saga: answering with what is recorded")]
+    internal static partial void Superseded(ILogger logger, Guid paymentId);
 }

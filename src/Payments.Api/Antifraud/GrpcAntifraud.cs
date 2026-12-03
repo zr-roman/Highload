@@ -58,7 +58,7 @@ public sealed class GrpcAntifraud(
         catch (Exception ex) when (ex is ExecutionRejectedException || ex is RpcException rpc && IsTransient(rpc))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            logger.LogWarning(ex, "Antifraud check of payment {PaymentId} failed, outcome unknown", payment.Id);
+            GrpcAntifraudLog.CheckFailed(logger, ex, payment.Id);
             return AntifraudDecision.Unknown;
         }
     }
@@ -80,4 +80,10 @@ public sealed class GrpcAntifraud(
             throw new OperationCanceledException(ct);
         }
     }
+}
+
+internal static partial class GrpcAntifraudLog
+{
+    [LoggerMessage(EventId = 1023, Level = LogLevel.Warning, Message = "Antifraud check of payment {PaymentId} failed, outcome unknown")]
+    internal static partial void CheckFailed(ILogger logger, Exception? exception, Guid paymentId);
 }

@@ -45,7 +45,7 @@ public static class KafkaTopics
                 new CreateTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(5) });
 
             foreach (var (topic, partitions) in topics)
-                logger.LogInformation("Created Kafka topic {Topic} with {Partitions} partitions", topic, partitions);
+                KafkaTopicsLog.Created(logger, topic, partitions);
         }
         catch (CreateTopicsException e) when (e.Results.All(r => r.Error.Code is ErrorCode.NoError or ErrorCode.TopicAlreadyExists))
         {
@@ -53,10 +53,22 @@ public static class KafkaTopics
             foreach (var result in e.Results)
             {
                 if (result.Error.Code == ErrorCode.NoError)
-                    logger.LogInformation("Created Kafka topic {Topic}", result.Topic);
+                    KafkaTopicsLog.CreatedByPeer(logger, result.Topic);
                 else
-                    logger.LogDebug("Kafka topic {Topic} already exists", result.Topic);
+                    KafkaTopicsLog.AlreadyExists(logger, result.Topic);
             }
         }
     }
+}
+
+internal static partial class KafkaTopicsLog
+{
+    [LoggerMessage(EventId = 1052, Level = LogLevel.Information, Message = "Created Kafka topic {Topic} with {Partitions} partitions")]
+    internal static partial void Created(ILogger logger, string topic, int partitions);
+
+    [LoggerMessage(EventId = 1053, Level = LogLevel.Information, Message = "Created Kafka topic {Topic}")]
+    internal static partial void CreatedByPeer(ILogger logger, string topic);
+
+    [LoggerMessage(EventId = 1054, Level = LogLevel.Debug, Message = "Kafka topic {Topic} already exists")]
+    internal static partial void AlreadyExists(ILogger logger, string topic);
 }

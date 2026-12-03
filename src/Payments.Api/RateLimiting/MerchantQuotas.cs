@@ -28,12 +28,12 @@ public sealed class MerchantQuotas : IDisposable
         {
             if (changed.Validate() is { } error)
             {
-                logger.LogError("Rate limiter: the new settings are ignored, the last good ones stay: {Error}", error);
+                MerchantQuotasLog.Invalid(logger, error);
                 return;
             }
 
             _current = changed;
-            logger.LogInformation("Rate limiter: settings reloaded, {Overrides} merchant quotas", changed.Overrides.Count);
+            MerchantQuotasLog.Reloaded(logger, changed.Overrides.Count);
         });
     }
 
@@ -42,4 +42,13 @@ public sealed class MerchantQuotas : IDisposable
     public MerchantQuota Of(long merchantId) => _current.QuotaOf(merchantId);
 
     public void Dispose() => _subscription?.Dispose();
+}
+
+internal static partial class MerchantQuotasLog
+{
+    [LoggerMessage(EventId = 1040, Level = LogLevel.Error, Message = "Rate limiter: the new settings are ignored, the last good ones stay: {Error}")]
+    internal static partial void Invalid(ILogger logger, string error);
+
+    [LoggerMessage(EventId = 1041, Level = LogLevel.Information, Message = "Rate limiter: settings reloaded, {Overrides} merchant quotas")]
+    internal static partial void Reloaded(ILogger logger, int overrides);
 }

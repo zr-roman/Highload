@@ -71,7 +71,7 @@ public sealed class OutboxRelay(
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                logger.LogError(e, "Outbox relay failed, retrying in 1 s");
+                OutboxRelayLog.RelayFailed(logger, e);
                 await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
             }
         }
@@ -112,8 +112,9 @@ public sealed class OutboxRelay(
             }
             catch (KafkaException e)
             {
-                logger.LogWarning("Could not check the Kafka topics {Topics} ({Reason}): publishing anyway",
-                    string.Join(", ", PublishedTopics.Select(t => t.Topic)), e.Error.Reason);
+                if (logger.IsEnabled(LogLevel.Warning))
+                    OutboxRelayLog.TopicCheckFailed(logger,
+                        string.Join(", ", PublishedTopics.Select(t => t.Topic)), e.Error.Reason);
             }
         }
 
@@ -176,4 +177,13 @@ public sealed class OutboxRelay(
         command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = batch.Select(m => m.Id).ToArray() });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
+}
+
+internal static partial class OutboxRelayLog
+{
+    [LoggerMessage(EventId = 1032, Level = LogLevel.Error, Message = "Outbox relay failed, retrying in 1 s")]
+    internal static partial void RelayFailed(ILogger logger, Exception? exception);
+
+    [LoggerMessage(EventId = 1033, Level = LogLevel.Warning, Message = "Could not check the Kafka topics {Topics} ({Reason}): publishing anyway")]
+    internal static partial void TopicCheckFailed(ILogger logger, string topics, string reason);
 }

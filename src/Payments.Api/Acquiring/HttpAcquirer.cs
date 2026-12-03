@@ -31,7 +31,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
 
             if ((int)response.StatusCode >= (int)HttpStatusCode.InternalServerError)
             {
-                logger.LogWarning("Bank answered {StatusCode} for payment {PaymentId}, outcome unknown", (int)response.StatusCode, payment.Id);
+                HttpAcquirerLog.AuthorizationRejected(logger, (int)response.StatusCode, payment.Id);
                 return new AcquirerDecision(AcquirerOutcome.Unknown);
             }
 
@@ -47,7 +47,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
             if (decision.Outcome == AcquirerOutcome.Voided)
             {
                 // Only a payment voided before can get this: the saga voids an authorization it has already written.
-                logger.LogWarning("Bank answered the authorization of payment {PaymentId} with voided: it was voided before", payment.Id);
+                HttpAcquirerLog.AlreadyVoided(logger, payment.Id);
             }
 
             return decision;
@@ -56,7 +56,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
         {
             // While the circuit is open every payment fails this way, and Polly logs the opening itself.
             var level = ex is BrokenCircuitException ? LogLevel.Debug : LogLevel.Warning;
-            logger.Log(level, ex, "Bank call for payment {PaymentId} failed, outcome unknown", payment.Id);
+            HttpAcquirerLog.AuthorizationFailed(logger, level, ex, payment.Id);
             return new AcquirerDecision(AcquirerOutcome.Unknown);
         }
     }
@@ -76,7 +76,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
 
             if ((int)response.StatusCode >= (int)HttpStatusCode.InternalServerError)
             {
-                logger.LogWarning("Bank answered {StatusCode} to a decision lookup for payment {PaymentId}", (int)response.StatusCode, paymentId);
+                HttpAcquirerLog.LookupRejected(logger, (int)response.StatusCode, paymentId);
                 return new AcquirerDecision(AcquirerOutcome.Unknown);
             }
 
@@ -94,7 +94,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
         {
             // While the circuit is open every payment fails this way, and Polly logs the opening itself.
             var level = ex is BrokenCircuitException ? LogLevel.Debug : LogLevel.Warning;
-            logger.Log(level, ex, "Decision lookup for payment {PaymentId} failed, outcome unknown", paymentId);
+            HttpAcquirerLog.LookupFailed(logger, level, ex, paymentId);
             return new AcquirerDecision(AcquirerOutcome.Unknown);
         }
     }
@@ -115,17 +115,17 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
             {
                 case HttpStatusCode.NotFound:
                     // Not in the normal flow: the bank approved this payment before. The emulator forgets on restart.
-                    logger.LogWarning("Bank has no decision to void for payment {PaymentId}", payment.Id);
+                    HttpAcquirerLog.MissingDecision(logger, payment.Id);
                     return VoidOutcome.NotFound;
 
                 case HttpStatusCode.Conflict:
-                    logger.LogWarning("Bank declined payment {PaymentId}, there is nothing to void", payment.Id);
+                    HttpAcquirerLog.Declined(logger, payment.Id);
                     return VoidOutcome.Conflict;
             }
 
             if ((int)response.StatusCode >= (int)HttpStatusCode.InternalServerError)
             {
-                logger.LogWarning("Bank answered {StatusCode} to the void of payment {PaymentId}, outcome unknown", (int)response.StatusCode, payment.Id);
+                HttpAcquirerLog.VoidRejected(logger, (int)response.StatusCode, payment.Id);
                 return VoidOutcome.Unknown;
             }
 
@@ -142,7 +142,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
         {
             // While the circuit is open every void fails this way, and Polly logs the opening itself.
             var level = ex is BrokenCircuitException ? LogLevel.Debug : LogLevel.Warning;
-            logger.Log(level, ex, "Void of payment {PaymentId} failed, outcome unknown", payment.Id);
+            HttpAcquirerLog.VoidFailed(logger, level, ex, payment.Id);
             return VoidOutcome.Unknown;
         }
     }
@@ -162,3 +162,33 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
 internal sealed record BankAuthorizationRequest(Guid PaymentId, long MerchantId, long Amount, string Currency);
 internal sealed record BankAuthorizationResponse(
     Guid PaymentId, string Status, string? AuthorizationCode, DateTimeOffset DecidedAt, DateTimeOffset? VoidedAt = null);
+
+internal static partial class HttpAcquirerLog
+{
+    [LoggerMessage(EventId = 1014, Level = LogLevel.Warning, Message = "Bank answered {StatusCode} for payment {PaymentId}, outcome unknown")]
+    internal static partial void AuthorizationRejected(ILogger logger, int statusCode, Guid paymentId);
+
+    [LoggerMessage(EventId = 1015, Level = LogLevel.Warning, Message = "Bank answered the authorization of payment {PaymentId} with voided: it was voided before")]
+    internal static partial void AlreadyVoided(ILogger logger, Guid paymentId);
+
+    [LoggerMessage(EventId = 1016, Message = "Bank call for payment {PaymentId} failed, outcome unknown")]
+    internal static partial void AuthorizationFailed(ILogger logger, LogLevel level, Exception? exception, Guid paymentId);
+
+    [LoggerMessage(EventId = 1017, Level = LogLevel.Warning, Message = "Bank answered {StatusCode} to a decision lookup for payment {PaymentId}")]
+    internal static partial void LookupRejected(ILogger logger, int statusCode, Guid paymentId);
+
+    [LoggerMessage(EventId = 1018, Message = "Decision lookup for payment {PaymentId} failed, outcome unknown")]
+    internal static partial void LookupFailed(ILogger logger, LogLevel level, Exception? exception, Guid paymentId);
+
+    [LoggerMessage(EventId = 1019, Level = LogLevel.Warning, Message = "Bank has no decision to void for payment {PaymentId}")]
+    internal static partial void MissingDecision(ILogger logger, Guid paymentId);
+
+    [LoggerMessage(EventId = 1020, Level = LogLevel.Warning, Message = "Bank declined payment {PaymentId}, there is nothing to void")]
+    internal static partial void Declined(ILogger logger, Guid paymentId);
+
+    [LoggerMessage(EventId = 1021, Level = LogLevel.Warning, Message = "Bank answered {StatusCode} to the void of payment {PaymentId}, outcome unknown")]
+    internal static partial void VoidRejected(ILogger logger, int statusCode, Guid paymentId);
+
+    [LoggerMessage(EventId = 1022, Message = "Void of payment {PaymentId} failed, outcome unknown")]
+    internal static partial void VoidFailed(ILogger logger, LogLevel level, Exception? exception, Guid paymentId);
+}

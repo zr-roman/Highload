@@ -21,15 +21,19 @@ internal sealed class AdvisoryLeaderLock : IAsyncDisposable
         var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         try
         {
-            logger.LogInformation("{JobName} is waiting for leadership", jobName);
+            AdvisoryLeaderLockLog.Waiting(logger, jobName);
 
             var started = Stopwatch.GetTimestamp();
 
             while (!await TryBecomeLeaderAsync(lockKey, connection, cancellationToken))
                 await Task.Delay(RetryInterval, cancellationToken);
 
-            logger.LogInformation("{JobName} is the leader on {MachineName}, process {ProcessId}. Became the leader after {WaitTime}",
-                jobName, Environment.MachineName, Environment.ProcessId, Stopwatch.GetElapsedTime(started));
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                var waitTime = Stopwatch.GetElapsedTime(started);
+                AdvisoryLeaderLockLog.Acquired(logger,
+                    jobName, Environment.MachineName, Environment.ProcessId, waitTime);
+            }
 
             return new AdvisoryLeaderLock(connection);
         }
@@ -48,4 +52,13 @@ internal sealed class AdvisoryLeaderLock : IAsyncDisposable
     }
 
     public ValueTask DisposeAsync() => connection.DisposeAsync();
+}
+
+internal static partial class AdvisoryLeaderLockLog
+{
+    [LoggerMessage(EventId = 1026, Level = LogLevel.Information, Message = "{JobName} is waiting for leadership")]
+    internal static partial void Waiting(ILogger logger, string jobName);
+
+    [LoggerMessage(EventId = 1027, Level = LogLevel.Information, Message = "{JobName} is the leader on {MachineName}, process {ProcessId}. Became the leader after {WaitTime}")]
+    internal static partial void Acquired(ILogger logger, string jobName, string machineName, int processId, TimeSpan waitTime);
 }

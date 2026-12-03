@@ -49,11 +49,10 @@ public sealed class MerchantRateLimitFilter(
             {
                 // A failed call says why in its exception. One WaitAsync gave up on has none worth logging,
                 // and LogWhenFinished tells what became of it.
-                logger.LogWarning(call.IsFaulted ? e : null,
-                    "Rate limiter: Redis did not answer within {Timeout}; using the local limit for {BreakDuration}. " +
-                    "Meanwhile GC paused the process for {GcPause} ms; thread pool: {Threads} threads, {Queued} work items waiting",
-                    LimiterTimeout, RedisCircuitBreaker.BreakDuration, (int)(GC.GetTotalPauseDuration() - gcPauseBefore).TotalMilliseconds,
-                    ThreadPool.ThreadCount, ThreadPool.PendingWorkItemCount);
+                if (logger.IsEnabled(LogLevel.Warning))
+                    MerchantRateLimitFilterLog.RedisUnavailable(logger, call.IsFaulted ? e : null,
+                        LimiterTimeout, RedisCircuitBreaker.BreakDuration, (int)(GC.GetTotalPauseDuration() - gcPauseBefore).TotalMilliseconds,
+                        ThreadPool.ThreadCount, ThreadPool.PendingWorkItemCount);
 
                 if (!call.IsCompleted)
                     LogWhenFinished(call, started, gcPauseBefore);
@@ -63,7 +62,7 @@ public sealed class MerchantRateLimitFilter(
         }
 
         if (breaker.TryClose(entered))
-            logger.LogInformation("Rate limiter: Redis answers again; merchant limits are shared again");
+            MerchantRateLimitFilterLog.RedisRestored(logger);
 
         // What Redis allows, the local bucket must allow too: it keeps the two buckets in step (LocalMerchantLimiter).
         if (decision.Allowed && localLimiter.TryTake(merchant, quota) is { Allowed: false } local)
@@ -84,12 +83,19 @@ public sealed class MerchantRateLimitFilter(
     // paused the process for most of that time, or many work items were waiting, the delay was in this process;
     // if neither, in Redis or the way to it.
     private void LogWhenFinished(Task<RateLimitDecision> call, long started, TimeSpan gcPauseBefore) =>
-        call.ContinueWith(finished => logger.LogInformation(finished.Exception?.InnerException,
-                "Rate limiter: the Redis call that timed out {Outcome} after {Elapsed} ms; GC paused the process for {GcPause} ms of them",
-                finished.IsCompletedSuccessfully ? "answered" : "failed",
-                (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
-                (int)(GC.GetTotalPauseDuration() - gcPauseBefore).TotalMilliseconds),
-            TaskScheduler.Default);
+        call.ContinueWith(finished =>
+        {
+            var error = finished.Exception?.InnerException;
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                var elapsedMs = (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                var gcPauseMs = (int)(GC.GetTotalPauseDuration() - gcPauseBefore).TotalMilliseconds;
+                MerchantRateLimitFilterLog.LateResponse(logger, error,
+                    finished.IsCompletedSuccessfully ? "answered" : "failed",
+                    elapsedMs,
+                    gcPauseMs);
+            }
+        }, TaskScheduler.Default);
 
     private async ValueTask<object?> ApplyAsync(
         EndpointFilterInvocationContext context, EndpointFilterDelegate next, RateLimitDecision decision, long merchantId,
@@ -108,11 +114,26 @@ public sealed class MerchantRateLimitFilter(
 
         metrics.RateLimited(source, quota.IsOverride);
 
-        logger.LogDebug("Merchant {MerchantId} rate limited by {Source}, retry after {RetryAfter}", merchantId, source, decision.RetryAfter);
+        MerchantRateLimitFilterLog.RateLimited(logger, merchantId, source, decision.RetryAfter);
 
         return Results.Problem(
             statusCode: StatusCodes.Status429TooManyRequests,
             title: "Too many requests",
             detail: $"Merchant {merchantId} exceeded its rate limit. Retry after {seconds} s.");
     }
+}
+
+internal static partial class MerchantRateLimitFilterLog
+{
+    [LoggerMessage(EventId = 1042, Level = LogLevel.Warning, Message = "Rate limiter: Redis did not answer within {Timeout}; using the local limit for {BreakDuration}. Meanwhile GC paused the process for {GcPause} ms; thread pool: {Threads} threads, {Queued} work items waiting")]
+    internal static partial void RedisUnavailable(ILogger logger, Exception? exception, TimeSpan timeout, TimeSpan breakDuration, int gcPause, int threads, long queued);
+
+    [LoggerMessage(EventId = 1043, Level = LogLevel.Information, Message = "Rate limiter: Redis answers again; merchant limits are shared again")]
+    internal static partial void RedisRestored(ILogger logger);
+
+    [LoggerMessage(EventId = 1044, Level = LogLevel.Information, Message = "Rate limiter: the Redis call that timed out {Outcome} after {Elapsed} ms; GC paused the process for {GcPause} ms of them")]
+    internal static partial void LateResponse(ILogger logger, Exception? exception, string outcome, int elapsed, int gcPause);
+
+    [LoggerMessage(EventId = 1045, Level = LogLevel.Debug, Message = "Merchant {MerchantId} rate limited by {Source}, retry after {RetryAfter}")]
+    internal static partial void RateLimited(ILogger logger, long merchantId, string source, TimeSpan retryAfter);
 }

@@ -32,7 +32,7 @@ public sealed class HttpAntifraud(HttpClient http, MerchantQuotas quotas, ILogge
             // 503 is antifraud without Redis: no stored decision and no counter, so no answer to trust.
             if ((int)response.StatusCode >= (int)HttpStatusCode.InternalServerError)
             {
-                logger.LogWarning("Antifraud answered {StatusCode} for payment {PaymentId}, outcome unknown", (int)response.StatusCode, payment.Id);
+                HttpAntifraudLog.CheckRejected(logger, (int)response.StatusCode, payment.Id);
                 return AntifraudDecision.Unknown;
             }
 
@@ -55,8 +55,7 @@ public sealed class HttpAntifraud(HttpClient http, MerchantQuotas quotas, ILogge
         {
             // While the circuit is open every check fails this way, and Polly logs the opening itself.
             var circuitOpen = ex is BrokenCircuitException;
-            logger.Log(circuitOpen ? LogLevel.Debug : LogLevel.Warning, ex,
-                "Antifraud check of payment {PaymentId} failed, outcome unknown", payment.Id);
+            HttpAntifraudLog.CheckFailed(logger, circuitOpen ? LogLevel.Debug : LogLevel.Warning, ex, payment.Id);
             return circuitOpen ? AntifraudDecision.Unavailable : AntifraudDecision.Unknown;
         }
     }
@@ -86,3 +85,12 @@ internal sealed record CheckRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? QuotaPerSecond);
 
 internal sealed record CheckResponse(Guid PaymentId, string Decision, double Score, string[]? Reasons, string? ModelVersion);
+
+internal static partial class HttpAntifraudLog
+{
+    [LoggerMessage(EventId = 1024, Level = LogLevel.Warning, Message = "Antifraud answered {StatusCode} for payment {PaymentId}, outcome unknown")]
+    internal static partial void CheckRejected(ILogger logger, int statusCode, Guid paymentId);
+
+    [LoggerMessage(EventId = 1025, Message = "Antifraud check of payment {PaymentId} failed, outcome unknown")]
+    internal static partial void CheckFailed(ILogger logger, LogLevel level, Exception? exception, Guid paymentId);
+}

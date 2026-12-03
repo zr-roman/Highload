@@ -88,8 +88,14 @@ public sealed class PaymentsConsumer(
 
         return new ConsumerBuilder<string, string>(config)
             .SetPartitionsAssignedHandler((_, partitions) =>
-                logger.LogInformation("Assigned partitions: {Partitions}",
-                    string.Join(", ", partitions.Select(p => p.Partition.Value))))
+            {
+                if (logger.IsEnabled(LogLevel.Information))
+                {
+                    var partitionList = string.Join(", ", partitions.Select(p => p.Partition.Value));
+                    PaymentsConsumerLog.Assigned(logger,
+                        partitionList);
+                }
+            })
             .SetPartitionsRevokedHandler((_, partitions) =>
             {
                 // Unwritten batches of revoked partitions are dropped: their offsets were not committed,
@@ -99,10 +105,14 @@ public sealed class PaymentsConsumer(
                     _batches.Remove(partition.Partition.Value);
                 metrics.PartitionsRevoked(partitions.Select(p => p.Partition.Value));
 
-                logger.LogInformation("Revoked partitions: {Partitions}",
-                    string.Join(", ", partitions.Select(p => p.Partition.Value)));
+                if (logger.IsEnabled(LogLevel.Information))
+                {
+                    var partitionList = string.Join(", ", partitions.Select(p => p.Partition.Value));
+                    PaymentsConsumerLog.Revoked(logger,
+                        partitionList);
+                }
             })
-            .SetErrorHandler((_, error) => logger.LogWarning("Kafka error: {Reason}", error.Reason))
+            .SetErrorHandler((_, error) => PaymentsConsumerLog.KafkaError(logger, error.Reason))
             .Build();
     }
 
@@ -115,7 +125,7 @@ public sealed class PaymentsConsumer(
         }
         catch (ConsumeException e)
         {
-            logger.LogError(e, "Kafka consume failed: {Reason}", e.Error.Reason);
+            PaymentsConsumerLog.ConsumeFailed(logger, e, e.Error.Reason);
             return null;
         }
     }
@@ -142,7 +152,7 @@ public sealed class PaymentsConsumer(
         {
             // A broken message must not block its partition: it is logged and skipped, and its offset is
             // committed with the rest of the batch. A real system would also send it to a dead-letter topic.
-            logger.LogError(e, "Skipping malformed message at {Offset}", result.TopicPartitionOffset);
+            PaymentsConsumerLog.Malformed(logger, e, result.TopicPartitionOffset);
             metrics.MalformedMessage();
         }
     }
@@ -191,7 +201,7 @@ public sealed class PaymentsConsumer(
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            logger.LogError(e, "Failed to write a batch of {Count} payments for partition {Partition}, retrying",
+            PaymentsConsumerLog.WriteFailed(logger, e,
                 batch.Payments.Count, batch.Partition);
 
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
@@ -237,4 +247,25 @@ public sealed class PaymentsConsumer(
         public TopicPartitionOffset? LastOffset { get; set; }
         public TimeSpan Age => Stopwatch.GetElapsedTime(_startedAt);
     }
+}
+
+internal static partial class PaymentsConsumerLog
+{
+    [LoggerMessage(EventId = 1008, Level = LogLevel.Information, Message = "Assigned partitions: {Partitions}")]
+    internal static partial void Assigned(ILogger logger, string partitions);
+
+    [LoggerMessage(EventId = 1009, Level = LogLevel.Information, Message = "Revoked partitions: {Partitions}")]
+    internal static partial void Revoked(ILogger logger, string partitions);
+
+    [LoggerMessage(EventId = 1010, Level = LogLevel.Warning, Message = "Kafka error: {Reason}")]
+    internal static partial void KafkaError(ILogger logger, string reason);
+
+    [LoggerMessage(EventId = 1011, Level = LogLevel.Error, Message = "Kafka consume failed: {Reason}")]
+    internal static partial void ConsumeFailed(ILogger logger, Exception? exception, string reason);
+
+    [LoggerMessage(EventId = 1012, Level = LogLevel.Error, Message = "Skipping malformed message at {Offset}")]
+    internal static partial void Malformed(ILogger logger, Exception? exception, TopicPartitionOffset offset);
+
+    [LoggerMessage(EventId = 1013, Level = LogLevel.Error, Message = "Failed to write a batch of {Count} payments for partition {Partition}, retrying")]
+    internal static partial void WriteFailed(ILogger logger, Exception? exception, int count, int partition);
 }

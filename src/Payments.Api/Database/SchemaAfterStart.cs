@@ -47,22 +47,37 @@ public sealed class SchemaAfterStart(
                 foreach (var (name, definition) in Indexes)
                 {
                     await DatabaseSchema.CreateIndexConcurrentlyAsync(dataSource, name, definition, stoppingToken);
-                    logger.LogInformation("Schema after start: index {Index} is in place", name);
+                    SchemaAfterStartLog.IndexReady(logger, name);
                 }
 
-                logger.LogInformation("Schema after start: done");
+                SchemaAfterStartLog.Done(logger);
                 return;
             }
             catch (Exception e) when (!stoppingToken.IsCancellationRequested && StartupRetry.IsTransient(e))
             {
-                logger.LogWarning("Schema after start failed, the next attempt in {Delay}: {Error}", RetryDelay, e.Message);
+                SchemaAfterStartLog.Retry(logger, RetryDelay, e.Message);
                 await Task.Delay(RetryDelay, timeProvider, stoppingToken);
             }
             catch (Exception e) when (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogError(e, "Schema after start failed and will not be retried until the next start");
+                SchemaAfterStartLog.Failed(logger, e);
                 return;
             }
         }
     }
+}
+
+internal static partial class SchemaAfterStartLog
+{
+    [LoggerMessage(EventId = 1028, Level = LogLevel.Information, Message = "Schema after start: index {Index} is in place")]
+    internal static partial void IndexReady(ILogger logger, string index);
+
+    [LoggerMessage(EventId = 1029, Level = LogLevel.Information, Message = "Schema after start: done")]
+    internal static partial void Done(ILogger logger);
+
+    [LoggerMessage(EventId = 1030, Level = LogLevel.Warning, Message = "Schema after start failed, the next attempt in {Delay}: {Error}")]
+    internal static partial void Retry(ILogger logger, TimeSpan delay, string error);
+
+    [LoggerMessage(EventId = 1031, Level = LogLevel.Error, Message = "Schema after start failed and will not be retried until the next start")]
+    internal static partial void Failed(ILogger logger, Exception? exception);
 }

@@ -18,7 +18,6 @@ public sealed class PaymentRecovery(
     ILogger<PaymentRecovery> logger,
     LeaderDataSource? leaderDataSource = null) : BackgroundService
 {
-    private const string RecoveredTemplate = "Payment {PaymentId} recovered as {Status}: {Reason}";
     private readonly RecoveryOptions settings = options.Value;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -36,7 +35,7 @@ public sealed class PaymentRecovery(
 
                 if (pass.BankUnavailable || pass.AntifraudUnavailable)
                 {
-                    logger.LogWarning("{Dependency} unavailable, recovery paused for {Interval}",
+                    PaymentRecoveryLog.Paused(logger,
                         pass.BankUnavailable ? "Bank" : "Antifraud", settings.Interval);
                     await Task.Delay(settings.Interval, timeProvider, stoppingToken);
                 }
@@ -49,7 +48,7 @@ public sealed class PaymentRecovery(
             }
             catch (Exception e) when (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogError(e, "Разбор батча сломался, ретрай через {Interval}.", settings.Interval);
+                PaymentRecoveryLog.PassFailed(logger, e, settings.Interval);
                 await Task.Delay(settings.Interval, timeProvider, stoppingToken);
             }
         }
@@ -103,8 +102,7 @@ public sealed class PaymentRecovery(
         activity?.SetTag("recovery.skipped", pass.Skipped);
         activity?.SetTag("recovery.previously_resolved", pass.PreviouslyResolved);
 
-        logger.LogInformation("Всего платежей: проведено={Captured}, отклонено={Declined}, отменено={Voided}, " +
-            "пропущено={Skipped}, обработаны ранее={PreviouslyResolved}.", 
+        PaymentRecoveryLog.Summary(logger,
                 pass.Captured, pass.Declined, pass.Voided, pass.Skipped, pass.PreviouslyResolved);
 
         return pass;
@@ -128,12 +126,12 @@ public sealed class PaymentRecovery(
             {
                 case SagaStep.Done:
                     pass.Count(result.Payment.Status);
-                    logger.LogInformation(RecoveredTemplate, payment.Id, result.Payment.Status, result.Reason);
+                    PaymentRecoveryLog.Recovered(logger, payment.Id, result.Payment.Status, result.Reason);
                     break;
 
                 case SagaStep.MovedOn:
                     Interlocked.Increment(ref pass.PreviouslyResolved);
-                    logger.LogInformation("Payment {PaymentId} was previously resolved", payment.Id);
+                    PaymentRecoveryLog.PreviouslyResolved(logger, payment.Id);
                     break;
 
                 case SagaStep.WaitsForBank:
@@ -158,7 +156,7 @@ public sealed class PaymentRecovery(
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            logger.LogError(ex, "Ошибка при восстановлении платежа {PaymentId}", payment.Id);
+            PaymentRecoveryLog.RecoveryFailed(logger, ex, payment.Id);
             Interlocked.Increment(ref pass.Skipped);
         }
     }
@@ -188,4 +186,25 @@ public sealed class PaymentRecovery(
             }
         }
     }
+}
+
+internal static partial class PaymentRecoveryLog
+{
+    [LoggerMessage(EventId = 1046, Level = LogLevel.Warning, Message = "{Dependency} unavailable, recovery paused for {Interval}")]
+    internal static partial void Paused(ILogger logger, string dependency, TimeSpan interval);
+
+    [LoggerMessage(EventId = 1047, Level = LogLevel.Error, Message = "Разбор батча сломался, ретрай через {Interval}.")]
+    internal static partial void PassFailed(ILogger logger, Exception? exception, TimeSpan interval);
+
+    [LoggerMessage(EventId = 1048, Level = LogLevel.Information, Message = "Всего платежей: проведено={Captured}, отклонено={Declined}, отменено={Voided}, пропущено={Skipped}, обработаны ранее={PreviouslyResolved}.")]
+    internal static partial void Summary(ILogger logger, int captured, int declined, int voided, int skipped, int previouslyResolved);
+
+    [LoggerMessage(EventId = 1049, Level = LogLevel.Information, Message = "Payment {PaymentId} recovered as {Status}: {Reason}")]
+    internal static partial void Recovered(ILogger logger, Guid paymentId, PaymentStatus status, string reason);
+
+    [LoggerMessage(EventId = 1050, Level = LogLevel.Information, Message = "Payment {PaymentId} was previously resolved")]
+    internal static partial void PreviouslyResolved(ILogger logger, Guid paymentId);
+
+    [LoggerMessage(EventId = 1051, Level = LogLevel.Error, Message = "Ошибка при восстановлении платежа {PaymentId}")]
+    internal static partial void RecoveryFailed(ILogger logger, Exception? exception, Guid paymentId);
 }

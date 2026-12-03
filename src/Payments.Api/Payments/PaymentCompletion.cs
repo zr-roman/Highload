@@ -20,7 +20,7 @@ public sealed class PaymentCompletion(
         }
         else
         {
-            logger.LogWarning("Payment {PaymentId} moved on before its capture was recorded", payment.Id);
+            PaymentCompletionLog.CaptureSuperseded(logger, payment.Id);
             return null;
         }
     }
@@ -44,4 +44,10 @@ public sealed class PaymentCompletion(
     // the partitions, of payments.captured and payments.finalized alike.
     private string Key(Payment payment) =>
         Topics.PaymentsCapturedKey(payment.MerchantId, payment.Id, spread: quotas.Of(payment.MerchantId).IsOverride);
+}
+
+internal static partial class PaymentCompletionLog
+{
+    [LoggerMessage(EventId = 1034, Level = LogLevel.Warning, Message = "Payment {PaymentId} moved on before its capture was recorded")]
+    internal static partial void CaptureSuperseded(ILogger logger, Guid paymentId);
 }

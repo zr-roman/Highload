@@ -33,12 +33,12 @@ public static class StartupRetry
             {
                 await action(cancellationToken);
                 if (attempt > 1)
-                    logger.LogInformation("{Step}: done on attempt {Attempt}", step, attempt);
+                    StartupRetryLog.Succeeded(logger, step, attempt);
                 return;
             }
             catch (Exception e) when (IsTransient(e) && Stopwatch.GetElapsedTime(started) + delay < Budget)
             {
-                logger.LogWarning("{Step}: attempt {Attempt} failed, the next one in {Delay} ms: {Error}",
+                StartupRetryLog.Retrying(logger,
                     step, attempt, (int)delay.TotalMilliseconds, e.Message);
                 await Task.Delay(delay, cancellationToken);
                 delay = delay * 2 < MaxDelay ? delay * 2 : MaxDelay;
@@ -61,4 +61,13 @@ public static class StartupRetry
         SocketException or TimeoutException => true,
         _ => false,
     };
+}
+
+internal static partial class StartupRetryLog
+{
+    [LoggerMessage(EventId = 1058, Level = LogLevel.Information, Message = "{Step}: done on attempt {Attempt}")]
+    internal static partial void Succeeded(ILogger logger, string step, int attempt);
+
+    [LoggerMessage(EventId = 1059, Level = LogLevel.Warning, Message = "{Step}: attempt {Attempt} failed, the next one in {Delay} ms: {Error}")]
+    internal static partial void Retrying(ILogger logger, string step, int attempt, int delay, string error);
 }

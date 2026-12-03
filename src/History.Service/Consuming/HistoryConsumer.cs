@@ -110,7 +110,11 @@ public sealed class HistoryConsumer(
         return new ConsumerBuilder<string, string>(config)
             .SetPartitionsAssignedHandler((consumer, partitions) =>
             {
-                logger.LogInformation("Assigned partitions: {Partitions}", Describe(partitions));
+                if (logger.IsEnabled(LogLevel.Information))
+                {
+                    var partitionList = Describe(partitions);
+                    HistoryConsumerLog.Assigned(logger, partitionList);
+                }
                 // A partition assigned while MongoDB fails waits with the others.
                 if (_paused)
                     consumer.Pause(partitions);
@@ -128,9 +132,13 @@ public sealed class HistoryConsumer(
                 }
                 metrics.PartitionsRevoked(revoked.Select(p => (p.Topic, p.Partition.Value)));
 
-                logger.LogInformation("Revoked partitions: {Partitions}", Describe(partitions.Select(p => p.TopicPartition)));
+                if (logger.IsEnabled(LogLevel.Information))
+                {
+                    var partitionList = Describe(partitions.Select(p => p.TopicPartition));
+                    HistoryConsumerLog.Revoked(logger, partitionList);
+                }
             })
-            .SetErrorHandler((_, error) => logger.LogWarning("Kafka error: {Reason}", error.Reason))
+            .SetErrorHandler((_, error) => HistoryConsumerLog.KafkaError(logger, error.Reason))
             .Build();
     }
 
@@ -146,7 +154,7 @@ public sealed class HistoryConsumer(
         }
         catch (ConsumeException e)
         {
-            logger.LogError(e, "Kafka consume failed: {Reason}", e.Error.Reason);
+            HistoryConsumerLog.ConsumeFailed(logger, e, e.Error.Reason);
             return null;
         }
     }
@@ -167,7 +175,7 @@ public sealed class HistoryConsumer(
         {
             // A broken message must not stop its partition: it is logged and skipped, and its offset is committed with
             // the batch. The ledger does the same; a real system would send it to a dead-letter topic.
-            logger.LogError(e, "Skipping malformed message at {Offset}", result.TopicPartitionOffset);
+            HistoryConsumerLog.Malformed(logger, e, result.TopicPartitionOffset);
             metrics.MalformedMessage();
         }
     }
@@ -224,7 +232,7 @@ public sealed class HistoryConsumer(
             {
                 consumer.Resume(consumer.Assignment);
                 _paused = false;
-                logger.LogInformation("The history is written again: {Count} payments, the partitions resumed", documents.Count);
+                HistoryConsumerLog.Resumed(logger, documents.Count);
             }
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -238,7 +246,7 @@ public sealed class HistoryConsumer(
 
             _retryAt = Stopwatch.GetTimestamp() + (long)(settings.RetryDelayMs / 1000.0 * Stopwatch.Frequency);
 
-            logger.LogError(e, "Failed to write a batch of {Count} payments to the history, retrying in {Delay} ms",
+            HistoryConsumerLog.WriteFailed(logger, e,
                 documents.Count, settings.RetryDelayMs);
         }
     }
@@ -267,4 +275,28 @@ public sealed class HistoryConsumer(
             metrics.ConsumerLag(partition.Topic, partition.Partition.Value, Math.Max(0, end.Value - firstUnwritten.Value));
         }
     }
+}
+
+internal static partial class HistoryConsumerLog
+{
+    [LoggerMessage(EventId = 1001, Level = LogLevel.Information, Message = "Assigned partitions: {Partitions}")]
+    internal static partial void Assigned(ILogger logger, string partitions);
+
+    [LoggerMessage(EventId = 1002, Level = LogLevel.Information, Message = "Revoked partitions: {Partitions}")]
+    internal static partial void Revoked(ILogger logger, string partitions);
+
+    [LoggerMessage(EventId = 1003, Level = LogLevel.Warning, Message = "Kafka error: {Reason}")]
+    internal static partial void KafkaError(ILogger logger, string reason);
+
+    [LoggerMessage(EventId = 1004, Level = LogLevel.Error, Message = "Kafka consume failed: {Reason}")]
+    internal static partial void ConsumeFailed(ILogger logger, Exception? exception, string reason);
+
+    [LoggerMessage(EventId = 1005, Level = LogLevel.Error, Message = "Skipping malformed message at {Offset}")]
+    internal static partial void Malformed(ILogger logger, Exception? exception, TopicPartitionOffset offset);
+
+    [LoggerMessage(EventId = 1006, Level = LogLevel.Information, Message = "The history is written again: {Count} payments, the partitions resumed")]
+    internal static partial void Resumed(ILogger logger, int count);
+
+    [LoggerMessage(EventId = 1007, Level = LogLevel.Error, Message = "Failed to write a batch of {Count} payments to the history, retrying in {Delay} ms")]
+    internal static partial void WriteFailed(ILogger logger, Exception? exception, int count, int delay);
 }
