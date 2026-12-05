@@ -101,6 +101,7 @@ public sealed class PlatformFixture : IAsyncLifetime
             ["ConnectionStrings:Kafka"] = kafkaAddress,
             ["Consumer:GroupId"] = LedgerGroup,
             ["Logging:LogLevel:Default"] = "Warning",
+            ["Logging:LogLevel:Ledger.Service.Consuming.PaymentsConsumer"] = "Information",
             ["OTEL_SDK_DISABLED"] = "true",
         };
 
