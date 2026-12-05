@@ -263,10 +263,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Create release token
+        id: release-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
       - uses: actions/checkout@v7
         with:
           ref: main
-          fetch-depth: 0 # deploy/ci-release.py compares the new commit with the commit of the current image
+          fetch-depth: 0 # The GitHub App token allows this push to trigger workflows when their event and path filters match.
+          token: ${{ steps.release-token.outputs.token }}
       - name: Commit the new tags
         run: |
           tag="${GITHUB_SHA::12}"
