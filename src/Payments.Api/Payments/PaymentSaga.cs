@@ -139,7 +139,9 @@ public sealed class PaymentSaga(
                 // Fail open: a small fraud costs less than a lost sale and a client kept waiting.
                 PaymentSagaLog.CapturedUnchecked(logger,
                     authorized.Id, authorized.Amount, threshold);
+
                 var captured = await CaptureAsync(authorized, "captured unchecked, the antifraud gave no decision", cancellationToken);
+                
                 if (captured.Step == SagaStep.Done)
                     metrics.FailOpen();
 

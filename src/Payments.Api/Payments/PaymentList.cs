@@ -55,6 +55,7 @@ public sealed class PaymentList(NpgsqlDataSource dataSource)
             FROM payments
             WHERE merchant_id = $1
             """);
+
         var parameters = new List<NpgsqlParameter> { new NpgsqlParameter<long> { TypedValue = query.MerchantId } };
 
         // A condition with its parameters, {0}, {1}... in it becoming their $n.
@@ -67,10 +68,13 @@ public sealed class PaymentList(NpgsqlDataSource dataSource)
 
         if (query.From is { } from)
             Add("created_at >= {0}", new NpgsqlParameter<DateTimeOffset> { TypedValue = from });
+
         if (query.To is { } to)
             Add("created_at < {0}", new NpgsqlParameter<DateTimeOffset> { TypedValue = to });
+
         if (query.Status is { } status)
             Add("status = {0}", new NpgsqlParameter<string> { TypedValue = status.ToDb() });
+
         if (query.After is { } after)
         {
             // A row comparison: Postgres reads it as one bound on the index, in its order of (created_at, id).
@@ -105,6 +109,7 @@ public sealed record PaymentListQuery(
 
         if (merchantId <= 0)
             errors["merchantId"] = ["The merchant id must be positive."];
+
         if (from is { } f && to is { } t && f >= t)
             errors["to"] = ["'to' must be later than 'from'."];
 
