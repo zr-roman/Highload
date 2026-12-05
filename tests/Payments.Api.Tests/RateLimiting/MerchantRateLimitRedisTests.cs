@@ -93,7 +93,7 @@ public sealed class MerchantRateLimitRedisTests : IDisposable
 
         return result == Passed
             ? (StatusCodes.Status201Created, null)
-            : (Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode ?? 0, http.Response.Headers.RetryAfter.ToString());
+            : (Assert.IsType<IStatusCodeHttpResult>(result, exactMatch: false).StatusCode ?? 0, http.Response.Headers.RetryAfter.ToString());
     }
 
     private static MerchantRateLimitOptions Settings(MerchantQuotaOptions? merchant1 = null)

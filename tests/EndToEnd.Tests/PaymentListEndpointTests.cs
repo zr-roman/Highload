@@ -75,6 +75,12 @@ public sealed class PaymentListEndpointTests(PlatformFixture platform)
                 """);
             return (bool)(await command.ExecuteScalarAsync(Ct))!;
         }, TimeSpan.FromSeconds(60));
+
+        await using var check = platform.PaymentsDb.CreateCommand("""
+            SELECT indrelid = 'payments'::regclass
+            FROM pg_index WHERE indexrelid = 'payments_merchant_created'::regclass
+            """);
+        Assert.True((bool)(await check.ExecuteScalarAsync(Ct))!);
     }
 
     private async Task<Guid> PayAsync(long merchantId, long amount)

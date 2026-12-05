@@ -70,7 +70,7 @@ public sealed class MerchantRateLimitFilterTests : IDisposable
             Assert.Same(Passed, await PayAsync(merchantId: 1));
         var sixth = await PayAsync(merchantId: 1);
 
-        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsAssignableFrom<IStatusCodeHttpResult>(sixth).StatusCode);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsType<IStatusCodeHttpResult>(sixth, exactMatch: false).StatusCode);
         Assert.Equal(6, local.GetMeasurementSnapshot().Count);
     }
 
@@ -85,7 +85,7 @@ public sealed class MerchantRateLimitFilterTests : IDisposable
         redis.Hangs = true;
         var first = await PayAsync(merchantId: 1);
 
-        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsAssignableFrom<IStatusCodeHttpResult>(first).StatusCode);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsType<IStatusCodeHttpResult>(first, exactMatch: false).StatusCode);
     }
 
     // During an outage the Redis bucket refills: it does not see the payments let through locally. Deciding alone after
@@ -102,8 +102,8 @@ public sealed class MerchantRateLimitFilterTests : IDisposable
         var probe = await PayAsync(merchantId: 1);
         var next = await PayAsync(merchantId: 1);
 
-        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsAssignableFrom<IStatusCodeHttpResult>(probe).StatusCode);
-        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsAssignableFrom<IStatusCodeHttpResult>(next).StatusCode);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsType<IStatusCodeHttpResult>(probe, exactMatch: false).StatusCode);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsType<IStatusCodeHttpResult>(next, exactMatch: false).StatusCode);
         Assert.Equal(3, redis.Calls); // the call that hung, then two Redis allowed and the local bucket did not
     }
 
@@ -176,7 +176,7 @@ public sealed class MerchantRateLimitFilterTests : IDisposable
             Assert.Same(Passed, await PayAsync(merchantId: 9));
         var eleventh = await PayAsync(merchantId: 9);
 
-        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsAssignableFrom<IStatusCodeHttpResult>(eleventh).StatusCode);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsType<IStatusCodeHttpResult>(eleventh, exactMatch: false).StatusCode);
     }
 
     [Fact]
