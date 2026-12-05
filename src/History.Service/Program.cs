@@ -41,4 +41,4 @@ app.Lifetime.ApplicationStarted.Register(app.Services.GetRequiredService<History
 
 app.MapPlatformHealthChecks();
 
-app.Run();
+await app.RunAsync();

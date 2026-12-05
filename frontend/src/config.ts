@@ -6,7 +6,9 @@ const localDefaults = {
 const defaultApiUrl = import.meta.env.DEV ? null : window.location.origin;
 
 function trimTrailingSlashes(value: string): string {
-  return value.replace(/\/+$/, "");
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end--;
+  return value.slice(0, end);
 }
 
 export const appConfig = {

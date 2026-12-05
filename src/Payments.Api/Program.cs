@@ -139,4 +139,4 @@ app.MapPaymentEndpoints();
 
 app.MapPlatformHealthChecks();
 
-app.Run();
+await app.RunAsync();

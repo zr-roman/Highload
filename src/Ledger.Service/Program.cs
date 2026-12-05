@@ -63,4 +63,4 @@ app.MapGet("/invariants", async (LedgerQueries queries, CancellationToken ct) =>
 
 app.MapPlatformHealthChecks();
 
-app.Run();
+await app.RunAsync();
