@@ -12,6 +12,7 @@ from redis.asyncio.sentinel import Sentinel
 from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
 
+from antifraud import bench
 from antifraud.admission import AdmissionLimit, CheckCapacity
 from antifraud.checker import check_payment
 from antifraud.models import CheckRequest, CheckResponse
@@ -25,6 +26,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.settings = settings
     async with connect_redis(settings) as redis, AsyncExitStack() as stack:
         app.state.redis = redis
+        if bench.enabled:
+            await stack.enter_async_context(bench.monitor())
         if settings.grpc_bind:
             from antifraud.grpc_service import grpc_listener
 

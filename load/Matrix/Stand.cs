@@ -200,6 +200,8 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
 
         if (Antifraud is not null)
         {
+            settings["MATRIX_AF_DIAGNOSTICS"] = "1";
+            settings["Antifraud__GrpcChannelCount"] = $"{options.GrpcChannels}";
             settings["Antifraud__GrpcAddress"] = "http://127.0.0.1:5401";
             settings["Antifraud__BaseAddress"] = $"{AntifraudContainer.Url}/";
             // The budget of the stand in the cluster, not the 50 and 150 ms of appsettings.json, for the same reason

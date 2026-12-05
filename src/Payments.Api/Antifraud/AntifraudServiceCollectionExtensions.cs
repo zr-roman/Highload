@@ -36,7 +36,14 @@ public static class AntifraudServiceCollectionExtensions
         if (options.Resilience.AttemptTimeout.Timeout <= TimeSpan.Zero)
             throw new InvalidOperationException("Antifraud:Resilience:AttemptTimeout:Timeout must be positive");
 
+        if (options.GrpcChannelCount is < 1 or > 32)
+            throw new InvalidOperationException("Antifraud:GrpcChannelCount must be from 1 to 32");
+
         services.AddGrpcClient<V1.Antifraud.AntifraudClient>(o => o.Address = options.GrpcAddress);
+        for (var i = 0; i < options.GrpcChannelCount; i++)
+            services.AddGrpcClient<V1.Antifraud.AntifraudClient>($"antifraud-channel-{i}", o => o.Address = options.GrpcAddress)
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler());
+        services.AddSingleton<GrpcAntifraudClients>();
         services.AddTransient<IAntifraud, GrpcAntifraud>();
 
         AddGrpcResilience(services, options.Resilience);
@@ -81,6 +88,8 @@ public static class AntifraudServiceCollectionExtensions
         var client = services.AddHttpClient<IAntifraud, HttpAntifraud>(http => http.BaseAddress = baseAddress);
         // Retrying POST is safe here only because antifraud stores its decision by paymentId.
         client.AddStandardResilienceHandler(antifraud.GetSection("Resilience"));
+        if (BenchDiagnostics.Enabled)
+            client.AddHttpMessageHandler(() => new BenchAttemptHandler());
         return client;
     }
 }

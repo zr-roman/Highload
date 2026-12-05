@@ -54,6 +54,7 @@ public sealed class HttpAntifraud(HttpClient http, MerchantQuotas quotas, ILogge
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or ExecutionRejectedException && !cancellationToken.IsCancellationRequested)
         {
             // While the circuit is open every check fails this way, and Polly logs the opening itself.
+            if (ex is Polly.Timeout.TimeoutRejectedException) BenchDiagnostics.Record("pipelineTimeout");
             var circuitOpen = ex is BrokenCircuitException;
             HttpAntifraudLog.CheckFailed(logger, circuitOpen ? LogLevel.Debug : LogLevel.Warning, ex, payment.Id);
             return circuitOpen ? AntifraudDecision.Unavailable : AntifraudDecision.Unknown;

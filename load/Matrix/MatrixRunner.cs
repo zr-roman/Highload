@@ -181,6 +181,13 @@ public static class MatrixRunner
             var updatesAfter = await table.ReadUpdatesAsync(ct);
             var staleSearch = await table.ExplainStaleSearchAsync(ct);
 
+            if (stand.Antifraud is not null)
+            {
+                await Task.Delay(1200, ct); // Let both heartbeat loops publish the last full second.
+                await stand.Antifraud.SaveLogsAsync();
+                AntifraudSamples.Write(reports, label, k6Result.Started, k6Result.Finished);
+            }
+
             var result = new RunResult(
                 run,
                 label,

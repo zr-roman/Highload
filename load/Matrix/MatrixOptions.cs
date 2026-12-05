@@ -4,7 +4,7 @@
 public sealed record MatrixOptions(
     IReadOnlyList<int> Runs, int Repeats, int DurationSeconds, int WarmupSeconds, bool Fresh, int Instances, int RedisPauseSeconds,
     int HotQuota, bool BankFailsHot, int Ledgers, int LedgerBatch, int PrefillRows, bool? StaleIndex,
-    bool Antifraud = false, int? AntifraudWorkers = null, int? AntifraudVelocity = null, bool Grpc = false)
+    bool Antifraud = false, int? AntifraudWorkers = null, int? AntifraudVelocity = null, bool Grpc = false, int GrpcChannels = 1)
 {
     /// <summary>uvicorn processes of the antifraud container: four, as the second measurement of the antifraud held 1000 a second with.</summary>
     public int Workers => AntifraudWorkers ?? 4;
@@ -64,6 +64,7 @@ public sealed record MatrixOptions(
           --stale-index on|off  put the partial index of the first measurement of the search for stale payments
                           into payments, or drop the one it left (default: leave payments as it is)
           --antifraud-grpc  enable the antifraud service over gRPC instead of HTTP
+          --grpc-channels N  number of independent gRPC client channels (1 to 32, default: 1; needs --antifraud-grpc)
           --antifraud     the antifraud service in the way of a payment: its container from
                           src/antifraud-service/Dockerfile on 127.0.0.1:5400, on database 1 of Redis of docker compose;
                           Payments.Api calls it (Antifraud:Mode Http). Without it FakeAntifraud decides in the
@@ -112,6 +113,7 @@ public sealed record MatrixOptions(
                 "--ledger-batch" => options with { LedgerBatch = ParseNumber(name, Value(), min: 1) },
                 "--prefill" => options with { PrefillRows = ParseNumber(name, Value(), min: 1) },
                 "--antifraud-grpc" => options with { Antifraud = true, Grpc = true },
+                "--grpc-channels" => options with { GrpcChannels = ParseNumber(name, Value(), min: 1) },
                 "--antifraud" => options with { Antifraud = true },
                 "--antifraud-workers" => options with { AntifraudWorkers = ParseNumber(name, Value(), min: 1) },
                 "--antifraud-velocity" => options with { AntifraudVelocity = ParseNumber(name, Value(), min: 1) },
@@ -126,6 +128,9 @@ public sealed record MatrixOptions(
         // The pause sits in the middle of the load, with load before and after it.
         if (options.RedisPauseSeconds >= options.DurationSeconds)
             throw Error($"--redis-pause {options.RedisPauseSeconds} must be shorter than --duration {options.DurationSeconds}");
+
+        if (options.GrpcChannels > 32 || (options.GrpcChannels != 1 && !options.Grpc))
+            throw Error("--grpc-channels must be from 1 to 32 and needs --antifraud-grpc when greater than 1");
 
         if ((options.AntifraudWorkers is not null || options.AntifraudVelocity is not null) && !options.Antifraud)
             throw Error("--antifraud-workers and --antifraud-velocity need --antifraud: without it the antifraud decides in Payments.Api");

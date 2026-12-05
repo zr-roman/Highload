@@ -8,6 +8,7 @@ from google.protobuf import timestamp_pb2
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from antifraud import bench
 from antifraud.admission import CheckCapacity
 from antifraud.checker import check_payment
 from antifraud.models import CheckRequest, Decision, MerchantClass
@@ -29,6 +30,12 @@ class AntifraudService(services.AntifraudServicer):
         self.capacity = capacity
 
     async def CheckPayment(self, request, context: grpc.aio.ServicerContext):
+        if bench.enabled:
+            with bench.measure("grpc"):
+                return await self._check(request, context)
+        return await self._check(request, context)
+
+    async def _check(self, request, context):
         if not self.capacity.try_enter(self.settings.max_in_flight):
             await context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "overloaded")
         try:

@@ -8,6 +8,7 @@ public sealed class AntifraudOptions
 
     public Uri BaseAddress { get; set; } = new("http://localhost:5400/");
     public Uri GrpcAddress { get; set; } = new("http://localhost:5401");
+    public int GrpcChannelCount { get; set; } = 1;
 
     /// <summary>
     /// Fail open, in kopecks: when the antifraud gives no decision in the request, a payment below this amount is

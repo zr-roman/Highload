@@ -68,6 +68,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
 
         var run = await Processes.RunCommandAsync("docker",
             "run", "-d", "--name", Container, "--network", network, "-p", $"127.0.0.1:5400:{Port}",
+            "-e", "MATRIX_AF_DIAGNOSTICS=1",
             "-p", "127.0.0.1:5401:50051", "-e", "ANTIFRAUD_GRPC_BIND=0.0.0.0:50051",
             "-e", $"ANTIFRAUD_REDIS_URL=redis://{RedisContainer}:6379/{RedisDatabase}",
             "-e", $"ANTIFRAUD_VELOCITY_LIMIT={velocityLimit}",
@@ -164,7 +165,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
         RemoveAsync().GetAwaiter().GetResult();
     }
 
-    private async Task SaveLogsAsync()
+    internal async Task SaveLogsAsync()
     {
         var logs = await Processes.RunCommandAsync("docker", "logs", Container);
         await File.WriteAllTextAsync(Path.Combine(reports, "antifraud.log"), $"{logs?.Output}\n{logs?.Errors}");

@@ -35,6 +35,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(options.BankFailsHot
             ? "эмулятор банка отвечает 500 на каждую авторизацию горячего продавца, остальных обслуживает с настройками по умолчанию (`--bank-fails-hot`). "
             : "эмулятор банка с настройками по умолчанию. ");
+        if (options.Grpc)
+            text.Append(Numbers, $"gRPC channels configured: {options.GrpcChannels}. Actual connections are in the diagnostics below.\n\n");
         text.Append(options.Antifraud
             ? $"Антифрод ({(options.Grpc ? "gRPC, порт 5401" : "HTTP, порт 5400")}) — сервис из `src/antifraud-service` в Linux-контейнере рядом с Redis из docker compose, процессов uvicorn — {options.Workers}, " +
               $"на 127.0.0.1 и базе 1 Redis (`--antifraud`). Правило частоты пропускает продавцу без своей квоты {Count(options.Velocity)} платежей в минуту " +
@@ -119,6 +121,11 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("в «Окнах повторов» — каким узлом он читал `payments` и сколько страниц по 8 КБ тронул. Восстановление делает такую выборку каждые 10 секунд.\n\n");
         text.Append("Рядом с таблицей: `run-<повтор>.json` и `.txt` — итог и вывод k6, `.html` — его графики, `-backlog.csv` — замеры раз в секунду (первый — перед нагрузкой; в последних столбцах — сколько отвечали Postgres и Kafka), ");
         text.Append("`-invariants.json` — ответ `/invariants`; логи сервисов и сборки.\n");
+
+        if (options.Antifraud)
+            foreach (var result in results)
+                text.AppendLine(File.ReadAllText(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path)!,
+                    $"run-{result.Label}-antifraud.md")));
 
         File.WriteAllText(path, text.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 

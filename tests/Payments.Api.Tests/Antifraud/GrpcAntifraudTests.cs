@@ -1,5 +1,6 @@
 using System.Globalization;
 using Grpc.Core;
+using Grpc.Net.ClientFactory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -30,7 +31,13 @@ public sealed class GrpcAntifraudTests
         }
     }
 
-    private static ServiceProvider Services(Stub stub, IEnumerable<KeyValuePair<string, string?>>? overrides = null)
+    private sealed class StubFactory(Stub[] clients) : GrpcClientFactory
+    {
+        public override TClient CreateClient<TClient>(string name) =>
+            (TClient)(object)clients[int.Parse(name["antifraud-channel-".Length..], CultureInfo.InvariantCulture)];
+    }
+
+    private static ServiceProvider Services(Stub stub, IEnumerable<KeyValuePair<string, string?>>? overrides = null, Stub[]? pool = null)
     {
         var config = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json")
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -51,7 +58,65 @@ public sealed class GrpcAntifraudTests
         services.AddSingleton<MerchantQuotas>();
         services.AddAntifraud(section);
         services.AddSingleton<GrpcClient>(stub);
+        if (pool is not null) services.AddSingleton<GrpcClientFactory>(new StubFactory(pool));
         return services.BuildServiceProvider();
+    }
+
+    [Fact]
+    public async Task Channels_Rotate_Per_Check_And_Retries_Stay_On_The_Same_Channel()
+    {
+        var attempts = new int[4];
+        var stubs = Enumerable.Range(0, 4).Select(i => new Stub((request, _) =>
+        {
+            if (++attempts[i] == 1) throw new RpcException(new Status(StatusCode.Unavailable, "retry"));
+            return Task.FromResult(new CheckPaymentReply { PaymentId = request.PaymentId, Decision = Decision.Allow });
+        })).ToArray();
+        using var services = Services(stubs[0], new Dictionary<string, string?> { ["Antifraud:GrpcChannelCount"] = "4" }, stubs);
+        var client = services.GetRequiredService<IAntifraud>();
+        for (var i = 0; i < 4; i++)
+            Assert.Equal(AntifraudOutcome.Allow, (await client.CheckAsync(Payment, TestContext.Current.CancellationToken)).Outcome);
+        Assert.All(stubs, stub => Assert.Equal(2, stub.Requests.Count));
+    }
+
+    [Fact]
+    public void Named_Clients_Are_Created_Once_And_Reused_In_Round_Robin_Order()
+    {
+        var stub = new Stub((_, _) => throw new InvalidOperationException());
+        using var services = Services(stub, new Dictionary<string, string?> { ["Antifraud:GrpcChannelCount"] = "4" });
+        var pool = services.GetRequiredService<GrpcAntifraudClients>();
+        var clients = Enumerable.Range(0, 4).Select(_ => pool.Next()).ToArray();
+        Assert.Equal(4, clients.Distinct().Count());
+        foreach (var client in clients) Assert.Same(client, pool.Next());
+    }
+
+    [Fact]
+    public async Task Breaker_Is_Shared_Across_Channels()
+    {
+        var stubs = Enumerable.Range(0, 4).Select(_ => new Stub((_, _) =>
+            throw new RpcException(new Status(StatusCode.Unavailable, "down")))).ToArray();
+        using var services = Services(stubs[0], new Dictionary<string, string?> { ["Antifraud:GrpcChannelCount"] = "4" }, stubs);
+        var client = services.GetRequiredService<IAntifraud>();
+        var limit = services.GetRequiredService<IOptions<AntifraudOptions>>().Value.Resilience.CircuitBreaker.MinimumThroughput;
+        AntifraudDecision? result = null;
+        for (var i = 0; i < limit + 2 && result?.CircuitOpen != true; i++)
+            result = await client.CheckAsync(Payment, TestContext.Current.CancellationToken);
+        Assert.NotNull(result);
+        Assert.True(result.CircuitOpen);
+        var sent = stubs.Sum(s => s.Requests.Count);
+        Assert.True((await client.CheckAsync(Payment, TestContext.Current.CancellationToken)).CircuitOpen);
+        Assert.Equal(sent, stubs.Sum(s => s.Requests.Count));
+        Assert.True(stubs.Count(s => s.Requests.Count > 0) > 1);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("33")]
+    public void Invalid_Channel_Count_Stops_Startup(string count)
+    {
+        var stub = new Stub((_, _) => throw new InvalidOperationException());
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            Services(stub, new Dictionary<string, string?> { ["Antifraud:GrpcChannelCount"] = count }).Dispose());
+        Assert.Contains("Antifraud:GrpcChannelCount", error.Message);
     }
 
     [Fact]

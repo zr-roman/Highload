@@ -116,6 +116,11 @@ public sealed class PaymentSaga(
     {
         var check = await antifraud.CheckAsync(authorized, cancellationToken);
         metrics.AntifraudDecision(check.Outcome, path);
+        if (BenchDiagnostics.Enabled)
+        {
+            BenchDiagnostics.Record($"{path}{check.Outcome}");
+            if (check.CircuitOpen) BenchDiagnostics.Record("breakerRejected");
+        }
 
         // Only the request fails open: a client waits for it. Nobody waits for recovery.
         var failOpen = path == SagaPath.Request;

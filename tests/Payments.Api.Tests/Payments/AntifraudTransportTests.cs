@@ -20,8 +20,10 @@ public sealed class AntifraudTransportTests(PostgresFixture db)
     private readonly FakeBank bank = new();
     private readonly PaymentStore store = new(db.DataSource);
 
-    [Fact]
-    public async Task Http_And_Grpc_Share_Decisions_And_Resume_The_Saga_After_Redis_Recovers()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task Http_And_Grpc_Share_Decisions_And_Resume_The_Saga_After_Redis_Recovers(int channels)
     {
         await db.ResetAsync(Ct);
         var root = new DirectoryInfo(AppContext.BaseDirectory);
@@ -57,7 +59,7 @@ public sealed class AntifraudTransportTests(PostgresFixture db)
         await python.StartAsync(Ct);
 
         await using var http = Services(python, AntifraudMode.Http);
-        await using var grpc = Services(python, AntifraudMode.Grpc);
+        await using var grpc = Services(python, AntifraudMode.Grpc, channels);
         Assert.IsType<HttpAntifraud>(http.GetRequiredService<IAntifraud>());
         Assert.IsType<GrpcAntifraud>(grpc.GetRequiredService<IAntifraud>());
         await CheckTransport(http, grpc, redis, 101);
@@ -65,12 +67,13 @@ public sealed class AntifraudTransportTests(PostgresFixture db)
         Assert.Empty(bank.Unscripted);
     }
 
-    private ServiceProvider Services(IContainer python, AntifraudMode mode)
+    private ServiceProvider Services(IContainer python, AntifraudMode mode, int channels = 1)
     {
         var config = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json")
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Antifraud:Mode"] = mode.ToString(),
+                ["Antifraud:GrpcChannelCount"] = channels.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["Antifraud:BaseAddress"] = $"http://{python.Hostname}:{python.GetMappedPublicPort(8000)}/",
                 ["Antifraud:GrpcAddress"] = $"http://{python.Hostname}:{python.GetMappedPublicPort(5401)}",
                 // Allow for cold connections on CI. The Redis timeout must expire before the RPC.

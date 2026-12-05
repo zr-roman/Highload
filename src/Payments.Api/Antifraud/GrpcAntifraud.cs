@@ -10,7 +10,7 @@ using Polly.Registry;
 namespace Payments.Api.Antifraud;
 
 public sealed class GrpcAntifraud(
-    V1.Antifraud.AntifraudClient client,
+    GrpcAntifraudClients clients,
     MerchantQuotas quotas,
     ResiliencePipelineProvider<string> pipelines,
     IOptions<AntifraudOptions> options,
@@ -37,7 +37,14 @@ public sealed class GrpcAntifraud(
 
         try
         {
-            var reply = await pipeline.ExecuteAsync(ct => CallAsync(request, ct), cancellationToken);
+            var client = clients.Next();
+            var attempts = 0;
+            var reply = await pipeline.ExecuteAsync(ct =>
+            {
+                BenchDiagnostics.Record("attempt");
+                if (++attempts > 1) BenchDiagnostics.Record("retry");
+                return CallAsync(client, request, ct);
+            }, cancellationToken);
             var outcome = reply.Decision switch
             {
                 V1.Decision.Allow => AntifraudOutcome.Allow,
@@ -58,6 +65,7 @@ public sealed class GrpcAntifraud(
         catch (Exception ex) when (ex is ExecutionRejectedException || ex is RpcException rpc && IsTransient(rpc))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (ex is Polly.Timeout.TimeoutRejectedException) BenchDiagnostics.Record("pipelineTimeout");
             GrpcAntifraudLog.CheckFailed(logger, ex, payment.Id);
             return AntifraudDecision.Unknown;
         }
@@ -67,12 +75,17 @@ public sealed class GrpcAntifraud(
         StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.ResourceExhausted or
         StatusCode.Internal or StatusCode.Unknown or StatusCode.Cancelled;
 
-    private async ValueTask<V1.CheckPaymentReply> CallAsync(V1.CheckPaymentRequest request, CancellationToken ct)
+    private async ValueTask<V1.CheckPaymentReply> CallAsync(V1.Antifraud.AntifraudClient client, V1.CheckPaymentRequest request, CancellationToken ct)
     {
         try
         {
             using var call = client.CheckPaymentAsync(request, deadline: DateTime.UtcNow + attemptTimeout, cancellationToken: ct);
             return await call.ResponseAsync;
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded && !ct.IsCancellationRequested)
+        {
+            BenchDiagnostics.Record("deadline");
+            throw;
         }
         catch (RpcException) when (ct.IsCancellationRequested)
         {
