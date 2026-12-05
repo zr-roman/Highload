@@ -176,6 +176,38 @@ public sealed class GrpcAntifraudTests
     }
 
     [Fact]
+    public async Task Reply_For_Another_Payment_Is_A_Contract_Violation()
+    {
+        var stub = new Stub((_, _) => Task.FromResult(new CheckPaymentReply
+        {
+            PaymentId = Guid.NewGuid().ToString(), Decision = Decision.Allow,
+        }));
+        using var services = Services(stub);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            services.GetRequiredService<IAntifraud>().CheckAsync(Payment, TestContext.Current.CancellationToken));
+        Assert.Single(stub.Requests);
+    }
+
+    [Fact]
+    public async Task Unspecified_Decision_Is_A_Contract_Violation()
+    {
+        var stub = new Stub((request, _) => Task.FromResult(new CheckPaymentReply { PaymentId = request.PaymentId }));
+        using var services = Services(stub);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            services.GetRequiredService<IAntifraud>().CheckAsync(Payment, TestContext.Current.CancellationToken));
+        Assert.Single(stub.Requests);
+    }
+
+    [Fact]
+    public void Nonpositive_Grpc_Attempt_Timeout_Stops_Startup()
+    {
+        var stub = new Stub((_, _) => throw new InvalidOperationException());
+        var error = Assert.Throws<InvalidOperationException>(() => Services(stub,
+            new Dictionary<string, string?> { ["Antifraud:Resilience:AttemptTimeout:Timeout"] = "00:00:00" }).Dispose());
+        Assert.Contains("Antifraud:Resilience:AttemptTimeout:Timeout", error.Message);
+    }
+
+    [Fact]
     public async Task Open_Circuit_Of_Antifraud_Stops_Calling_It_And_Is_Reported_In_The_Decision()
     {
         var ct = TestContext.Current.CancellationToken;
