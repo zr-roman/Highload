@@ -7,26 +7,32 @@ namespace Payments.Api.Antifraud;
 internal static class BenchDiagnostics
 {
     internal static readonly bool Enabled = Environment.GetEnvironmentVariable("MATRIX_AF_DIAGNOSTICS") == "1";
-    private static readonly Lock Gate = new();
-    private static readonly Dictionary<string, long> Counts = [];
-    private static long second = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    private static readonly BenchSamples? Samples = Enabled ? new(TimeProvider.System, Console.WriteLine) : null;
     private static readonly Connections? Http2 = Enabled ? new Connections() : null;
     private static readonly Timer? Flush = Enabled ? new Timer(_ => Record("tick"), null, 500, 500) : null;
 
-    internal static void Record(string name)
+    internal static void Record(string name) => Samples?.Record(name, Http2!);
+}
+
+internal sealed class BenchSamples(TimeProvider clock, Action<string> write)
+{
+    private readonly Lock gate = new();
+    private readonly Dictionary<string, long> counts = [];
+    private long second = clock.GetUtcNow().ToUnixTimeSeconds();
+
+    internal void Record(string name, Connections connections)
     {
-        if (!Enabled) return;
-        lock (Gate)
+        lock (gate)
         {
-            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var now = clock.GetUtcNow().ToUnixTimeSeconds();
             if (now != second)
             {
-                Counts["http2"] = Http2?.Active ?? 0;
-                Console.WriteLine("AF_SAMPLE " + JsonSerializer.Serialize(new { second, counts = Counts }));
-                Counts.Clear();
+                counts["http2"] = connections.Active;
+                write("AF_SAMPLE " + JsonSerializer.Serialize(new { second, counts }));
+                counts.Clear();
                 second = now;
             }
-            Counts[name] = Counts.GetValueOrDefault(name) + 1;
+            counts[name] = counts.GetValueOrDefault(name) + 1;
         }
     }
 }
@@ -42,13 +48,15 @@ internal sealed class Connections : EventListener
         if (source.Name == "System.Net.Http") EnableEvents(source, EventLevel.Informational);
     }
 
-    protected override void OnEventWritten(EventWrittenEventArgs data)
+    protected override void OnEventWritten(EventWrittenEventArgs data) => Track(data.EventName, data.Payload);
+
+    internal void Track(string? eventName, IReadOnlyList<object?>? payload)
     {
-        if (data.Payload is not { Count: >= 3 } fields || fields[0] is not byte major || major != 2 ||
+        if (payload is not { Count: >= 3 } fields || fields[0] is not byte major || major != 2 ||
             fields[2] is not long id) return;
-        if (data.EventName == "ConnectionEstablished" && fields.Count >= 6 && fields[5] is 5401)
+        if (eventName == "ConnectionEstablished" && fields.Count >= 6 && fields[5] is 5401)
             ids.TryAdd(id, 0);
-        if (data.EventName == "ConnectionClosed") ids.TryRemove(id, out _);
+        if (eventName == "ConnectionClosed") ids.TryRemove(id, out _);
     }
 }
 
