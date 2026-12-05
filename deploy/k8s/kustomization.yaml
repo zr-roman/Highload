@@ -66,7 +66,7 @@ images:
     newTag: 15cff3341171
     newName: ghcr.io/zr-roman/antifraud
   - name: frontend
-    newTag: 90cd1c24ab0a
+    newTag: d2bf36f98842
     newName: ghcr.io/zr-roman/frontend
 
 # The Postgres password is not in git at all: CloudNativePG generates it in the cluster (Secret pg-app, postgres.yaml),
