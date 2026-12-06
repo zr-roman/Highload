@@ -1,3 +1,4 @@
+using Contracts;
 using Microsoft.AspNetCore.Mvc;
 using Payments.Api.RateLimiting;
 using Payments.Api.Telemetry;
@@ -54,8 +55,8 @@ public static class PaymentEndpoints
         // recovery finishes it, and the client asks GET /payments/{id}.
 
         return result.Status is PaymentStatus.Created or PaymentStatus.Authorized
-            ? Results.Accepted($"/payments/{result.Id}", PaymentResponse.From(result))
-            : Results.Created($"/payments/{result.Id}", PaymentResponse.From(result));
+            ? Results.Accepted($"/payments/{result.Id}", result.ToResponse())
+            : Results.Created($"/payments/{result.Id}", result.ToResponse());
     }
 
     /// <summary>The same Idempotency-Key came again: answer with the existing payment instead of paying twice.</summary>
@@ -76,17 +77,17 @@ public static class PaymentEndpoints
         if (existing.Status is PaymentStatus.Created or PaymentStatus.Authorized)
         {
             metrics.Replayed();
-            return Results.Accepted($"/payments/{existing.Id}", PaymentResponse.From(existing));
+            return Results.Accepted($"/payments/{existing.Id}", existing.ToResponse());
         }
 
         metrics.Replayed();
-        return Results.Ok(PaymentResponse.From(existing));
+        return Results.Ok(existing.ToResponse());
     }
 
     private static async Task<IResult> GetPaymentAsync(Guid id, PaymentStore store, CancellationToken cancellationToken)
     {
         var payment = await store.FindByIdAsync(id, cancellationToken);
-        return payment is null ? Results.NotFound() : Results.Ok(PaymentResponse.From(payment));
+        return payment is null ? Results.NotFound() : Results.Ok(payment.ToResponse());
     }
 
     /// <summary>

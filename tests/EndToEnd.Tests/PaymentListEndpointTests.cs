@@ -1,5 +1,6 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Json;
+using Contracts;
 using EndToEnd.Tests.Infrastructure;
 using Microsoft.AspNetCore.Mvc;
 using Payments.Api.Payments;

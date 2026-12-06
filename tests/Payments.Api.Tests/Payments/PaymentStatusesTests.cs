@@ -1,4 +1,4 @@
-﻿using Npgsql;
+using Npgsql;
 using Payments.Api.Payments;
 using Payments.Api.Tests.Infrastructure;
 
@@ -36,7 +36,7 @@ public sealed class PaymentStatusesTests(PostgresFixture db) : IAsyncLifetime
         var payment = await store.FindByIdAsync(id, Ct);
 
         Assert.NotNull(payment);
-        Assert.Equal(status, PaymentResponse.From(payment).Status);
+        Assert.Equal(status, payment.ToResponse().Status);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
-﻿using Npgsql;
+using Contracts;
+using Npgsql;
 using Payments.Api.Database;
 using Payments.Api.Payments;
 using Payments.Api.Tests.Infrastructure;
@@ -88,7 +89,7 @@ public sealed class PaymentListTests(PostgresFixture db) : IAsyncLifetime
         var atTo = await InsertAsync(Merchant, Start.AddHours(2), "captured");
 
         var page = await list.PageAsync(
-            Query(limit: 10) with { From = Start.AddMinutes(30), To = Start.AddHours(2), Status = PaymentStatus.Captured }, Ct);
+            Query(limit: 10) with { From = Start.AddMinutes(30), To = Start.AddHours(2), Status = "captured" }, Ct);
 
         // from is inclusive and to exclusive, so consecutive windows cover every payment once.
         Assert.Equal([inside], page.Items.Select(item => item.Id));
@@ -129,7 +130,7 @@ public sealed class PaymentListTests(PostgresFixture db) : IAsyncLifetime
         {
             Query(limit: 50),
             Query(limit: 50) with { After = cursor },
-            Query(limit: 50) with { After = cursor, Status = PaymentStatus.Captured, From = Start, To = Start.AddSeconds(15) },
+            Query(limit: 50) with { After = cursor, Status = "captured", From = Start, To = Start.AddSeconds(15) },
         })
         {
             await using var command = list.CreateCommand(query);
@@ -196,7 +197,7 @@ public sealed class PaymentListTests(PostgresFixture db) : IAsyncLifetime
         var query = PaymentListQuery.TryParse(Merchant, null, null, null, null, null, out var errors);
 
         Assert.Empty(errors);
-        Assert.Equal(new PaymentListQuery(Merchant, null, null, null, null, PaymentList.DefaultLimit), query);
+        Assert.Equal(new PaymentListQuery(Merchant, null, null, null, null, PaymentListQuery.DefaultLimit), query);
     }
 
     private static PaymentListQuery Query(int limit) => new(Merchant, null, null, null, null, limit);
