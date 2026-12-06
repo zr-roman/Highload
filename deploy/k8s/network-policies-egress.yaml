@@ -110,7 +110,7 @@ spec:
         - port: 4317
         - port: 4318
 ---
-# History.Service: MongoDB. Kafka and telemetry permissions are added with the service.
+# History.Service: MongoDB.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

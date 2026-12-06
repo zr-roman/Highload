@@ -27,6 +27,7 @@ CATALOG = {
         "src/Payments.Api", "src/antifraud-service/antifraud/antifraud_v1.proto", *DOTNET_SHARED, *BUILD_CONTEXT,
     ]},
     "ledger-service": {"dockerfile": "src/Ledger.Service/Dockerfile", "sources": ["src/Ledger.Service", *DOTNET_SHARED, *BUILD_CONTEXT]},
+    "history-service": {"dockerfile": "src/History.Service/Dockerfile", "sources": ["src/History.Service", *DOTNET_SHARED, *BUILD_CONTEXT]},
     "bank-emulator": {"dockerfile": "src/bank-emulator/Dockerfile", "sources": ["src/bank-emulator", *BUILD_CONTEXT]},
     "antifraud": {"dockerfile": "src/antifraud-service/Dockerfile", "sources": ["src/antifraud-service", *BUILD_CONTEXT]},
     "frontend": {"dockerfile": "frontend/Dockerfile", "sources": ["frontend", *BUILD_CONTEXT]},

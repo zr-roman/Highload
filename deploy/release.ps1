@@ -15,8 +15,8 @@
 # sources have uncommitted changes.
 
 param(
-    [ValidateSet("payments-api", "ledger-service", "bank-emulator", "antifraud", "frontend")]
-    [string[]]$Services = @("payments-api", "ledger-service", "bank-emulator", "antifraud", "frontend"),
+    [ValidateSet("payments-api", "ledger-service", "history-service", "bank-emulator", "antifraud", "frontend")]
+    [string[]]$Services = @("payments-api", "ledger-service", "history-service", "bank-emulator", "antifraud", "frontend"),
     [string]$Cluster = "highload",
     [switch]$NoPush
 )
@@ -33,6 +33,7 @@ $dotnetShared = @("src/Platform", "src/Contracts", "Directory.Build.props", "Dir
 $catalog = @{
     "payments-api"   = @{ Dockerfile = "src/Payments.Api/Dockerfile";        Sources = @("src/Payments.Api") + $dotnetShared + $buildContext }
     "ledger-service" = @{ Dockerfile = "src/Ledger.Service/Dockerfile";      Sources = @("src/Ledger.Service") + $dotnetShared + $buildContext }
+    "history-service" = @{ Dockerfile = "src/History.Service/Dockerfile";   Sources = @("src/History.Service") + $dotnetShared + $buildContext }
     "bank-emulator"  = @{ Dockerfile = "src/bank-emulator/Dockerfile";       Sources = @("src/bank-emulator") + $buildContext }
     "antifraud"      = @{ Dockerfile = "src/antifraud-service/Dockerfile";   Sources = @("src/antifraud-service") + $buildContext }
     "frontend"       = @{ Dockerfile = "frontend/Dockerfile";                 Sources = @("frontend") + $buildContext }

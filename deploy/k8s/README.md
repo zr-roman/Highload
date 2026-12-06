@@ -13,6 +13,7 @@
 | `frontend.yaml` | React-приложение, две реплики NGINX без root | `frontend:8080` |
 | `payments-api.yaml` | Payments.Api, от 2 до 4 реплик на разных нодах | `payments-api:8080` |
 | `ledger-service.yaml` | Ledger.Service | `ledger-service:8080` |
+| `history-service.yaml` | History.Service: события Kafka и список итоговых платежей из MongoDB | `history-service:8080` |
 | `ingress.yaml` | `/` — React; `/payments`, `/balances`, `/invariants` — API через Traefik | `localhost:8080` снаружи |
 | `traefik.yaml` | Traefik: таймаут подключения 1 с вместо 30 и повтор запроса на другом поде | — |
 | `hpa.yaml` | HorizontalPodAutoscaler Payments.Api: 2–4 реплики по CPU | — |
@@ -24,7 +25,7 @@
 | `network-policies.yaml` | кто к кому может подключаться внутри `highload`: всё закрыто, открыто только нужное ([docs/security.md](../../docs/security.md)) | — |
 | `pdb.yaml` | PodDisruptionBudget для API, Ledger и фронтенда: при `kubectl drain` остаётся доступная реплика | — |
 
-MongoDB использует постоянный том на диске одной ноды k3d. При потере этой ноды экземпляр не сможет автоматически перенести её локальные данные. Доступ к порту 27017 разрешён подам с меткой `app.kubernetes.io/name: history-service`. Аутентификация MongoDB для учебного стенда не включена. Развёртывание History.Service и его подключение к Kafka и телеметрии выполняются следующим этапом.
+MongoDB использует постоянный том на диске одной ноды k3d. При потере этой ноды экземпляр не сможет автоматически перенести её локальные данные. Доступ к порту 27017 разрешён подам с меткой `app.kubernetes.io/name: history-service`. Аутентификация MongoDB для учебного стенда не включена. History.Service подключается к MongoDB и Kafka внутри кластера и отправляет телеметрию в OpenTelemetry Collector. Его API доступен внутри кластера; внешний маршрут будет добавлен отдельно.
 
 ## Запуск
 
