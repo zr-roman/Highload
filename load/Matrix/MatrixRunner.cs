@@ -22,8 +22,7 @@ public static class MatrixRunner
 
         // The runs with the limiter first, then Payments.Api restarts without it. In each group the repeats go round
         // the runs (1a 2a ... 1b 2b ...): a slow minute of the laptop then spreads over the runs instead of hitting one.
-        var groups = MatrixRun.All
-            .Where(run => options.Runs.Contains(run.Id))
+        var groups = options.SelectedRuns
             .GroupBy(run => run.Limiter)
             .OrderByDescending(group => group.Key)
             .ToList();
@@ -203,6 +202,18 @@ public static class MatrixRunner
                 QueueEmptySeconds: queueEmpty is { } empty ? Math.Max(0, (empty - k6Result.Finished).TotalSeconds) : null,
                 Antifraud: stand.Antifraud is null ? null : stand.AntifraudEvents(k6Result.Started, k6Result.Finished),
                 AntifraudCores: antifraudCores);
+            if (result.Antifraud is { } af)
+            {
+                var summary = new
+                {
+                    run.Rate, options.Grpc, options.GrpcChannels, result.AntifraudCores,
+                    result.K6.P99Other, result.K6.Dropped, result.K6.CrossedThresholds,
+                    Invariants = result.Ledger?.Ok, result.Outcomes.Made, af.FailOpen,
+                    OverLimit = result.OverLimit(settings), result.LimiterOutages,
+                };
+                await File.WriteAllTextAsync(Path.Combine(reports, $"run-{label}-summary.json"),
+                    System.Text.Json.JsonSerializer.Serialize(summary), ct);
+            }
             Console.WriteLine(Describe(result, settings));
             return result;
         }

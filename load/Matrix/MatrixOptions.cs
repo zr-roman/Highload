@@ -4,7 +4,8 @@
 public sealed record MatrixOptions(
     IReadOnlyList<int> Runs, int Repeats, int DurationSeconds, int WarmupSeconds, bool Fresh, int Instances, int RedisPauseSeconds,
     int HotQuota, bool BankFailsHot, int Ledgers, int LedgerBatch, int PrefillRows, bool? StaleIndex,
-    bool Antifraud = false, int? AntifraudWorkers = null, int? AntifraudVelocity = null, bool Grpc = false, int GrpcChannels = 1)
+    bool Antifraud = false, int? AntifraudWorkers = null, int? AntifraudVelocity = null, bool Grpc = false, int GrpcChannels = 1,
+    int? Rate = null)
 {
     /// <summary>uvicorn processes of the antifraud container: four, as the second measurement of the antifraud held 1000 a second with.</summary>
     public int Workers => AntifraudWorkers ?? 4;
@@ -26,6 +27,9 @@ public sealed record MatrixOptions(
     /// <summary>The burst of the hot merchant's quota: twice its rate, as the default limit has it (200 and 400).</summary>
     public int HotBurst => 2 * HotQuota;
 
+    public IEnumerable<MatrixRun> SelectedRuns => MatrixRun.All.Where(run => Runs.Contains(run.Id))
+        .Select(run => Rate is int rate ? run with { Rate = rate } : run);
+
     public const string Usage = """
         Stage 3 load matrix: starts the bank emulator and both services, runs the loads one by one
         and writes load/reports/matrix-<time>/table.md.
@@ -41,6 +45,7 @@ public sealed record MatrixOptions(
           dotnet run --project load\Matrix -c Release -- --fresh --prefill 5000000 --stale-index off --runs 1,4 --repeats 3
           dotnet run --project load\Matrix -c Release -- --fresh --runs 1,4 --repeats 3 --antifraud
 
+          --rate N        override payments/s for run 3 only, including warm-up up to 1000/s
           --runs 1,2,...  the runs of the matrix to do (default: all six)
           --repeats N     how many times each run is repeated (default: 2)
           --duration S    seconds of load in a run (default: 120)
@@ -101,6 +106,7 @@ public sealed record MatrixOptions(
             options = name switch
             {
                 "--fresh" => options with { Fresh = true },
+                "--rate" => options with { Rate = ParseNumber(name, Value(), min: 1) },
                 "--runs" => options with { Runs = ParseRuns(Value()) },
                 "--repeats" => options with { Repeats = ParseNumber(name, Value(), min: 1) },
                 "--duration" => options with { DurationSeconds = ParseNumber(name, Value(), min: 10) },
@@ -125,6 +131,9 @@ public sealed record MatrixOptions(
             };
         }
 
+        if (options.Rate.HasValue && options.Runs is not [3])
+            throw Error("--rate requires --runs 3");
+
         // The pause sits in the middle of the load, with load before and after it.
         if (options.RedisPauseSeconds >= options.DurationSeconds)
             throw Error($"--redis-pause {options.RedisPauseSeconds} must be shorter than --duration {options.DurationSeconds}");
@@ -136,7 +145,7 @@ public sealed record MatrixOptions(
             throw Error("--antifraud-workers and --antifraud-velocity need --antifraud: without it the antifraud decides in Payments.Api");
 
         // Half an hour of load that measures voids instead of the check is better stopped before it starts.
-        if (options.Antifraud && MatrixRun.All.Where(run => options.Runs.Contains(run.Id)).FirstOrDefault(run => OtherMerchantPerMinute(run) >= options.Velocity) is { } denied)
+        if (options.Antifraud && options.SelectedRuns.FirstOrDefault(run => OtherMerchantPerMinute(run) >= options.Velocity) is { } denied)
             throw Error($"--antifraud-velocity {options.Velocity}: in run {denied.Id} each of the other merchants gets about " +
                 $"{OtherMerchantPerMinute(denied):0} payments a minute, and the antifraud would deny most of them; raise it above that");
 

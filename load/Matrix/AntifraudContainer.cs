@@ -127,13 +127,14 @@ public sealed partial class AntifraudContainer(string repository, string reports
             cpu.Clear();
 
         stats = new LoggedProcess("docker stats",
-            Processes.Info("docker", ["stats", "--format", "{{.CPUPerc}}", Container]),
+            Processes.Info("docker", ["stats", "--format", "{{.CPUPerc}} {{.Name}}", Container, RedisContainer, "payments-kafka"]),
             Path.Combine(reports, $"run-{label}-antifraud-cpu.log"),
             line =>
             {
                 // Without a terminal docker stats still clears the screen before every frame: escape sequences first.
-                var match = Percent().Match(Escape().Replace(line, ""));
-                if (match.Success)
+                var clean = Escape().Replace(line, "");
+                var match = Percent().Match(clean);
+                if (match.Success && clean.TrimEnd().EndsWith(Container, StringComparison.Ordinal))
                     lock (cpu)
                         cpu.Add((DateTimeOffset.Now, double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)));
             });

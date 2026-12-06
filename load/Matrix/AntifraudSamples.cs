@@ -27,6 +27,8 @@ internal static class AntifraudSamples
                 catch (JsonException) { invalid++; }
             }
         }
+        var diagnostics = new { first, end, invalid, samples };
+        File.WriteAllText(Path.Combine(folder, $"run-{label}-antifraud.json"), JsonSerializer.Serialize(diagnostics));
         var output = new StringBuilder();
         if (invalid > 0) output.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"WARNING: {invalid} malformed diagnostic samples were discarded; results may be incomplete.");
         output.AppendLine().AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"### Антифрод {label} ({end - first} полных секунд)");
