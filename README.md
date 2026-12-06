@@ -3,7 +3,6 @@
 [![Backend CI](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml)
 
 Платёжая платформа на микросервисах — пет-проект о высокой нагрузке. 
-
 Архитектура выведена из замеров на PostgreSQL: пять экспериментов, их цифры и выводы — в [docs/postgres-experiments.md](docs/postgres-experiments.md). 
 
 Как этап 1 держит нагрузку и во что упирается — в [docs/load-testing.md](docs/load-testing.md).
