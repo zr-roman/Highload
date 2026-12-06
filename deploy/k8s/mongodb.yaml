@@ -53,10 +53,10 @@ spec:
             exec:
               command: ["mongosh", "--quiet", "--host", "127.0.0.1", "--eval", "if (db.adminCommand({ping: 1}).ok !== 1) quit(1)"]
             periodSeconds: 15
-            timeoutSeconds: 5
+            timeoutSeconds: 15
           livenessProbe:
-            exec:
-              command: ["mongosh", "--quiet", "--host", "127.0.0.1", "--eval", "if (db.adminCommand({ping: 1}).ok !== 1) quit(1)"]
+            tcpSocket:
+              port: mongodb
             periodSeconds: 30
             timeoutSeconds: 5
             failureThreshold: 3
