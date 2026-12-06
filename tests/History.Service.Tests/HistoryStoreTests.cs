@@ -162,6 +162,47 @@ public sealed class HistoryStoreTests(MongoFixture mongo)
         }
     }
 
+    [Fact]
+    public async Task List_Query_Uses_Index_For_First_And_Cursor_Pages()
+    {
+        var store = mongo.NewStore(out var client);
+        await store.EnsureIndexesAsync(Ct);
+        var payments = Enumerable.Range(0, 3000).Select(i => Captured() with
+        {
+            MerchantId = i % 3 == 0 ? 7 : 42,
+            CreatedAt = Created.AddTicks(i * TimeSpan.TicksPerMicrosecond),
+            Status = i % 50 == 0 ? "declined" : "captured",
+        }).ToList();
+        await store.WriteAsync(payments, Ct);
+        var query = new PaymentListQuery(42, null, null, null, null, 10);
+        var first = await store.ListAsync(query, Ct);
+        var after = PaymentListCursor.TryDecode(first.NextCursor!);
+        foreach (var candidate in new[] { query, query with { After = after }, query with { After = after, Status = "declined" } })
+        {
+            var serializer = store.Payments.DocumentSerializer;
+            var registry = store.Payments.Settings.SerializerRegistry;
+            var filter = HistoryStore.CreateFilter(candidate).Render(new RenderArgs<BsonDocument>(serializer, registry));
+            var explain = new BsonDocument
+            {
+                { "explain", new BsonDocument
+                    {
+                        { "find", HistoryStore.Collection },
+                        { "filter", filter },
+                        { "sort", new BsonDocument { { "createdAtUs", -1 }, { "_id", -1 } } },
+                        { "limit", candidate.Limit + 1 },
+                    }
+                },
+                { "verbosity", "executionStats" },
+            };
+            var result = await store.Payments.Database.RunCommandAsync<BsonDocument>(explain, cancellationToken: Ct);
+            var plan = result["queryPlanner"]["winningPlan"].ToJson();
+            Assert.Contains(HistoryStore.MerchantCreatedIndex, plan);
+            Assert.DoesNotContain("COLLSCAN", plan);
+            Assert.DoesNotContain("\"stage\" : \"SORT\"", plan);
+            Assert.Equal(candidate.Limit + 1, result["executionStats"]["nReturned"].ToInt32());
+        }
+    }
+
     private static PaymentDocument Captured(long amount = 150_000) =>
         new(Guid.CreateVersion7(), 42, amount, 3_000, "RUB", "captured", Created, Created.AddSeconds(1));
 

@@ -16,6 +16,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Testcontainers.Kafka" />
+    <PackageReference Include="Testcontainers.MongoDb" />
     <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="Testcontainers.Redis" />
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" PrivateAssets="all" />
@@ -25,6 +26,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Payments.Api\Payments.Api.csproj" />
     <ProjectReference Include="..\..\src\Ledger.Service\Ledger.Service.csproj" />
+    <ProjectReference Include="..\..\src\History.Service\History.Service.csproj" />
   </ItemGroup>
 
   <ItemGroup>

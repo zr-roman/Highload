@@ -28,6 +28,19 @@ public sealed class HistoryStore(IMongoClient client, Microsoft.Extensions.Optio
         if (query.Status is "created" or "authorized")
             return new PaymentPage([], null);
 
+        var filter = CreateFilter(query);
+        var order = Builders<BsonDocument>.Sort.Descending("createdAtUs").Descending("_id");
+        var documents = await Payments.Find(filter).Sort(order).Limit(query.Limit + 1).ToListAsync(cancellationToken);
+
+        var items = documents.Select(PaymentDocument.FromBson)
+            .Select(p => new PaymentResponse(p.PaymentId, p.MerchantId, p.Amount, p.Currency, p.Fee, p.Status, p.CreatedAt))
+            .ToList();
+
+        return PaymentPage.FromRows(items, query.Limit);
+    }
+
+    public static FilterDefinition<BsonDocument> CreateFilter(PaymentListQuery query)
+    {
         var filters = Builders<BsonDocument>.Filter;
         var filter = filters.Eq("merchantId", query.MerchantId);
 
@@ -48,14 +61,7 @@ public sealed class HistoryStore(IMongoClient client, Microsoft.Extensions.Optio
                       (filters.Eq("createdAtUs", time) & filters.Lt("_id", id));
         }
 
-        var order = Builders<BsonDocument>.Sort.Descending("createdAtUs").Descending("_id");
-        var documents = await Payments.Find(filter).Sort(order).Limit(query.Limit + 1).ToListAsync(cancellationToken);
-
-        var items = documents.Select(PaymentDocument.FromBson)
-            .Select(p => new PaymentResponse(p.PaymentId, p.MerchantId, p.Amount, p.Currency, p.Fee, p.Status, p.CreatedAt))
-            .ToList();
-
-        return PaymentPage.FromRows(items, query.Limit);
+        return filter;
     }
 
     /// <summary>On every start: a no-op when the index is there with the same keys.</summary>
