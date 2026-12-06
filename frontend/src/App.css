@@ -481,6 +481,60 @@ code {
   color: #674987;
 }
 
+.history-panel {
+  margin-top: 1rem;
+}
+
+.history-note {
+  color: #607087;
+  font-size: 0.85rem;
+}
+
+.history-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.8rem;
+  align-items: end;
+}
+
+.history-filters select {
+  height: 2.85rem;
+  padding: 0 0.85rem;
+  border: 1px solid #d7e0e9;
+  border-radius: 0.65rem;
+  background: #fff;
+  color: #172b45;
+  font: inherit;
+}
+
+.history-table-wrap {
+  overflow-x: auto;
+  margin-top: 1rem;
+}
+
+.history-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.82rem;
+}
+
+.history-table th,
+.history-table td {
+  padding: 0.75rem;
+  border-bottom: 1px solid #e5ebf0;
+  white-space: nowrap;
+}
+
+.history-table th {
+  color: #607087;
+}
+
+.history-next {
+  width: auto;
+  margin-top: 1rem;
+}
+
 .footer {
   display: flex;
   flex-wrap: wrap;

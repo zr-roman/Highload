@@ -1,13 +1,5 @@
-import { isPending, type Payment, type PaymentStatus } from "../api";
+import { isPending, paymentStatusLabels, type Payment, type PaymentStatus } from "../api";
 import { minorUnitsToRubles } from "../format";
-
-const statusLabels: Record<PaymentStatus, string> = {
-  created: "Создан",
-  authorized: "Авторизован, ожидает завершения",
-  captured: "Проведён",
-  declined: "Отклонён",
-  voided: "Отменён",
-};
 
 const statusTone: Record<PaymentStatus, string> = {
   created: "is-pending",
@@ -39,7 +31,7 @@ export function PaymentCard({ payment, message, onRefresh, refreshing }: Payment
           <h3>{minorUnitsToRubles(payment.amount)}</h3>
         </div>
         <span className={`status-pill ${statusTone[payment.status]}`} data-testid="payment-status">
-          {statusLabels[payment.status]}
+          {paymentStatusLabels[payment.status]}
         </span>
       </div>
       <dl className="details-grid">

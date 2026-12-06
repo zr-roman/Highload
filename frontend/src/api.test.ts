@@ -1,8 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { REQUEST_TIMEOUT_MS, createPayment, getMerchantBalance, getPayment, getPlatformFees } from "./api";
+import {
+  REQUEST_TIMEOUT_MS,
+  createPayment,
+  getMerchantBalance,
+  getPayment,
+  getPaymentHistory,
+  getPlatformFees,
+} from "./api";
 
 describe("API client", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
+
+  it("requests history with encoded filters and parses payment statuses", async () => {
+    vi.mocked(fetch).mockResolvedValue(Response.json({ items: [{ id: "id", status: "Captured" }], nextCursor: null }));
+    const result = await getPaymentHistory({ merchantId: 42, status: "captured", from: "2026-01-01T00:00:00Z" }, "a+b");
+    expect(fetch).toHaveBeenCalledWith(
+      "/history/merchants/42/payments?limit=20&status=captured&from=2026-01-01T00%3A00%3A00Z&cursor=a%2Bb",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(result.items[0].status).toBe("captured");
+  });
 
   it("sends the payment in kopecks with an idempotency key", async () => {
     vi.mocked(fetch).mockResolvedValue(

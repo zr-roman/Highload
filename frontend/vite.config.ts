@@ -28,6 +28,7 @@ export default defineConfig(({ mode }) => {
         "/payments": { target: apiTarget, changeOrigin: true },
         "/balances": { target: apiTarget, changeOrigin: true },
         "/invariants": { target: apiTarget, changeOrigin: true },
+        "/history": { target: apiTarget, changeOrigin: true },
       },
     },
   }

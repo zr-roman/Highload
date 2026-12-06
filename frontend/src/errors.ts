@@ -1,6 +1,6 @@
 import { ApiError } from "./api";
 
-export type ErrorContext = "create" | "lookup" | "balance" | "platformFees";
+export type ErrorContext = "create" | "lookup" | "balance" | "platformFees" | "history";
 
 export function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
@@ -10,6 +10,7 @@ export function isAbortError(error: unknown): boolean {
 export function describeError(error: unknown, context: ErrorContext): string {
   if (error instanceof ApiError) {
     if (error.status === 404) {
+      if (context === "history") return "Сервис истории недоступен по указанному адресу.";
       return context === "balance"
         ? "У продавца пока нет счёта в Ledger. После первого проведённого платежа баланс появится."
         : context === "platformFees"

@@ -2,6 +2,7 @@ import { appConfig } from "./config";
 import { CreatePaymentPanel } from "./components/CreatePaymentPanel";
 import { MerchantBalancePanel } from "./components/MerchantBalancePanel";
 import { PaymentLookupPanel } from "./components/PaymentLookupPanel";
+import { PaymentHistoryPanel } from "./components/PaymentHistoryPanel";
 import "./App.css";
 
 function App() {
@@ -33,6 +34,8 @@ function App() {
         <PaymentLookupPanel />
         <MerchantBalancePanel />
       </div>
+
+      <PaymentHistoryPanel />
 
       <footer className="footer">
         <a href="/diagnostics">Диагностика Ledger</a>

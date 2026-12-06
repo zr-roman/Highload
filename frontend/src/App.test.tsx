@@ -6,7 +6,7 @@ import App from "./App";
 it("lays out the three panels as named regions", () => {
   render(<App />);
 
-  for (const name of ["Создать платёж", "Найти платёж", "Баланс", "Комиссии"])
+  for (const name of ["Создать платёж", "Найти платёж", "Баланс", "Комиссии", "История платежей"])
     expect(screen.getByRole("region", { name })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Диагностика Ledger" })).toHaveAttribute("href", "/diagnostics");
 });

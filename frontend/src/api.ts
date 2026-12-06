@@ -4,6 +4,14 @@ import { appConfig } from "./config";
 export const paymentStatuses = ["created", "authorized", "captured", "declined", "voided"] as const;
 export type PaymentStatus = (typeof paymentStatuses)[number];
 
+export const paymentStatusLabels: Record<PaymentStatus, string> = {
+  created: "Создан",
+  authorized: "Авторизован, ожидает завершения",
+  captured: "Проведён",
+  declined: "Отклонён",
+  voided: "Отменён",
+};
+
 /** Not final yet: the saga is still deciding. */
 export function isPending(status: PaymentStatus): boolean {
   return status === "created" || status === "authorized";
@@ -37,6 +45,35 @@ export interface MerchantBalance {
 
 export interface PlatformFees {
   balance: number;
+}
+
+export interface HistoryQuery {
+  merchantId: number;
+  status?: "captured" | "declined" | "voided";
+  from?: string;
+  to?: string;
+}
+
+export interface PaymentPage {
+  items: Payment[];
+  nextCursor: string | null;
+}
+
+export async function getPaymentHistory(
+  query: HistoryQuery,
+  cursor?: string,
+  signal?: AbortSignal,
+): Promise<PaymentPage> {
+  const params = new URLSearchParams({ limit: "20" });
+  if (query.status) params.set("status", query.status);
+  if (query.from) params.set("from", query.from);
+  if (query.to) params.set("to", query.to);
+  if (cursor) params.set("cursor", cursor);
+  const page = await request<PaymentPage>(
+    `${appConfig.historyApiUrl}/history/merchants/${query.merchantId}/payments?${params}`,
+    { signal },
+  );
+  return { ...page, items: page.items.map(toPayment) };
 }
 
 export class ApiError extends Error {
