@@ -8,8 +8,7 @@ dependencies = [
     "grpcio>=1.85",
     "grpcio-tools>=1.85",
     "uvicorn[standard]>=0.32",
-    # fakeredis 2.40.0 fails to inspect redis 8.2.0 during test setup.
-    "redis>=5.2,<8.2",
+    "redis>=5.2",
 ]
 
 [dependency-groups]
@@ -17,7 +16,7 @@ dev = [
     "pytest>=8.3",
     "httpx2>=2.16.0",
     "ruff>=0.8",
-    "fakeredis[lua]>=2.40.0",
+    "fakeredis[lua]>=2.41.0",
     "pytest-asyncio>=1.4.1",
 ]
 
