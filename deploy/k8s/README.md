@@ -6,6 +6,7 @@
 |---|---|---|
 | `kafka.yaml` | Kafka 4.3.2 под оператором Strimzi: три узла (брокер и контроллер KRaft в каждом), по одному на ноду; топик `payments.captured` — 3 реплики, `min.insync.replicas` 2 | `kafka-kafka-bootstrap:9092` |
 | `redis.yaml` | Redis без персистентности | `redis:6379` |
+| `mongodb.yaml` | MongoDB 8 для истории, один экземпляр и том local-path на 5 GiB | `mongodb:27017` |
 | `dashboard.yaml` | Aspire dashboard: UI и приём OTLP | `dashboard:18888`, `dashboard:18889` |
 | `bank-emulator.yaml` | эмулятор банка (Go), одна реплика: решения в памяти | `bank-emulator:5300` |
 | `antifraud.yaml` | антифрод (Python) | `antifraud:8000` |
@@ -22,6 +23,8 @@
 | `postgres.yaml` | PostgreSQL: кластер CloudNativePG из трёх экземпляров и база `ledger`; пароль генерирует оператор (Secret `pg-app`) | `pg-rw:5432` — основной экземпляр |
 | `network-policies.yaml` | кто к кому может подключаться внутри `highload`: всё закрыто, открыто только нужное ([docs/security.md](../../docs/security.md)) | — |
 | `pdb.yaml` | PodDisruptionBudget для API, Ledger и фронтенда: при `kubectl drain` остаётся доступная реплика | — |
+
+MongoDB использует постоянный том на диске одной ноды k3d. При потере этой ноды экземпляр не сможет автоматически перенести её локальные данные. Доступ к порту 27017 разрешён подам с меткой `app.kubernetes.io/name: history-service`. Аутентификация MongoDB для учебного стенда не включена. Развёртывание History.Service и его подключение к Kafka и телеметрии выполняются следующим этапом.
 
 ## Запуск
 

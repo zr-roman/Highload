@@ -62,6 +62,24 @@ spec:
         - port: 6379
         - port: 26379
 ---
+# MongoDB: History.Service is the client for the history database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mongodb
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mongodb
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: history-service
+      ports:
+        - port: 27017
+---
 # Kafka: no policy here. Strimzi makes its own (kafka.yaml): the listener 9092 for Payments.Api, which writes from the
 # outbox, and Ledger.Service, which reads (networkPolicyPeers); the ports between the brokers and from the operator.
 ---
