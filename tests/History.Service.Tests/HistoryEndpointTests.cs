@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Diagnostics.Metrics;
 using Contracts;
 using History.Service.History;
+using History.Service.Telemetry;
 using History.Service.Tests.Infrastructure;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Mvc;
@@ -25,6 +27,8 @@ public sealed class HistoryEndpointTests(MongoFixture mongo) : IAsyncLifetime
         await store.EnsureIndexesAsync(Ct);
         var builder = WebApplication.CreateBuilder();
         builder.Services.AddSingleton(store);
+        builder.Services.AddMetrics();
+        builder.Services.AddSingleton<HistoryMetrics>();
         app = builder.Build();
         app.MapHistoryEndpoints();
         app.Urls.Add("http://127.0.0.1:0");
@@ -59,6 +63,31 @@ public sealed class HistoryEndpointTests(MongoFixture mongo) : IAsyncLifetime
         var empty = await http.GetFromJsonAsync<PaymentPage>("/merchants/7/payments", Ct);
         Assert.Empty(empty!.Items);
         Assert.Null(empty.NextCursor);
+    }
+
+    [Fact]
+    public async Task Successful_Read_Records_Request_Duration_And_Page_Size()
+    {
+        var measurements = new List<(string Name, double Value, string? Outcome)>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter.Name == HistoryMetrics.MeterName)
+                meterListener.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+            measurements.Add((instrument.Name, value, tags.ToArray().FirstOrDefault(tag => tag.Key == "outcome").Value as string)));
+        listener.SetMeasurementEventCallback<int>((instrument, value, tags, _) =>
+            measurements.Add((instrument.Name, value, null)));
+        listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+            measurements.Add((instrument.Name, value, tags.ToArray().FirstOrDefault(tag => tag.Key == "outcome").Value as string)));
+        listener.Start();
+
+        using var response = await http.GetAsync("/merchants/42/payments", Ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(measurements, m => m.Name == "history.read.requests" && m.Value == 1 && m.Outcome == "success");
+        Assert.Contains(measurements, m => m.Name == "history.read.duration" && m.Value >= 0 && m.Outcome == "success");
+        Assert.Contains(measurements, m => m.Name == "history.read.page.size" && m.Value == 0);
     }
 
     [Theory]

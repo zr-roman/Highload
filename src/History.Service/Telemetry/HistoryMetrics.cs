@@ -13,6 +13,9 @@ public sealed class HistoryMetrics
     private readonly Histogram<int> _batchSize;
     private readonly Histogram<double> _batchDuration;
     private readonly Histogram<double> _lag;
+    private readonly Counter<long> _readRequests;
+    private readonly Histogram<double> _readDuration;
+    private readonly Histogram<int> _readPageSize;
 
     // Written by the consume loop, read by the metrics exporter on its own thread.
     private readonly ConcurrentDictionary<(string Topic, int Partition), long> _consumerLag = new();
@@ -27,6 +30,12 @@ public sealed class HistoryMetrics
         _batchDuration = meter.CreateHistogram<double>("history.batch.duration", unit: "ms");
         _lag = meter.CreateHistogram<double>("history.lag", unit: "ms",
             description: "From the final status of a payment in Payments.Api to its write to the history");
+        _readRequests = meter.CreateCounter<long>("history.read.requests", unit: "{request}",
+            description: "Validated history read requests by outcome");
+        _readDuration = meter.CreateHistogram<double>("history.read.duration", unit: "ms",
+            description: "Time spent reading a history page, including MongoDB");
+        _readPageSize = meter.CreateHistogram<int>("history.read.page.size", unit: "{payment}",
+            description: "Number of payments returned per successful history page");
         meter.CreateObservableGauge("history.consumer.lag", ObserveConsumerLag, unit: "{message}",
             description: "Messages of a partition that are not in the history yet");
     }
@@ -41,6 +50,17 @@ public sealed class HistoryMetrics
             _written.Add(0, new KeyValuePair<string, object?>("status", status));
 
         _malformed.Add(0);
+        _readRequests.Add(0, new KeyValuePair<string, object?>("outcome", "success"));
+        _readRequests.Add(0, new KeyValuePair<string, object?>("outcome", "error"));
+    }
+
+    public void ReadCompleted(TimeSpan duration, int? pageSize)
+    {
+        var outcome = new KeyValuePair<string, object?>("outcome", pageSize.HasValue ? "success" : "error");
+        _readRequests.Add(1, outcome);
+        _readDuration.Record(duration.TotalMilliseconds, outcome);
+        if (pageSize is { } count)
+            _readPageSize.Record(count);
     }
 
     /// <summary>

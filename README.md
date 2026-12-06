@@ -102,6 +102,28 @@ stateDiagram-v2
    dotnet run --project src\History.Service
    ```
    Таблицы, индексы и топики Kafka сервисы создают сами при старте. History.Service (порт 5500, этап 5, в работе) читает `payments.captured` и `payments.finalized` своей группой `history` и пишет историю платежей в MongoDB из `docker compose`; его готовность — `/health/ready`, она проверяет MongoDB. Без него платежи и журнал работают как прежде: история просто отстаёт, а после его старта догоняет из Kafka.
+
+   История продавца доступна напрямую в History.Service через `GET /merchants/{merchantId}/payments`. Сервис хранит итоговые статусы `captured`, `declined` и `voided`. Фильтры `created` и `authorized` дают пустую страницу. Записи появляются после обработки события Kafka, поэтому недавно завершённый платёж может появиться с задержкой.
+
+   Параметры запроса — `from` (включительно), `to` (исключительно), `status`, `limit` от 1 до 100 (по умолчанию 50) и `cursor`. Результаты отсортированы по времени создания и ID от новых к старым. Для следующей страницы передайте `nextCursor` из предыдущего ответа с теми же фильтрами. Последняя страница содержит `nextCursor: null`.
+
+   ```powershell
+   Invoke-RestMethod 'http://localhost:5500/merchants/42/payments?status=captured&limit=2'
+   Invoke-RestMethod 'http://localhost:5500/merchants/42/payments?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z&limit=2'
+   ```
+
+   Пример ответа:
+
+   ```json
+   {
+     "items": [
+       { "id": "0193a0a0-0000-7000-8000-000000000001", "merchantId": 42, "amount": 150000, "currency": "RUB", "fee": 3000, "status": "captured", "createdAt": "2026-01-01T12:00:00Z" }
+     ],
+     "nextCursor": null
+   }
+   ```
+
+   При неверных параметрах возвращается HTTP 400, при недоступности MongoDB — HTTP 503. Проверить сервис и его тесты можно командами `dotnet run --project src/History.Service` и `dotnet test --project tests/History.Service.Tests`. Для тестов нужен запущенный Docker.
 6. **Платёж:**
    ```powershell
    $body = '{"merchantId": 42, "amount": 150000, "currency": "RUB"}'

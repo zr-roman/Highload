@@ -4,6 +4,10 @@
 
 ## Как устроено
 
+History.Service экспортирует метрики чтения через свой OpenTelemetry meter `History.Service`. Счётчик `history.read.requests` учитывает прошедшие валидацию запросы с исходом `success` или `error`. Гистограмма `history.read.duration` измеряет в миллисекундах выполнение чтения страницы, включая MongoDB. Гистограмма `history.read.page.size` показывает число платежей в успешной странице. Запросы, отклонённые при валидации, и отменённые клиентом запросы в эти показатели не входят. Общую продолжительность HTTP-запросов и ответы по кодам измеряет стандартная инструментация ASP.NET Core.
+
+После преобразования Prometheus гистограмма длительности доступна как `history_read_duration_milliseconds`. Например, p95 и p99 за пять минут можно получить запросами `histogram_quantile(0.95, sum by (le) (rate(history_read_duration_milliseconds_bucket{outcome="success"}[5m])))` и `histogram_quantile(0.99, sum by (le) (rate(history_read_duration_milliseconds_bucket{outcome="success"}[5m])))`. Для этих расчётов необходимы наблюдения и опубликованные бакеты гистограммы.
+
 ```
  Payments.Api, Ledger ──OTLP──► OpenTelemetry Collector ──OTLP──► Prometheus ◄── scrape: kubelet, kube-state-metrics,
         (каждые 15 с)                  │                        (namespace          node-exporter, Traefik, Argo CD
