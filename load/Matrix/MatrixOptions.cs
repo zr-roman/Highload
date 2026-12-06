@@ -5,7 +5,7 @@ public sealed record MatrixOptions(
     IReadOnlyList<int> Runs, int Repeats, int DurationSeconds, int WarmupSeconds, bool Fresh, int Instances, int RedisPauseSeconds,
     int HotQuota, bool BankFailsHot, int Ledgers, int LedgerBatch, int PrefillRows, bool? StaleIndex,
     bool Antifraud = false, int? AntifraudWorkers = null, int? AntifraudVelocity = null, bool Grpc = false, int GrpcChannels = 1,
-    int? Rate = null)
+    int? Rate = null, bool GrpcTrace = false)
 {
     /// <summary>uvicorn processes of the antifraud container: four, as the second measurement of the antifraud held 1000 a second with.</summary>
     public int Workers => AntifraudWorkers ?? 4;
@@ -106,6 +106,7 @@ public sealed record MatrixOptions(
             options = name switch
             {
                 "--fresh" => options with { Fresh = true },
+                "--grpc-trace" => options with { GrpcTrace = true },
                 "--rate" => options with { Rate = ParseNumber(name, Value(), min: 1) },
                 "--runs" => options with { Runs = ParseRuns(Value()) },
                 "--repeats" => options with { Repeats = ParseNumber(name, Value(), min: 1) },
@@ -131,6 +132,8 @@ public sealed record MatrixOptions(
             };
         }
 
+        if (options.GrpcTrace && !options.Grpc)
+            throw Error("--grpc-trace requires --antifraud-grpc");
         if (options.Rate.HasValue && options.Runs is not [3])
             throw Error("--rate requires --runs 3");
 

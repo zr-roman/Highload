@@ -77,11 +77,19 @@ public sealed class GrpcAntifraud(
 
     private async ValueTask<V1.CheckPaymentReply> CallAsync(V1.Antifraud.AntifraudClient client, V1.CheckPaymentRequest request, CancellationToken ct)
     {
+        var trace = Environment.GetEnvironmentVariable("MATRIX_GRPC_TRACE") == "1";
+        var id = trace ? Guid.NewGuid().ToString("N") : null;
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        Metadata? headers = trace ? new Metadata { { "x-matrix-attempt", id! } } : null;
+        if (trace) Trace(id!, "start", 0, "");
         try
         {
-            using var call = client.CheckPaymentAsync(request, deadline: DateTime.UtcNow + attemptTimeout, cancellationToken: ct);
-            return await call.ResponseAsync;
+            using var call = client.CheckPaymentAsync(request, headers: headers, deadline: DateTime.UtcNow + attemptTimeout, cancellationToken: ct);
+            var reply = await call.ResponseAsync;
+            if (trace) Trace(id!, "finish", System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds, "ok");
+            return reply;
         }
+        catch (Exception ex) when (trace && LogFailure(id!, start, ex)) { throw; }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded && !ct.IsCancellationRequested)
         {
             BenchDiagnostics.Record("deadline");
@@ -93,6 +101,19 @@ public sealed class GrpcAntifraud(
             throw new OperationCanceledException(ct);
         }
     }
+
+    private static bool LogFailure(string id, long start, Exception ex)
+    {
+        Trace(id, "finish", System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds,
+            ex is RpcException rpc ? rpc.StatusCode.ToString() : ex.GetType().Name);
+        return false;
+    }
+
+    private static void Trace(string id, string phase, double elapsedMs, string status) =>
+        Console.WriteLine("AF_TRACE " + System.Text.Json.JsonSerializer.Serialize(new
+        {
+            id, phase, side = "client", unixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), elapsedMs, status,
+        }));
 }
 
 internal static partial class GrpcAntifraudLog

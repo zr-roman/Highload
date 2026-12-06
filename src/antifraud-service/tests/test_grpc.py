@@ -70,3 +70,22 @@ async def test_invalid_overloaded_and_unavailable_have_distinct_statuses(setting
                     await client.CheckPayment(grpc_request(), timeout=3)
                 assert unavailable.value.code() == grpc.StatusCode.UNAVAILABLE
                 assert capacity.in_flight == 0
+
+
+async def test_trace_correlates_grpc_attempt(redis, settings, monkeypatch, capfd):
+    import json
+
+    monkeypatch.setenv("MATRIX_GRPC_TRACE", "1")
+    async with grpc_listener("127.0.0.1:0", redis, settings, CheckCapacity()) as port:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            await services.AntifraudStub(channel).CheckPayment(
+                grpc_request(), metadata=[("x-matrix-attempt", "test-attempt")], timeout=3
+            )
+    events = [
+        json.loads(line.removeprefix("AF_TRACE "))
+        for line in capfd.readouterr().out.splitlines()
+        if line.startswith("AF_TRACE ")
+    ]
+    assert [event["phase"] for event in events] == ["start", "finish"]
+    assert all(event["id"] == "test-attempt" for event in events)
+    assert events[1]["elapsedMs"] >= 0

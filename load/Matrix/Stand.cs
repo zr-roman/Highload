@@ -48,7 +48,7 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
 
     /// <summary>The antifraud container with --antifraud; null without it.</summary>
     public AntifraudContainer? Antifraud { get; } =
-        options.Antifraud ? new AntifraudContainer(repository, reports, options.Workers, options.Velocity) : null;
+        options.Antifraud ? new AntifraudContainer(repository, reports, options.Workers, options.Velocity, options.GrpcTrace) : null;
 
     public IReadOnlyList<string> LedgerUrls { get; } = LedgerUrlsOf(options.Ledgers);
 
@@ -201,6 +201,7 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
         if (Antifraud is not null)
         {
             settings["MATRIX_AF_DIAGNOSTICS"] = "1";
+            if (options.GrpcTrace) settings["MATRIX_GRPC_TRACE"] = "1";
             settings["Antifraud__GrpcChannelCount"] = $"{options.GrpcChannels}";
             settings["Antifraud__GrpcAddress"] = "http://127.0.0.1:5401";
             settings["Antifraud__BaseAddress"] = $"{AntifraudContainer.Url}/";

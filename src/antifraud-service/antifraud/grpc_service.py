@@ -1,4 +1,7 @@
+import json
+import os
 import sys
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC
@@ -30,6 +33,15 @@ class AntifraudService(services.AntifraudServicer):
         self.capacity = capacity
 
     async def CheckPayment(self, request, context: grpc.aio.ServicerContext):
+        trace_id = next((item.value for item in context.invocation_metadata() if item.key == "x-matrix-attempt"), None)
+        if trace_id and os.getenv("MATRIX_GRPC_TRACE") == "1":
+            start = time.perf_counter_ns()
+            trace(trace_id, "start", 0)
+            try:
+                with bench.measure("grpc"):
+                    return await self._check(request, context)
+            finally:
+                trace(trace_id, "finish", (time.perf_counter_ns() - start) / 1_000_000)
         if bench.enabled:
             with bench.measure("grpc"):
                 return await self._check(request, context)
@@ -67,6 +79,18 @@ class AntifraudService(services.AntifraudServicer):
             await context.abort(grpc.StatusCode.UNAVAILABLE, "redis unavailable")
         finally:
             self.capacity.leave()
+
+
+def trace(trace_id: str, phase: str, elapsed_ms: float) -> None:
+    payload = {
+        "id": trace_id,
+        "phase": phase,
+        "side": "server",
+        "unixMs": time.time_ns() // 1_000_000,
+        "elapsedMs": elapsed_ms,
+        "pid": os.getpid(),
+    }
+    os.write(1, ("AF_TRACE " + json.dumps(payload) + "\n").encode())
 
 
 @asynccontextmanager

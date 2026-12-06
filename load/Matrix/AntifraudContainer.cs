@@ -10,7 +10,7 @@ namespace Matrix;
 /// container and not uvicorn on Windows: there the clock coarsens the timeout of Redis, and several processes start
 /// unreliably (docs/load-testing.md, «Этап 4: антифрод, первый замер»).
 /// </summary>
-public sealed partial class AntifraudContainer(string repository, string reports, int workers, int velocityLimit) : IDisposable
+public sealed partial class AntifraudContainer(string repository, string reports, int workers, int velocityLimit, bool grpcTrace) : IDisposable
 {
     /// <summary>
     /// The port of the service in README, by its IPv4 address: Docker publishes it on 127.0.0.1 alone, and localhost
@@ -69,6 +69,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
         var run = await Processes.RunCommandAsync("docker",
             "run", "-d", "--name", Container, "--network", network, "-p", $"127.0.0.1:5400:{Port}",
             "-e", "MATRIX_AF_DIAGNOSTICS=1",
+            "-e", $"MATRIX_GRPC_TRACE={(grpcTrace ? 1 : 0)}",
             "-p", "127.0.0.1:5401:50051", "-e", "ANTIFRAUD_GRPC_BIND=0.0.0.0:50051",
             "-e", $"ANTIFRAUD_REDIS_URL=redis://{RedisContainer}:6379/{RedisDatabase}",
             "-e", $"ANTIFRAUD_VELOCITY_LIMIT={velocityLimit}",
