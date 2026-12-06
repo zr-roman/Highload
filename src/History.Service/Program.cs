@@ -40,5 +40,6 @@ await StartupRetry.RunAsync("Kafka topics", _ => KafkaTopics.EnsureCreatedAsync(
 app.Lifetime.ApplicationStarted.Register(app.Services.GetRequiredService<HistoryMetrics>().StartCountersAtZero);
 
 app.MapPlatformHealthChecks();
+app.MapHistoryEndpoints();
 
 await app.RunAsync();

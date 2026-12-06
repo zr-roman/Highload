@@ -79,10 +79,11 @@ public sealed record PaymentListCursor(DateTimeOffset CreatedAt, Guid Id)
             return null;
 
         var microseconds = System.Buffers.Binary.BinaryPrimitives.ReadInt64BigEndian(bytes);
-        var ticks = DateTimeOffset.UnixEpoch.UtcTicks + microseconds * TimeSpan.TicksPerMicrosecond;
-        if (microseconds < 0 || ticks > DateTimeOffset.MaxValue.UtcTicks)
+        var maxMicroseconds = (DateTimeOffset.MaxValue.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / TimeSpan.TicksPerMicrosecond;
+        if (microseconds < 0 || microseconds > maxMicroseconds)
             return null;
 
+        var ticks = DateTimeOffset.UnixEpoch.UtcTicks + microseconds * TimeSpan.TicksPerMicrosecond;
         return new PaymentListCursor(new DateTimeOffset(ticks, TimeSpan.Zero), new Guid(bytes[sizeof(long)..Length], bigEndian: true));
     }
 }
