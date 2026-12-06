@@ -64,7 +64,7 @@ images:
     newTag: 3310bd33ff15
     newName: ghcr.io/zr-roman/ledger-service
   - name: history-service
-    newTag: 6205d9e56191
+    newTag: 76ceaaad7814
     newName: ghcr.io/zr-roman/history-service
   - name: bank-emulator
     newTag: 15cff3341171
