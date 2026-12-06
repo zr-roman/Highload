@@ -24,6 +24,7 @@ resources:
   - ledger-service.yaml
   - history-service.yaml
   - history-network-policies.yaml
+  - history-ingress.yaml
   - ingress.yaml
   - traefik.yaml
   - otel-collector.yaml

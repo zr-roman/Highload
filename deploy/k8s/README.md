@@ -14,6 +14,7 @@
 | `payments-api.yaml` | Payments.Api, от 2 до 4 реплик на разных нодах | `payments-api:8080` |
 | `ledger-service.yaml` | Ledger.Service | `ledger-service:8080` |
 | `history-service.yaml` | History.Service: события Kafka и список итоговых платежей из MongoDB | `history-service:8080` |
+| `history-ingress.yaml` | список платежей из PostgreSQL и MongoDB через Traefik | `/merchants/...`, `/history/merchants/...` |
 | `ingress.yaml` | `/` — React; `/payments`, `/balances`, `/invariants` — API через Traefik | `localhost:8080` снаружи |
 | `traefik.yaml` | Traefik: таймаут подключения 1 с вместо 30 и повтор запроса на другом поде | — |
 | `hpa.yaml` | HorizontalPodAutoscaler Payments.Api: 2–4 реплики по CPU | — |
@@ -25,7 +26,9 @@
 | `network-policies.yaml` | кто к кому может подключаться внутри `highload`: всё закрыто, открыто только нужное ([docs/security.md](../../docs/security.md)) | — |
 | `pdb.yaml` | PodDisruptionBudget для API, Ledger и фронтенда: при `kubectl drain` остаётся доступная реплика | — |
 
-MongoDB использует постоянный том на диске одной ноды k3d. При потере этой ноды экземпляр не сможет автоматически перенести её локальные данные. Доступ к порту 27017 разрешён подам с меткой `app.kubernetes.io/name: history-service`. Аутентификация MongoDB для учебного стенда не включена. History.Service подключается к MongoDB и Kafka внутри кластера и отправляет телеметрию в OpenTelemetry Collector. Его API доступен внутри кластера; внешний маршрут будет добавлен отдельно.
+MongoDB использует постоянный том на диске одной ноды k3d. При потере этой ноды экземпляр не сможет автоматически перенести её локальные данные. Доступ к порту 27017 разрешён подам с меткой `app.kubernetes.io/name: history-service`. Аутентификация MongoDB для учебного стенда не включена. History.Service подключается к MongoDB и Kafka внутри кластера и отправляет телеметрию в OpenTelemetry Collector.
+
+Список платежей из PostgreSQL доступен по `http://localhost:8080/merchants/42/payments`, а из MongoDB — по `http://localhost:8080/history/merchants/42/payments`. Traefik убирает префикс `/history` перед отправкой в History.Service. Параметры фильтрации и курсор передаются в обоих маршрутах одинаково. История MongoDB содержит итоговые платежи и может отставать от PostgreSQL.
 
 ## Запуск
 
