@@ -8,7 +8,8 @@ dependencies = [
     "grpcio>=1.85",
     "grpcio-tools>=1.85",
     "uvicorn[standard]>=0.32",
-    "redis>=5.2",
+    # fakeredis 2.40.0 fails to inspect redis 8.2.0 during test setup.
+    "redis>=5.2,<8.2",
 ]
 
 [dependency-groups]
