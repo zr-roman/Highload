@@ -72,7 +72,7 @@ jobs:
       - name: Test .NET and merge coverage
         shell: pwsh
         run: ./tests/coverage.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && hashFiles('artifacts/coverage/report/index.html') != '' }}
         with:
           name: dotnet-coverage
@@ -96,7 +96,7 @@ jobs:
       - run: go vet ./...
       - name: Run golangci-lint
         continue-on-error: true
-        uses: golangci/golangci-lint-action@v8
+        uses: golangci/golangci-lint-action@v9
         with:
           version: v2.5.0
           working-directory: src/bank-emulator
@@ -105,7 +105,7 @@ jobs:
         shell: pwsh
         working-directory: .
         run: ./tests/coverage-extra.ps1 -Component go -Race
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: go-coverage
           path: artifacts/coverage/go/
@@ -129,7 +129,7 @@ jobs:
         shell: pwsh
         working-directory: .
         run: ./tests/coverage-extra.ps1 -Component python
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: python-coverage
           path: artifacts/coverage/python/
@@ -236,7 +236,7 @@ jobs:
           # The signature and the SBOM name the image by its digest, not by its tag: a tag can be moved to another image.
           echo "ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$image")" >> "$GITHUB_OUTPUT"
       # A full version: the action publishes no major tag (v4), only releases such as v4.1.3.
-      - uses: sigstore/cosign-installer@v4.1.3
+      - uses: sigstore/cosign-installer@v4.1.4
         with:
           cosign-release: v3.1.4
       # Keyless signature: no key to keep or leak. cosign trades the OIDC token of this run for a short-lived
@@ -265,7 +265,7 @@ jobs:
     steps:
       - name: Create release token
         id: release-token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
