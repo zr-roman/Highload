@@ -23,7 +23,7 @@ public sealed class HistoryEndpointTests(MongoFixture mongo) : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        store = mongo.NewStore(out client);
+        store = mongo.NewStore(out client, TimeSpan.FromSeconds(2));
         await store.EnsureIndexesAsync(Ct);
         var builder = WebApplication.CreateBuilder();
         builder.Services.AddSingleton(store);

@@ -59,7 +59,7 @@ public sealed class HistoryConsumerTests(ConsumerFixture platform)
     public async Task While_MongoDB_Does_Not_Answer_Nothing_Is_Committed_And_The_Batch_Is_Written_After()
     {
         var group = $"history_{Guid.NewGuid():N}";
-        var store = platform.Mongo.NewStore(out _);
+        var store = platform.Mongo.NewStore(out _, TimeSpan.FromSeconds(2));
         await using var consumer = await StartAsync(store, group);
 
         // An empty topic can have zero lag before the consumer has even joined its group.

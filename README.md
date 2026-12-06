@@ -105,6 +105,33 @@ stateDiagram-v2
 
    История продавца доступна напрямую в History.Service через `GET /merchants/{merchantId}/payments`. Сервис хранит итоговые статусы `captured`, `declined` и `voided`. Фильтры `created` и `authorized` дают пустую страницу. Записи появляются после обработки события Kafka, поэтому недавно завершённый платёж может появиться с задержкой.
 
+   При потере данных MongoDB историю можно восстановить из PostgreSQL отдельным запуском History.Service с аргументом `--backfill`. Для локального запуска задайте переменные окружения `ConnectionStrings__Payments` и `ConnectionStrings__History`, затем выполните:
+
+   ```powershell
+   dotnet run --project src/History.Service -- --backfill
+   ```
+
+   `History__Database` задаёт базу MongoDB, по умолчанию `history`. Команда читает итоговые платежи пакетами по 500 из согласованного снимка PostgreSQL и записывает документы по ID с upsert. Повторный запуск после ошибки безопасен и начинает чтение заново. Существующий потребитель Kafka может работать одновременно: для итогового платежа событие и строка PostgreSQL содержат одни и те же данные.
+
+   В снимок попадают платежи с итоговым статусом на момент его формирования. Платежи, которые завершатся позднее, обрабатывает потребитель Kafka. Если потребитель не работал дольше хранения событий, запустите его и повторите восстановление после завершения зависших платежей. На время восстановления PostgreSQL удерживает снимок транзакции, поэтому его длительность и нагрузку на базу следует учитывать для большого объёма.
+
+   На Kubernetes-стенде сначала дождитесь публикации и выкатки образа History.Service с поддержкой `--backfill`. Затем создайте разовый Job с образом текущего Deployment. В PowerShell:
+
+   ```powershell
+   $image = kubectl -n highload get deployment history-service -o jsonpath='{.spec.template.spec.containers[0].image}'
+   $job = kubectl set image --local -f deploy/history-backfill.yaml "history-backfill=$image" -o yaml | kubectl create -f - -o jsonpath='{.metadata.name}'
+   kubectl -n highload get job $job
+   ```
+
+   Переменная `$job` хранит имя созданного задания. Его состояние и журнал можно посмотреть командами:
+
+   ```powershell
+   kubectl -n highload describe job $job
+   kubectl -n highload logs "job/$job"
+   ```
+
+   Job читает PostgreSQL через `pg-rw` с учётными данными из существующего Secret `pg-app` и пишет в MongoDB. Политики `history-backfill-egress` и `history-backfill-to-postgres` вместе с политикой MongoDB разрешают необходимые подключения. Если Job завершился ошибкой, проверьте его журнал и создайте новый после устранения причины.
+
    Параметры запроса — `from` (включительно), `to` (исключительно), `status`, `limit` от 1 до 100 (по умолчанию 50) и `cursor`. Результаты отсортированы по времени создания и ID от новых к старым. Для следующей страницы передайте `nextCursor` из предыдущего ответа с теми же фильтрами. Последняя страница содержит `nextCursor: null`.
 
    ```powershell

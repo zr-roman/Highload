@@ -69,6 +69,7 @@ jobs:
           echo "::endgroup::"
           echo "::group::deploy/argocd, deploy/cluster and deploy/monitoring/secrets"
           check deploy/argocd deploy/cluster deploy/monitoring/secrets
+          check deploy/history-backfill.yaml
           echo "::endgroup::"
 
   # The alerting rules of deploy/k8s/alerts.yaml: promtool parses every expression and template of an annotation, then

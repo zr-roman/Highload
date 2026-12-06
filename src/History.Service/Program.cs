@@ -3,7 +3,37 @@ using History.Service.Consuming;
 using History.Service.History;
 using History.Service.Telemetry;
 using MongoDB.Driver;
+using Npgsql;
 using Platform;
+using Microsoft.Extensions.Options;
+
+if (args is ["--backfill"])
+{
+    var postgresConnection = Environment.GetEnvironmentVariable("ConnectionStrings__Payments")
+        ?? throw new InvalidOperationException("ConnectionStrings__Payments is required for history backfill.");
+
+    var mongoConnection = Environment.GetEnvironmentVariable("ConnectionStrings__History")
+        ?? throw new InvalidOperationException("ConnectionStrings__History is required for history backfill.");
+
+    var database = Environment.GetEnvironmentVariable("History__Database") ?? "history";
+    await using var postgres = NpgsqlDataSource.Create(postgresConnection);
+    using var mongoClient = new MongoClient(mongoConnection);
+    var history = new HistoryStore(mongoClient, Options.Create(new HistoryOptions { Database = database }));
+    using var cancellation = new CancellationTokenSource();
+
+    Console.CancelKeyPress += (_, eventArgs) =>
+    {
+        eventArgs.Cancel = true;
+        cancellation.Cancel();
+    };
+
+    await history.EnsureIndexesAsync(cancellation.Token);
+    var count = await new HistoryBackfill(postgres, history).RunAsync(cancellation.Token);
+
+    Console.WriteLine($"History backfill completed: {count} payments processed.");
+
+    return;
+}
 
 var builder = WebApplication.CreateBuilder(args);
 builder.AddPlatformTelemetry("history-service", HistoryMetrics.MeterName);
