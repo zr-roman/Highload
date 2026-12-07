@@ -210,6 +210,7 @@ public sealed class PaymentStore(NpgsqlDataSource dataSource)
             SELECT {SelectPaymentColumns}
             FROM pending_payments q JOIN payments p ON p.id = q.id
             WHERE q.created_at < now() - $1 AND p.status IN ('created', 'authorized')
+              AND NOT q.manual_review AND (q.retry_after IS NULL OR q.retry_after <= now())
             ORDER BY q.created_at LIMIT $2
             """;
         await using var command = dataSource.CreateCommand(sql);
@@ -224,6 +225,27 @@ public sealed class PaymentStore(NpgsqlDataSource dataSource)
             res.Add(ConstructPayment(reader));
 
         return res;
+    }
+
+    /// <summary>Defer a payment-specific failure; leave its payment status and bank hold unchanged.</summary>
+    public async Task<bool> DeferRecoveryAsync(Guid id, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand("""
+            UPDATE pending_payments
+            SET recovery_attempts = recovery_attempts + 1,
+                manual_review = recovery_attempts + 1 >= 5,
+                retry_after = now() + make_interval(secs => LEAST(30 * power(2, LEAST(recovery_attempts, 7)), 3600)::double precision)
+            WHERE id = $1 AND NOT manual_review
+            RETURNING manual_review
+            """);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    public async Task<long> CountRecoveryManualReviewAsync(CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand("SELECT count(*) FROM pending_payments WHERE manual_review");
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
     /// <summary>

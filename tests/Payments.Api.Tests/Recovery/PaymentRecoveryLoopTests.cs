@@ -2,6 +2,8 @@
 using Microsoft.Extensions.Time.Testing;
 using Payments.Api.Acquiring;
 using Payments.Api.Tests.Infrastructure;
+using Payments.Api.Payments;
+using Npgsql;
 
 namespace Payments.Api.Tests.Recovery;
 
@@ -71,23 +73,55 @@ public sealed class PaymentRecoveryLoopTests(PostgresFixture db) : IAsyncLifetim
     }
 
     [Fact]
-    public async Task Full_Batch_That_Always_Fails_Does_Not_Spin()
+    public async Task Full_Batch_Of_Failures_Does_Not_Block_Newer_Payments()
     {
         var a = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
         var b = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
         bank.Fail(a, b);
+        var newer = await db.InsertPaymentAsync(TimeSpan.FromSeconds(40), cancellationToken: Ct);
+        bank.Answer(newer, AcquirerOutcome.Approved);
 
         await using var host = await RecoveryHost.StartAsync(db, bank, time, batchSize: 2, cancellationToken: Ct);
         await host.WaitForPassesAsync(1);
 
-        // A full batch normally means "take the next one at once", but this one moved nothing.
-        await Task.Delay(QuietPeriod, Ct);
-        Assert.Equal(2, bank.Lookups);
-
-        time.Advance(RecoveryHost.Interval);
+        // Both errors are deferred, so the next batch can proceed without waiting for their retry time.
         await host.WaitForPassesAsync(2);
+        Assert.Equal("captured", await db.GetStatusAsync(newer, Ct));
+        Assert.Equal("created", await db.GetStatusAsync(a, Ct));
+        Assert.Equal("created", await db.GetStatusAsync(b, Ct));
+        Assert.Equal(1, bank.LookupsFor(a));
+        Assert.Equal(1, bank.LookupsFor(b));
+        Assert.Equal(1, bank.LookupsFor(newer));
         await Task.Delay(QuietPeriod, Ct);
-        Assert.Equal(4, bank.Lookups);                             // exactly one more pass per Interval
+        Assert.Equal(3, bank.Lookups);
+    }
+
+    [Fact]
+    public async Task Repeated_Errors_Require_Manual_Review_Without_Changing_Payment_Status()
+    {
+        var id = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
+        var store = new PaymentStore(db.DataSource);
+
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            Assert.Equal(attempt == 5, await store.DeferRecoveryAsync(id, Ct));
+            Assert.Empty(await store.FindStaleInProgressAsync(TimeSpan.FromSeconds(30), 10, Ct));
+            if (attempt < 5)
+            {
+                await using var resetDelay = db.DataSource.CreateCommand("UPDATE pending_payments SET retry_after = now() - interval '1 second' WHERE id = $1");
+                resetDelay.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+                await resetDelay.ExecuteNonQueryAsync(Ct);
+                Assert.Single(await store.FindStaleInProgressAsync(TimeSpan.FromSeconds(30), 10, Ct));
+            }
+        }
+
+        Assert.Equal(1, await store.CountRecoveryManualReviewAsync(Ct));
+        Assert.Equal("created", await db.GetStatusAsync(id, Ct));
+        await using var retry = db.DataSource.CreateCommand("UPDATE pending_payments SET recovery_attempts = 0, retry_after = NULL, manual_review = false WHERE id = $1");
+        retry.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+        await retry.ExecuteNonQueryAsync(Ct);
+        Assert.Equal(0, await store.CountRecoveryManualReviewAsync(Ct));
+        Assert.Single(await store.FindStaleInProgressAsync(TimeSpan.FromSeconds(30), 10, Ct));
     }
 
     [Fact]

@@ -69,6 +69,7 @@ public sealed class PaymentRecovery(
         {
             var (created, authorized) = await store.FindOldestInProgressAsync(stoppingToken);
             metrics.InProgressOldest(created, authorized);
+            metrics.RecoveryManualReview(await store.CountRecoveryManualReviewAsync(stoppingToken));
         }
     }
 
@@ -158,6 +159,12 @@ public sealed class PaymentRecovery(
         {
             PaymentRecoveryLog.RecoveryFailed(logger, ex, payment.Id);
             Interlocked.Increment(ref pass.Skipped);
+            // If PostgreSQL is unavailable this update fails too: let the pass fail and retry later, without
+            // misclassifying a system-wide outage as a permanent payment failure.
+            var manualReview = await store.DeferRecoveryAsync(payment.Id, cancellationToken);
+            Interlocked.Increment(ref pass.Deferred);
+            if (manualReview)
+                PaymentRecoveryLog.ManualReview(logger, payment.Id);
         }
     }
 
@@ -167,13 +174,13 @@ public sealed class PaymentRecovery(
     /// </summary>
     private sealed class RecoveryPass
     {
-        public int Captured, Declined, Voided, Skipped, PreviouslyResolved;
+        public int Captured, Declined, Voided, Skipped, PreviouslyResolved, Deferred;
         public bool BankUnavailable, AntifraudUnavailable;
 
         /// <summary>
         /// At least one payment left the queue, so the next batch is not the same one.
         /// </summary>
-        public bool MadeProgress => Captured + Declined + Voided + PreviouslyResolved > 0;
+        public bool MadeProgress => Captured + Declined + Voided + PreviouslyResolved + Deferred > 0;
 
         public void Count(PaymentStatus final)
         {
@@ -207,4 +214,7 @@ internal static partial class PaymentRecoveryLog
 
     [LoggerMessage(EventId = 1051, Level = LogLevel.Error, Message = "Ошибка при восстановлении платежа {PaymentId}")]
     internal static partial void RecoveryFailed(ILogger logger, Exception? exception, Guid paymentId);
+
+    [LoggerMessage(EventId = 1052, Level = LogLevel.Error, Message = "Payment {PaymentId} needs manual recovery review after repeated failures")]
+    internal static partial void ManualReview(ILogger logger, Guid paymentId);
 }

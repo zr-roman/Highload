@@ -75,6 +75,17 @@ BEGIN
     END IF;
 END $$;
 
+-- Persist recovery failures independently of the payment status. Existing queues are upgraded once.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'pending_payments'::regclass
+                   AND attname = 'recovery_attempts' AND NOT attisdropped) THEN
+        ALTER TABLE pending_payments ADD COLUMN recovery_attempts integer NOT NULL DEFAULT 0,
+            ADD COLUMN retry_after timestamptz,
+            ADD COLUMN manual_review boolean NOT NULL DEFAULT false;
+    END IF;
+END $$;
+
 -- Transactional outbox: written in the same statement as the status change, drained by OutboxRelay.
 CREATE TABLE IF NOT EXISTS outbox (
     id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

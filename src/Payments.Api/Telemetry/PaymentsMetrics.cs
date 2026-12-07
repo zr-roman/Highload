@@ -33,6 +33,7 @@ public sealed class PaymentsMetrics
     // The same for the oldest payment in progress of each status, as of the last pass of recovery.
     private long _oldestCreatedTicks;
     private long _oldestAuthorizedTicks;
+    private long _recoveryManualReview;
 
     public PaymentsMetrics(IMeterFactory meterFactory, TimeProvider timeProvider)
     {
@@ -89,6 +90,8 @@ public sealed class PaymentsMetrics
         // the age keeps growing.
         meter.CreateObservableGauge("payments.in_progress.oldest_age", ObserveInProgressOldestAge, unit: "s",
             description: "How long the oldest payment in progress has been waiting, by status (created, authorized)");
+        meter.CreateObservableGauge("payments.recovery.manual_review", () => Volatile.Read(ref _recoveryManualReview),
+            description: "Payments requiring manual recovery review, as of the last recovery pass");
     }
 
     /// <summary>
@@ -174,6 +177,8 @@ public sealed class PaymentsMetrics
         Volatile.Write(ref _oldestCreatedTicks, created?.UtcTicks ?? 0);
         Volatile.Write(ref _oldestAuthorizedTicks, authorized?.UtcTicks ?? 0);
     }
+
+    public void RecoveryManualReview(long count) => Volatile.Write(ref _recoveryManualReview, count);
 
     /// <summary>One relay cycle: how many messages it moved and how long each stage took.</summary>
     public void OutboxBatch(int count, TimeSpan read, TimeSpan produce, TimeSpan delete)

@@ -11,6 +11,22 @@ rule_files:
 evaluation_interval: 30s
 
 tests:
+  - interval: 15s
+    input_series:
+      - series: 'payments_recovery_manual_review{instance="leader"}'
+        values: '0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PaymentsRecoveryManualReview
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Payments require manual recovery review"
+              description: >-
+                Recovery stopped retrying at least one payment after repeated errors. Inspect the recovery logs and
+                pending_payments before resetting the review flag; do not assume the bank has not authorized it.
+
   # The bank holds the money of a payment from 0 on: the leader of recovery reports an age that grows with every
   # export, the other instance reports 0. Above 300 s at 5:30 the alert is pending, and it fires 30 s later.
   - interval: 15s

@@ -56,6 +56,17 @@ spec:
 
     - name: highload.saga
       rules:
+        - alert: PaymentsRecoveryManualReview
+          expr: max(payments_recovery_manual_review) > 0
+          for: 30s
+          labels:
+            severity: critical
+          annotations:
+            summary: "Payments require manual recovery review"
+            description: >-
+              Recovery stopped retrying at least one payment after repeated errors. Inspect the recovery logs and
+              pending_payments before resetting the review flag; do not assume the bank has not authorized it.
+
         # A payment whose saga stopped short of a final status (src/Payments.Api/Payments/PaymentSaga.cs), and recovery
         # cannot finish it either. The gauge is the age of the oldest payment of each status as the last pass of
         # recovery found it: under load it saws between 0 and the Interval of recovery (10 s), and recovery takes a
