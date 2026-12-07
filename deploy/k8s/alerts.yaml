@@ -42,6 +42,55 @@ spec:
 
     - name: highload.async
       rules:
+        # Approximate committed-offset lag, independently of the consumer process. Threshold is provisional for the
+        # laptop stand and must be revisited after a controlled drill. A time window suppresses brief bursts.
+        - alert: LedgerConsumerBacklog
+          expr: sum(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"} >= 0) > 1000
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Ledger has {{ $value | humanize }} uncommitted messages"
+            description: "Check Ledger, its database and Kafka; consumer offsets can trail committed database writes."
+
+        - alert: LedgerUnavailable
+          expr: kube_deployment_status_replicas_available{namespace="highload", deployment="ledger-service"} == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No Ledger replicas are available"
+            description: "Payments may be accepted but balances cannot be updated. Check the Ledger deployment and its dependencies."
+
+        - alert: LedgerAvailabilityMetricsMissing
+          expr: absent(kube_deployment_status_replicas_available{namespace="highload", deployment="ledger-service"})
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Ledger availability metric is missing"
+            description: "Check kube-state-metrics and its scrape; absence is not proof Ledger is healthy."
+
+        - alert: KafkaExporterUnavailable
+          expr: absent(up{job="kafka-exporter", namespace="highload"}) or max(up{job="kafka-exporter", namespace="highload"}) == 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Kafka Exporter is unavailable"
+            description: "Check the exporter pod, its PodMonitor and network policies. Ledger lag cannot be monitored."
+
+        - alert: LedgerOffsetsMissing
+          expr: |
+            (count(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"} >= 0) < 8)
+            or absent(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"} >= 0)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Ledger offsets are incomplete or unavailable"
+            description: "Check exporter connectivity, Kafka group offsets and all eight partitions; offsets may be absent until first commit."
+
         # Payments are taken but do not reach the Ledger: Kafka is down or the relay is stuck. Normally the oldest
         # message waits well under a second. The gauge comes over OTLP and has no staleness marker: after the relay's
         # pod dies, Prometheus keeps its last value for 5 minutes (docs/observability.md, lesson 7).

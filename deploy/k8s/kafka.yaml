@@ -95,6 +95,17 @@ spec:
       log.retention.bytes: 67108864
       log.segment.bytes: 16777216
       log.retention.hours: 1
+  # Scrape committed group offsets even when the Ledger group has no active members.
+  kafkaExporter:
+    groupRegex: '^ledger$'
+    topicRegex: '^payments[.]captured$'
+    showAllOffsets: true
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        memory: 192Mi
   # The Topic Operator keeps the KafkaTopic resources and the topics in Kafka in step. No User Operator: no users,
   # the listener has no authentication.
   entityOperator:

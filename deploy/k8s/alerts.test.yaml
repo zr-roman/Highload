@@ -11,6 +11,127 @@ rule_files:
 evaluation_interval: 30s
 
 tests:
+  # A short burst clears before the two-minute window; sustained lag fires, then resolves.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="0"}'
+        values: '0 1200 1200 0 1200 1200 1200 1200 1200 0 0'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: LedgerConsumerBacklog
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: LedgerConsumerBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Ledger has 1.2k uncommitted messages"
+              description: "Check Ledger, its database and Kafka; consumer offsets can trail committed database writes."
+      - eval_time: 5m
+        alertname: LedgerConsumerBacklog
+        exp_alerts: []
+
+  - interval: 30s
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="highload",deployment="ledger-service"}'
+        values: '2 0 0 0 2 2'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: LedgerUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: highload
+              deployment: ledger-service
+            exp_annotations:
+              summary: "No Ledger replicas are available"
+              description: "Payments may be accepted but balances cannot be updated. Check the Ledger deployment and its dependencies."
+      - eval_time: 2m
+        alertname: LedgerUnavailable
+        exp_alerts: []
+
+  - interval: 30s
+    input_series:
+      - series: 'up{job="kafka-exporter",namespace="highload",instance="exporter"}'
+        values: '1 0 0 0 0 0 1 1'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: KafkaExporterUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Kafka Exporter is unavailable"
+              description: "Check the exporter pod, its PodMonitor and network policies. Ledger lag cannot be monitored."
+      - eval_time: 3m
+        alertname: KafkaExporterUnavailable
+        exp_alerts: []
+
+  # A missing group (including a group without committed offsets) must not look like zero lag.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="0"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="1"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="2"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="3"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="4"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="5"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="6"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="7"}'
+        values: '0x2 -1x11'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LedgerOffsetsMissing
+        exp_alerts: []
+      - eval_time: 6m30s
+        alertname: LedgerOffsetsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Ledger offsets are incomplete or unavailable"
+              description: "Check exporter connectivity, Kafka group offsets and all eight partitions; offsets may be absent until first commit."
+
+  - interval: 30s
+    input_series: []
+    alert_rule_test:
+      - eval_time: 5m30s
+        alertname: LedgerOffsetsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Ledger offsets are incomplete or unavailable"
+              description: "Check exporter connectivity, Kafka group offsets and all eight partitions; offsets may be absent until first commit."
+      - eval_time: 5m30s
+        alertname: LedgerAvailabilityMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: highload
+              deployment: ledger-service
+            exp_annotations:
+              summary: "Ledger availability metric is missing"
+              description: "Check kube-state-metrics and its scrape; absence is not proof Ledger is healthy."
+      - eval_time: 2m30s
+        alertname: KafkaExporterUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kafka-exporter
+              namespace: highload
+            exp_annotations:
+              summary: "Kafka Exporter is unavailable"
+              description: "Check the exporter pod, its PodMonitor and network policies. Ledger lag cannot be monitored."
+
   - interval: 15s
     input_series:
       - series: 'payments_recovery_manual_review{instance="leader"}'

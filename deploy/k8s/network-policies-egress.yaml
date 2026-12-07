@@ -230,6 +230,25 @@ spec:
         - port: 6443
         - port: 443
 ---
+# Kafka Exporter reads offsets from the brokers; DNS is allowed by default-deny-egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-kafka-exporter
+spec:
+  podSelector:
+    matchLabels:
+      strimzi.io/name: kafka-kafka-exporter
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              strimzi.io/cluster: kafka
+              strimzi.io/pool-name: broker
+      ports:
+        - port: 9091
+---
 # Kafka (Strimzi): the brokers among themselves (KRaft 9090, replication 9091, clients 9092), and the Topic Operator
 # to the brokers and to the Kubernetes API, where it keeps the KafkaTopic resources.
 apiVersion: networking.k8s.io/v1

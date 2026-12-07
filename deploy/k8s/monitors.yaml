@@ -17,6 +17,22 @@ spec:
     - port: metrics
       interval: 15s
 ---
+# Kafka Exporter reports committed offsets even when the Ledger consumer is stopped.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: kafka-exporter
+spec:
+  selector:
+    matchLabels:
+      strimzi.io/name: kafka-kafka-exporter
+  podMetricsEndpoints:
+    - port: tcp-prometheus
+      interval: 15s
+      relabelings:
+        - targetLabel: job
+          replacement: kafka-exporter
+---
 # Argo CD: syncs, their results and how long they take, the state of the applications.
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor

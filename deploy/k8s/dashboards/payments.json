@@ -875,7 +875,7 @@
     {
       "type": "timeseries",
       "title": "Lag Ledger по партициям",
-      "description": "Сколько сообщений партиции payments.captured ещё не в журнале. Перегрузка одной партиции видна только в разрезе по ним: в сумме она теряется.",
+      "description": "Ledger показывает незаписанные сообщения, Kafka Exporter — отставание сохранённого смещения. Оно может быть больше после записи в базу и остаётся доступным при остановленном Ledger.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -921,7 +921,17 @@
             "uid": "${datasource}"
           },
           "expr": "max by (partition) (ledger_consumer_lag)",
-          "legendFormat": "партиция {{partition}}",
+          "legendFormat": "Ledger: {{partition}}",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (partition) (kafka_consumergroup_lag{job=\"kafka-exporter\",consumergroup=\"ledger\",topic=\"payments.captured\"} >= 0)",
+          "legendFormat": "Kafka: {{partition}}",
           "range": true
         }
       ],

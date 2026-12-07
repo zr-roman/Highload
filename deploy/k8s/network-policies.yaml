@@ -83,7 +83,25 @@ spec:
       ports:
         - port: 27017
 ---
-# Kafka: no policy here. Strimzi makes its own (kafka.yaml): the listener 9092 for Payments.Api, which writes from the
+# Kafka: Strimzi also generates an exporter ingress policy permitting access to its metrics port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kafka-exporter-metrics
+spec:
+  podSelector:
+    matchLabels:
+      strimzi.io/name: kafka-kafka-exporter
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 9404
+---
+# The listener 9092 is for Payments.Api, which writes from the
 # outbox, and Ledger.Service, which reads (networkPolicyPeers); the ports between the brokers and from the operator.
 ---
 # The bank and the antifraud check are called by Payments.Api alone (antifraud from stage 4 on).
