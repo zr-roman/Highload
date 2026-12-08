@@ -67,7 +67,7 @@ images:
     newTag: 76ceaaad7814
     newName: ghcr.io/zr-roman/history-service
   - name: bank-emulator
-    newTag: 15cff3341171
+    newTag: e4cee98da70e
     newName: ghcr.io/zr-roman/bank-emulator
   - name: antifraud
     newTag: 19bf37c99a8c
