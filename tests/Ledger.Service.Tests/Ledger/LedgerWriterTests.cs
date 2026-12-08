@@ -100,7 +100,7 @@ public sealed class LedgerWriterTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(1, await writer.WriteBatchAsync(4, [payment, payment], Ct));
 
         // DISTINCT ON keeps one copy. Without it both copies join the one row that processed_payments lets through, and
-        // the payment gets six postings. The invariants would not see it: the six sum to zero, the balances match them.
+        // the payment gets six postings. The posting-count invariant detects this even when the sums still balance.
         Assert.Equal(3, (await db.PostingsOfAsync(payment.PaymentId, Ct)).Count);
         Assert.Equal(
             Balances(("clearing:p4", -150_000), ("fee:p4", 3_000), ("merchant:42:p4", 147_000)),

@@ -6,12 +6,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("shows that the posting count check is unavailable on an older Ledger", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    ok: true, payments: 1, mismatchedAccounts: 0, unbalancedPayments: 0, totalBalance: 0,
+  })));
+  render(<LedgerDiagnostics />);
+  fireEvent.click(screen.getByRole("button", { name: "Проверить журнал" }));
+  expect(await screen.findByText("Нет данных в текущей версии Ledger")).toBeVisible();
+});
+
+it("rejects an invalid posting count instead of displaying it", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    ok: false, payments: 1, mismatchedAccounts: 0, unbalancedPayments: 0, totalBalance: 0, incorrectPostingCounts: "1",
+  })));
+  render(<LedgerDiagnostics />);
+  fireEvent.click(screen.getByRole("button", { name: "Проверить журнал" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось получить результат");
+});
+
 it("only scans on request and distinguishes a failed request from inconsistent postings", async () => {
   const fetchLedger = vi
     .fn()
     .mockResolvedValueOnce(new Response("", { status: 503 }))
     .mockResolvedValueOnce(
-      Response.json({ ok: false, payments: 21, mismatchedAccounts: 2, unbalancedPayments: 3, totalBalance: -175 }),
+      Response.json({ ok: false, payments: 21, mismatchedAccounts: 2, unbalancedPayments: 3, totalBalance: -175, incorrectPostingCounts: 4 }),
     );
   vi.stubGlobal("fetch", fetchLedger);
   render(<LedgerDiagnostics />);
@@ -22,6 +40,7 @@ it("only scans on request and distinguishes a failed request from inconsistent p
   expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось получить результат");
   fireEvent.click(button);
   expect(await screen.findByText("Обнаружены расхождения")).toBeVisible();
+  expect(screen.getByText("Платежи с количеством проводок не равным трём").nextElementSibling).toHaveTextContent("4");
   expect(screen.getByText(/-1,75/)).toBeVisible();
   expect(fetchLedger).toHaveBeenLastCalledWith(
     "/invariants",

@@ -61,6 +61,10 @@ export default function LedgerDiagnostics() {
                   <dd>{result.unbalancedPayments}</dd>
                 </div>
                 <div>
+                  <dt>Платежи с количеством проводок не равным трём</dt>
+                  <dd>{result.incorrectPostingCounts ?? "Нет данных в текущей версии Ledger"}</dd>
+                </div>
+                <div>
                   <dt>Счета с расхождением баланса и проводок</dt>
                   <dd>{result.mismatchedAccounts}</dd>
                 </div>

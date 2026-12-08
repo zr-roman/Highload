@@ -8,7 +8,7 @@ namespace Ledger.Service.Tests.Ledger;
 
 /// <summary>
 /// What the API of the ledger answers, on books the writer made: a merchant's balance, the platform's fees, the
-/// invariants. And for each of the three checks of the invariants, a fault that only this check catches.
+/// invariants, including missing and duplicate postings.
 /// </summary>
 [Collection("Postgres")]
 public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
@@ -70,7 +70,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
     [Fact]
     public async Task Books_The_Writer_Makes_Hold_The_Invariants()
     {
-        Assert.Equal(new LedgerInvariants(0, 0, 0, 0), await queries.CheckInvariantsAsync(Ct));
+        Assert.Equal(new LedgerInvariants(0, 0, 0, 0, 0), await queries.CheckInvariantsAsync(Ct));
 
         var repeated = Payment(1);
         await writer.WriteBatchAsync(0, [Payment(1), repeated, Payment(2)], Ct);
@@ -78,8 +78,46 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
         await writer.WriteBatchAsync(0, [repeated, Payment(2)], Ct);       // a redelivery, with a new payment after it
 
         var invariants = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 0, TotalBalance: 0, Payments: 7), invariants);
+        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 0, TotalBalance: 0, Payments: 7, IncorrectPostingCounts: 0), invariants);
         Assert.True(invariants.Ok);
+    }
+
+    [Fact]
+    public async Task Duplicate_Balanced_Postings_Are_Detected_When_Other_Checks_Pass()
+    {
+        var payment = Payment(42, 100_000, 2_000);
+        await writer.WriteBatchAsync(0, [payment], Ct);
+        await db.ExecuteAsync($"INSERT INTO postings (payment_id, account_id, amount) SELECT payment_id, account_id, amount FROM postings WHERE payment_id = '{payment.PaymentId}'", Ct);
+        await db.ExecuteAsync("UPDATE accounts SET balance = balance * 2", Ct);
+
+        var result = await queries.CheckInvariantsAsync(Ct);
+        Assert.Equal(new LedgerInvariants(0, 0, 0, 1, 1), result);
+        Assert.False(result.Ok);
+    }
+
+    [Fact]
+    public async Task Processed_Payment_With_No_Postings_Is_Detected()
+    {
+        var payment = Payment(42);
+        await writer.WriteBatchAsync(0, [payment], Ct);
+        await db.ExecuteAsync($"DELETE FROM postings WHERE payment_id = '{payment.PaymentId}'", Ct);
+        await db.ExecuteAsync("UPDATE accounts SET balance = 0", Ct);
+
+        var result = await queries.CheckInvariantsAsync(Ct);
+        Assert.Equal(new LedgerInvariants(0, 0, 0, 1, 1), result);
+        Assert.False(result.Ok);
+    }
+
+    [Fact]
+    public async Task Payment_Missing_One_Posting_Is_Detected()
+    {
+        var payment = Payment(42);
+        await writer.WriteBatchAsync(0, [payment], Ct);
+        await db.ExecuteAsync($"DELETE FROM postings WHERE payment_id = '{payment.PaymentId}' AND account_id = 'fee:p0'", Ct);
+
+        var result = await queries.CheckInvariantsAsync(Ct);
+        Assert.Equal(1, result.IncorrectPostingCounts);
+        Assert.False(result.Ok);
     }
 
     [Fact]
@@ -94,7 +132,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
             Ct);
 
         var invariants = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 2, MismatchedAccounts: 0, TotalBalance: 0, Payments: 2), invariants);
+        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 2, MismatchedAccounts: 0, TotalBalance: 0, Payments: 2, IncorrectPostingCounts: 2), invariants);
         Assert.False(invariants.Ok);
     }
 
@@ -111,7 +149,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
             """, Ct);
 
         var invariants = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 2, TotalBalance: 0, Payments: 2), invariants);
+        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 2, TotalBalance: 0, Payments: 2, IncorrectPostingCounts: 0), invariants);
         Assert.False(invariants.Ok);
     }
 
@@ -126,7 +164,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
         await db.ExecuteAsync("DELETE FROM accounts WHERE id = 'fee:p0'", Ct);
 
         var invariants = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 0, TotalBalance: -3_000, Payments: 2), invariants);
+        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 0, TotalBalance: -3_000, Payments: 2, IncorrectPostingCounts: 0), invariants);
         Assert.False(invariants.Ok);
     }
 

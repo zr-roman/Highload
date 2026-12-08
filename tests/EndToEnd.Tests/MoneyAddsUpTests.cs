@@ -1,6 +1,7 @@
 ﻿using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Contracts;
 using EndToEnd.Tests.Infrastructure;
 using Ledger.Service.Ledger;
@@ -30,6 +31,13 @@ public sealed class MoneyAddsUpTests(PlatformFixture platform, ITestOutputHelper
     private const int Concurrency = 16;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Invariants_Response_Includes_Posting_Count_Check()
+    {
+        var json = await platform.Ledger.GetFromJsonAsync<JsonElement>("/invariants", Ct);
+        Assert.True(json.GetProperty("incorrectPostingCounts").GetInt64() >= 0);
+    }
 
     [Fact]
     public async Task Money_Adds_Up_Across_Services_Under_Concurrent_Load()
@@ -235,7 +243,9 @@ public sealed class MoneyAddsUpTests(PlatformFixture platform, ITestOutputHelper
             await ScalarAsync(platform.LedgerDb, "SELECT coalesce(sum(balance), 0)::bigint FROM accounts WHERE id LIKE 'clearing:%'"));
 
         // 5. And the ledger's own invariants: the check the load ladder prints after every step.
-        var invariants = await platform.Ledger.GetFromJsonAsync<LedgerInvariants>("/invariants", Ct);
+        var json = await platform.Ledger.GetFromJsonAsync<JsonElement>("/invariants", Ct);
+        Assert.Equal(0, json.GetProperty("incorrectPostingCounts").GetInt64());
+        var invariants = json.Deserialize<LedgerInvariants>(JsonSerializerOptions.Web);
         Assert.NotNull(invariants);
         Assert.True(invariants.Ok, invariants.ToString());
         Assert.Equal(captured, invariants.Payments);

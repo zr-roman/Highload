@@ -2,10 +2,10 @@ using Npgsql;
 
 namespace Ledger.Service.Ledger;
 
-public sealed record LedgerInvariants(long UnbalancedPayments, long MismatchedAccounts, long TotalBalance, long Payments)
+public sealed record LedgerInvariants(long UnbalancedPayments, long MismatchedAccounts, long TotalBalance, long Payments, long IncorrectPostingCounts)
 {
     /// <summary>Money neither appeared nor disappeared.</summary>
-    public bool Ok => UnbalancedPayments == 0 && MismatchedAccounts == 0 && TotalBalance == 0;
+    public bool Ok => UnbalancedPayments == 0 && MismatchedAccounts == 0 && TotalBalance == 0 && IncorrectPostingCounts == 0;
 }
 
 public sealed class LedgerQueries(NpgsqlDataSource dataSource)
@@ -28,7 +28,7 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
     }
 
     /// <summary>
-    /// The three checks from bench/ledger-check.sql. One statement sees one snapshot,
+    /// The checks use one statement and see one snapshot,
     /// so the checks agree with each other even while batches are being written.
     /// The statement reads every posting, so it gets slower as the ledger grows.
     /// </summary>
@@ -43,16 +43,22 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
             await timeout.ExecuteNonQueryAsync(cancellationToken);
 
         await using var command = new NpgsqlCommand("""
+            WITH per_payment AS MATERIALIZED (
+                SELECT payment_id, count(*) AS posting_count, sum(amount) AS total
+                FROM postings GROUP BY payment_id
+            )
             SELECT
-                (SELECT count(*)
-                 FROM (SELECT payment_id FROM postings GROUP BY payment_id HAVING sum(amount) <> 0) AS t),
+                (SELECT count(*) FROM per_payment WHERE total <> 0),
                 (SELECT count(*)
                  FROM accounts AS a
                  LEFT JOIN (SELECT account_id, sum(amount) AS total FROM postings GROUP BY account_id) AS p
                         ON p.account_id = a.id
                  WHERE a.balance <> coalesce(p.total, 0)),
                 (SELECT coalesce(sum(balance), 0)::bigint FROM accounts),
-                (SELECT count(*) FROM processed_payments)
+                (SELECT count(*) FROM processed_payments),
+                (SELECT count(*) FROM processed_payments AS processed
+                 LEFT JOIN per_payment AS payment ON payment.payment_id = processed.payment_id
+                 WHERE coalesce(payment.posting_count, 0) <> 3)
             """, connection, transaction);
 
         // The client has a limit of its own: Npgsql gives up after CommandTimeout, 30 s by default, whatever
@@ -63,6 +69,6 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
         await reader.ReadAsync(cancellationToken);
 
         // Nothing to commit: the transaction only scopes SET LOCAL and is rolled back when disposed.
-        return new LedgerInvariants(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+        return new LedgerInvariants(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4));
     }
 }

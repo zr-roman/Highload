@@ -205,6 +205,7 @@ export interface LedgerInvariants {
   unbalancedPayments: number;
   mismatchedAccounts: number;
   totalBalance: number;
+  incorrectPostingCounts?: number;
 }
 
 // The check reads the whole journal and may take minutes on a big one (LedgerDiagnostics says so).
@@ -218,6 +219,7 @@ export async function getLedgerInvariants(signal: AbortSignal): Promise<LedgerIn
   });
   if (
     typeof snapshot?.ok !== "boolean" ||
+    (snapshot.incorrectPostingCounts !== undefined && !Number.isSafeInteger(snapshot.incorrectPostingCounts)) ||
     ![snapshot.payments, snapshot.unbalancedPayments, snapshot.mismatchedAccounts, snapshot.totalBalance].every(
       Number.isSafeInteger,
     )
