@@ -63,15 +63,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - name: Install isolated lint tools
-        id: lint_tools
-        continue-on-error: true
         run: npm run lint:setup
-      - if: steps.lint_tools.outcome == 'success'
-        continue-on-error: true
-        run: npm run lint:eslint
-      - if: steps.lint_tools.outcome == 'success'
-        continue-on-error: true
-        run: npm run format:check
+      - run: npm run lint:eslint
+      - run: npm run format:check
       - name: Test frontend with coverage
         shell: pwsh
         working-directory: .

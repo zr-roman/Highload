@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -16,7 +17,9 @@ func NewHandler(b *Bank) http.Handler {
 	mux.HandleFunc("GET /v1/authorizations/{paymentId}", b.handleGet)
 	mux.HandleFunc("POST /v1/authorizations/{paymentId}/void", b.handleVoid)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok"))
+		if _, err := w.Write([]byte("ok")); err != nil {
+			slog.Warn("failed to write health response", "error", err)
+		}
 	})
 	return mux
 }
@@ -168,7 +171,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v) // an error here means the client is gone; nothing to do about it
+	// The status is already sent, so it cannot be changed if the response body fails.
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Warn("failed to write JSON response", "error", err)
+	}
 }
 
 type errorResponse struct {

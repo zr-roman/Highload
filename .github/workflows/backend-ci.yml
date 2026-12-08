@@ -67,7 +67,6 @@ jobs:
           dotnet-version: 10.0.x
       # Testcontainers starts Postgres, Kafka and Redis in the Docker of the runner, as on the laptop.
       - name: Check C# formatting
-        continue-on-error: true
         run: dotnet format whitespace payments-platform.slnx --verify-no-changes --include src tests
       - name: Test .NET and merge coverage
         shell: pwsh
@@ -95,7 +94,6 @@ jobs:
           cache: false # standard library only: nothing to cache
       - run: go vet ./...
       - name: Run golangci-lint
-        continue-on-error: true
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.5.0
