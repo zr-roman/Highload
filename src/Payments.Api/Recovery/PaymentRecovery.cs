@@ -121,6 +121,9 @@ public sealed class PaymentRecovery(
 
         try
         {
+            if (settings.DrillPaymentId is { } target && target != Guid.Empty && payment.Id == target)
+                throw new InvalidOperationException($"Recovery drill: simulated failure for payment {payment.Id}");
+
             var result = await saga.ContinueAsync(payment, cancellationToken);
 
             switch (result.Step)

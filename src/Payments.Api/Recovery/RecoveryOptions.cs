@@ -2,6 +2,16 @@
 
 public sealed class RecoveryOptions
 {
+    /// <summary>Target of the recovery drill. The application binds this only in the RecoveryDrill environment.</summary>
+    public Guid? DrillPaymentId { get; set; }
+
+    /// <summary>Disable injected failures outside the explicitly selected drill environment.</summary>
+    public void RestrictDrill(string environmentName)
+    {
+        if (!string.Equals(environmentName, "RecoveryDrill", StringComparison.OrdinalIgnoreCase))
+            DrillPaymentId = null;
+    }
+
     /// <summary>Пауза между проходами, когда батч пришёл неполным (зависших платежей больше нет).
     /// Полный батч → следующий берётся сразу.</summary>
     public TimeSpan Interval { get; set; } = TimeSpan.FromSeconds(10);

@@ -43,6 +43,8 @@ var msg = $"StaleAfter must be more than twice the longest saga of a request ({s
 
 builder.Services.AddOptions<RecoveryOptions>()
     .Bind(builder.Configuration.GetSection("Recovery"))
+    // A drill fault must never be enabled by configuration in ordinary environments.
+    .PostConfigure(o => o.RestrictDrill(builder.Environment.EnvironmentName))
     .Validate(o => o.Interval > TimeSpan.Zero && o.BatchSize > 0 && o.MaxParallelism > 0,
         "Recovery: Interval, BatchSize and MaxParallelism must be positive")
     .Validate(recoveryOptions => recoveryOptions.StaleAfter > 2 * sagaTimeout, msg)

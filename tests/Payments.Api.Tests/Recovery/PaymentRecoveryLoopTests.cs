@@ -125,6 +125,70 @@ public sealed class PaymentRecoveryLoopTests(PostgresFixture db) : IAsyncLifetim
     }
 
     [Fact]
+    public async Task Drill_Fails_Only_The_Selected_Payment()
+    {
+        var target = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
+        var healthy = await db.InsertPaymentAsync(TimeSpan.FromSeconds(40), cancellationToken: Ct);
+        bank.Answer(healthy, AcquirerOutcome.Approved);
+
+        await using var host = await RecoveryHost.StartAsync(db, bank, time, batchSize: 2, cancellationToken: Ct, drillPaymentId: target);
+        await Eventually.WaitUntilAsync(async () => await db.GetStatusAsync(healthy, Ct) == "captured");
+        await Eventually.WaitUntilAsync(async () =>
+        {
+            await using var command = db.DataSource.CreateCommand("SELECT recovery_attempts FROM pending_payments WHERE id = $1");
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = target });
+            return (int)(await command.ExecuteScalarAsync(Ct))! == 1;
+        });
+        Assert.Equal(0, bank.LookupsFor(target));
+        Assert.Equal("created", await db.GetStatusAsync(target, Ct));
+    }
+
+    [Fact]
+    public async Task Recovery_Isolates_Repeated_Failure_And_Processes_Payment_After_Review()
+    {
+        var failing = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
+        var healthy = await db.InsertPaymentAsync(TimeSpan.FromSeconds(40), cancellationToken: Ct);
+        bank.Answer(failing, AcquirerOutcome.Approved);
+        bank.Answer(healthy, AcquirerOutcome.Approved);
+
+        await using var host = await RecoveryHost.StartAsync(db, bank, time, batchSize: 2, drillPaymentId: failing, cancellationToken: Ct);
+        await Eventually.WaitUntilAsync(async () => await db.GetStatusAsync(healthy, Ct) == "captured");
+
+        var store = new PaymentStore(db.DataSource);
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            var expected = attempt;
+            await host.AdvanceUntilAsync(async () =>
+            {
+                await using var count = db.DataSource.CreateCommand("SELECT recovery_attempts FROM pending_payments WHERE id = $1");
+                count.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = failing });
+                return (int)(await count.ExecuteScalarAsync(Ct))! >= expected;
+            });
+
+            if (attempt < 5)
+            {
+                await using var due = db.DataSource.CreateCommand("UPDATE pending_payments SET retry_after = now() - interval '1 second' WHERE id = $1");
+                due.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = failing });
+                await due.ExecuteNonQueryAsync(Ct);
+            }
+        }
+
+        Assert.Equal(1, await store.CountRecoveryManualReviewAsync(Ct));
+        Assert.Equal("created", await db.GetStatusAsync(failing, Ct));
+        Assert.Equal(0, bank.LookupsFor(failing));
+
+        // A new process without the drill setting models disabling it in the Deployment.
+        await host.DisposeAsync();
+        await using var retry = db.DataSource.CreateCommand("UPDATE pending_payments SET recovery_attempts = 0, retry_after = NULL, manual_review = false WHERE id = $1");
+        retry.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = failing });
+        await retry.ExecuteNonQueryAsync(Ct);
+        await using var normalHost = await RecoveryHost.StartAsync(db, bank, new FakeTimeProvider(), cancellationToken: Ct);
+        await Eventually.WaitUntilAsync(async () => await db.GetStatusAsync(failing, Ct) == "captured");
+        Assert.Equal(1, bank.LookupsFor(failing));
+        Assert.Equal(0, await store.CountRecoveryManualReviewAsync(Ct));
+    }
+
+    [Fact]
     public async Task Only_The_Leader_Asks_The_Bank()
     {
         var id = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
