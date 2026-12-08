@@ -148,14 +148,19 @@ try {
     $ledger = Sql "SELECT (SELECT count(*) FROM postings WHERE payment_id='$id') || '|' || (SELECT count(*) FROM processed_payments WHERE payment_id='$id')" 'ledger'
     if ($ledger -ne '0|0') { throw "Для отклонённого платежа обнаружены записи Ledger: $ledger." }
     Note 'На момент проверки проводок и отметки обработки Ledger для платежа нет.'
-    $deadline = [DateTime]::UtcNow.AddMinutes(3)
+    # OTLP series for the previous pods remain queryable for up to five minutes after a rollout.
+    # The alert takes their last non-zero value into account until they become stale.
+    $deadline = [DateTime]::UtcNow.AddMinutes(8)
     do {
         $alert = @(Prom $promPort 'ALERTS{alertname="PaymentsRecoveryManualReview",alertstate="firing"}')
         $values = @(Prom $promPort 'payments_recovery_manual_review')
         if ($alert.Count -eq 0 -and $values.Count -gt 0 -and @($values | Where-Object { [double]$_.value[1] -ne 0 }).Count -eq 0) { break }
         Start-Sleep -Seconds 5
     } while ([DateTime]::UtcNow -lt $deadline)
-    if ($alert.Count -ne 0 -or $values.Count -eq 0 -or @($values | Where-Object { [double]$_.value[1] -ne 0 }).Count -ne 0) { throw 'Алерт не погас или метрика отсутствует.' }
+    if ($alert.Count -ne 0 -or $values.Count -eq 0 -or @($values | Where-Object { [double]$_.value[1] -ne 0 }).Count -ne 0) {
+        $details = ($values | ForEach-Object { "$($_.metric.instance)=$($_.value[1])" }) -join ', '
+        throw "Алерт не погас или метрика отсутствует: активных рядов алерта $($alert.Count), значения метрики [$details]."
+    }
     Note 'Платёж завершён: declined. Алерт погас.'
     $result = 0
 } catch {
