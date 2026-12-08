@@ -61,7 +61,7 @@ images:
     newTag: cea9494d03a0
     newName: ghcr.io/zr-roman/payments-api
   - name: ledger-service
-    newTag: 3310bd33ff15
+    newTag: 29fd8e5c59b4
     newName: ghcr.io/zr-roman/ledger-service
   - name: history-service
     newTag: 76ceaaad7814
