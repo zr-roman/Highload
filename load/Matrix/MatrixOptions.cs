@@ -43,7 +43,7 @@ public sealed record MatrixOptions(
           dotnet run --project load\Matrix -c Release -- --fresh --runs 3 --repeats 1 --hot-quota 1000 --bank-fails-hot
           dotnet run --project load\Matrix -c Release -- --fresh --runs 1,3 --repeats 1 --duration 60 --hot-quota 1000 --ledger-batch 1 --ledgers 2
           dotnet run --project load\Matrix -c Release -- --fresh --prefill 5000000 --stale-index off --runs 1,4 --repeats 3
-          dotnet run --project load\Matrix -c Release -- --fresh --runs 1,4 --repeats 3 --antifraud
+          dotnet run --project load\Matrix -c Release -- --fresh --runs 1,4 --repeats 3 --antifraud --antifraud-velocity 1000000
 
           --rate N        override payments/s for run 3 only, including warm-up up to 1000/s
           --runs 1,2,...  the runs of the matrix to do (default: all six)
