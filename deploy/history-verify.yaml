@@ -10,6 +10,8 @@ metadata:
   labels:
     app.kubernetes.io/name: history-backfill
 spec:
+  # One attempt: a failed verification is a result to read, not something to repeat six times.
+  backoffLimit: 0
   template:
     metadata:
       labels:
@@ -31,7 +33,7 @@ spec:
                   name: pg-app
                   key: password
             - name: ConnectionStrings__Payments
-              value: Host=pg-rw;Port=5432;Database=payments;Username=app;Password=$(PG_PASSWORD);Maximum Pool Size=1;Timeout=3;Command Timeout=30
+              value: Host=pg-rw;Port=5432;Database=payments;Username=app;Password=$(PG_PASSWORD);Maximum Pool Size=2;Timeout=3;Command Timeout=30
             - name: ConnectionStrings__History
               value: mongodb://mongodb:27017/?serverSelectionTimeoutMS=5000&socketTimeoutMS=10000
             # A row without a document waits this long for the consumer before it counts as lost.
