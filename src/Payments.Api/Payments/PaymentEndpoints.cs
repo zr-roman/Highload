@@ -1,4 +1,5 @@
 using Contracts;
+using System.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Payments.Api.RateLimiting;
 using Payments.Api.Telemetry;
@@ -44,6 +45,8 @@ public static class PaymentEndpoints
         if (!await store.TryInsertAsync(payment, cancellationToken))
             return await ReplayAsync(store, payment, metrics, cancellationToken);
 
+        Activity.Current?.SetTag("payment.id", payment.Id.ToString());
+
         // Step 2. The saga: the bank, the antifraud, then capture or void. No database transaction is open while they
         // answer (experiment 2: a waiting transaction holds back vacuum). From this point on the request's
         // cancellation token is not used: if the client disconnects after the bank approved, the result must still be
@@ -68,6 +71,8 @@ public static class PaymentEndpoints
         if (existing is null)
             return Results.Problem("The payment for this Idempotency-Key was not found, retry the request.",
                 statusCode: StatusCodes.Status409Conflict);
+
+        Activity.Current?.SetTag("payment.id", existing.Id.ToString());
 
         if (existing.RequestHash != attempted.RequestHash)
             return Results.Problem("This Idempotency-Key was already used with a different request.",
