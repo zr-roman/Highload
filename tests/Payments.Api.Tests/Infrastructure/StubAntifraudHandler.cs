@@ -26,6 +26,16 @@ public sealed class StubAntifraudHandler : HttpMessageHandler
             Content = JsonContent.Create(new { paymentId = Guid.Empty, decision, score, reasons = reasons ?? [], modelVersion }),
         }));
 
+    /// <summary>A delayed response, for testing the boundary between timeouts and contract validation.</summary>
+    public StubAntifraudHandler DecideAfter(TimeSpan delay, string decision) => Then(async cancellationToken =>
+    {
+        await Task.Delay(delay, cancellationToken);
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = JsonContent.Create(new { paymentId = Guid.Empty, decision, score = 0, reasons = Array.Empty<string>(), modelVersion = "rules-2" }),
+        };
+    });
+
     /// <summary>A status with an error body, as the service sends it: 400, 500, 503...</summary>
     public StubAntifraudHandler Status(HttpStatusCode status) =>
         Then(_ => Task.FromResult(new HttpResponseMessage(status) { Content = JsonContent.Create(new { error = "stub" }) }));

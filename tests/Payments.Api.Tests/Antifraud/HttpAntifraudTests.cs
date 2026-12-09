@@ -141,8 +141,23 @@ public sealed class HttpAntifraudTests : IDisposable
     {
         antifraud.Decide("review");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Antifraud.CheckAsync(NewPayment(), Ct));
+        // Contract validation is not a timeout test. A cold pipeline on a loaded runner can otherwise time out
+        // before the stub responds, returning Unknown instead of reaching the contract check.
+        using var contractHost = new AntifraudHost(antifraud, bank, relaxedTimeouts: true);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => contractHost.Antifraud.CheckAsync(NewPayment(), Ct));
         Assert.Single(antifraud.Requests);
+    }
+
+    [Fact]
+    public async Task Slow_Invalid_Decision_Is_Unknown_On_Timeout_But_Rejected_When_Received()
+    {
+        antifraud.DecideAfter(TimeSpan.FromMilliseconds(250), "review");
+        Assert.Equal(AntifraudOutcome.Unknown, (await host.Antifraud.CheckAsync(NewPayment(), Ct)).Outcome);
+
+        var slowerAntifraud = new StubAntifraudHandler().DecideAfter(TimeSpan.FromMilliseconds(250), "review");
+        using var contractHost = new AntifraudHost(slowerAntifraud, new StubBankHandler(), relaxedTimeouts: true);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => contractHost.Antifraud.CheckAsync(NewPayment(), Ct));
+        Assert.Single(slowerAntifraud.Requests);
     }
 
     [Fact]

@@ -21,7 +21,7 @@ public sealed class AntifraudHost : IDisposable
 
     private readonly ServiceProvider services;
 
-    public AntifraudHost(StubAntifraudHandler antifraud, StubBankHandler bank)
+    public AntifraudHost(StubAntifraudHandler antifraud, StubBankHandler bank, bool relaxedTimeouts = false)
     {
         // appsettings.json of Payments.Api is copied next to the tests, with the project reference.
         var configuration = new ConfigurationBuilder()
@@ -31,7 +31,9 @@ public sealed class AntifraudHost : IDisposable
             {
                 [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:TokensPerSecond"] = LargeMerchantQuota.ToString(CultureInfo.InvariantCulture),
                 [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:Burst"] = "2000",
-            })
+                ["Antifraud:Resilience:AttemptTimeout:Timeout"] = relaxedTimeouts ? "00:00:02" : null,
+                ["Antifraud:Resilience:TotalRequestTimeout:Timeout"] = relaxedTimeouts ? "00:00:05" : null,
+            }.Where(pair => pair.Value is not null))
             .Build();
 
         var section = configuration.GetSection("Antifraud");
