@@ -110,7 +110,7 @@ public sealed class HistoryVerificationTests(MongoFixture mongo)
         Assert.Empty(HistoryVerification.Differences(row, cut));
 
         var other = row with { Amount = 1001, Fee = null, Status = "voided", CreatedAt = created.AddTicks(10) };
-        Assert.Equal(new[] { "amount", "fee", "status", "createdAt" }, HistoryVerification.Differences(row, other).ToArray());
+        Assert.Equal("amount, fee, status, createdAt", string.Join(", ", HistoryVerification.Differences(row, other)));
     }
 
     private static FilterDefinition<BsonDocument> IdFilter(Guid id) =>
