@@ -1,8 +1,8 @@
 # Smoke test of the k3d stand: one payment through the whole path, as a client sees it, in a few seconds. Ready pods
 # say only that /health/live answers: a wrong variable, a NetworkPolicy that keeps Payments.Api from the antifraud or
 # a wrong address of Redis pass "rollout status" and show only under load. Here one payment must go through the bank,
-# the antifraud and PostgreSQL (201 captured), its repeat must get the same payment, and the Ledger must get it
-# through the outbox and Kafka, with the money still adding up.
+# the antifraud and PostgreSQL (201 captured), its repeat must get the same payment, the Ledger must get it
+# through the outbox and Kafka, with the money still adding up, and History.Service must have it in MongoDB.
 #
 #   .\deploy\smoke.ps1                  # after a push of manifests, once Argo CD has applied it
 #   .\deploy\release.ps1                # runs it after the rollout
@@ -16,7 +16,9 @@ param(
     [long]$MerchantId = 999998,
     [long]$Amount = 1000,
     # How long the Ledger may take to get the payment: the outbox relay and the consumer take well under a second.
-    [int]$LedgerSeconds = 20
+    [int]$LedgerSeconds = 20,
+    # How long the history of MongoDB may take to get the payment: the outbox relay, Kafka and History.Service.
+    [int]$HistorySeconds = 20
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,5 +100,22 @@ if ($invariants.Status -ne 200 -or -not $invariants.Json.ok) {
     throw "Smoke: /invariants answered $($invariants.Status): $($invariants.Text)"
 }
 Ok "the invariants of the Ledger hold"
+
+# 6. The history: History.Service reads the same event from Kafka and writes the payment to MongoDB, so it must come
+# up in the merchant's list there (the route /history of Traefik). A payment finalised after the last backfill can
+# reach the history by this way alone: this is the check that the consumer is alive, not only the copy whole.
+$seen = $false
+$historyStarted = $clock.Elapsed
+$historyDeadline = (Get-Date).AddSeconds($HistorySeconds)
+do {
+    $page = Send GET "/history/merchants/$MerchantId/payments?status=captured&limit=20"
+    if ($page.Status -eq 200 -and ($page.Json.items | Where-Object { $_.id -eq $id })) { $seen = $true; break }
+    Start-Sleep -Milliseconds 500
+} while ((Get-Date) -lt $historyDeadline)
+if (-not $seen) {
+    throw "Smoke: after $HistorySeconds s payment $id is not in the history of merchant $MerchantId (last answer $($page.Status)). " +
+        "Is History.Service behind? kubectl -n highload logs deploy/history-service --since=2m"
+}
+Ok ("the history has it, {0:N1} s after the Ledger step" -f ($clock.Elapsed - $historyStarted).TotalSeconds)
 
 Write-Host ("Smoke passed in {0:N1} s" -f $clock.Elapsed.TotalSeconds)

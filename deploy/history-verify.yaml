@@ -1,0 +1,57 @@
+# One-off Job: compares every final payment of PostgreSQL with its document in MongoDB, both ways, and fails (exit 1)
+# on a lost, a changed or a stray document. Replace the image with the currently deployed History.Service image
+# before creation. It carries the label of history-backfill on purpose: the NetworkPolicies of the backfill
+# (history-backfill-egress, history-backfill-to-postgres, the MongoDB ingress) are the ones it needs, no more.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: history-verify-
+  namespace: highload
+  labels:
+    app.kubernetes.io/name: history-backfill
+spec:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: history-backfill
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: history-verify
+          image: history-service:dev
+          args: ["--verify"]
+          env:
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pg-app
+                  key: password
+            - name: ConnectionStrings__Payments
+              value: Host=pg-rw;Port=5432;Database=payments;Username=app;Password=$(PG_PASSWORD);Maximum Pool Size=1;Timeout=3;Command Timeout=30
+            - name: ConnectionStrings__History
+              value: mongodb://mongodb:27017/?serverSelectionTimeoutMS=5000&socketTimeoutMS=10000
+            # A row without a document waits this long for the consumer before it counts as lost.
+            - name: History__VerifySettleSeconds
+              value: "30"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
