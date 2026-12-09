@@ -2,6 +2,8 @@ using History.Service.History;
 using History.Service.Tests.Infrastructure;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using MongoDB.Driver.Core.Events;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using Testcontainers.PostgreSql;
 
@@ -96,6 +98,59 @@ public sealed class HistoryVerificationTests(MongoFixture mongo)
         Assert.True(report.Ok);
         Assert.Equal(0, report.Missing);
         Assert.Equal(FinalRows, report.Matched);
+    }
+
+    [Fact]
+    public async Task Payment_Finalised_After_Snapshot_Is_Not_Reported_As_An_Orphan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var postgres = await StartPostgresAsync(ct);
+        await using var db = NpgsqlDataSource.Create(postgres.GetConnectionString());
+        var store = await FilledStoreAsync(db, ct);
+        var firstFind = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continueFind = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var findSeen = 0;
+        var settings = MongoClientSettings.FromConnectionString(mongo.ConnectionString);
+        settings.ClusterConfigurator = cluster => cluster.Subscribe<CommandStartedEvent>(eventData =>
+        {
+            if (eventData.CommandName == "find" && Interlocked.Exchange(ref findSeen, 1) == 0)
+            {
+                firstFind.TrySetResult();
+                continueFind.Task.GetAwaiter().GetResult();
+            }
+        });
+        using var verifierClient = new MongoClient(settings);
+        var verifierStore = new HistoryStore(verifierClient, Options.Create(new HistoryOptions
+        {
+            Database = store.Payments.Database.DatabaseNamespace.DatabaseName,
+        }));
+        var verification = Task.Run(() => new HistoryVerification(db, verifierStore).RunAsync(TimeSpan.Zero, ct), ct);
+
+        try
+        {
+            // The first MongoDB read follows the first PostgreSQL read, which establishes the repeatable-read snapshot.
+            await firstFind.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            await using var change = db.CreateCommand("""
+                UPDATE payments SET status = 'declined', updated_at = '2026-01-02T00:00:00Z'
+                WHERE id = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+                """);
+            Assert.Equal(1, await change.ExecuteNonQueryAsync(ct));
+            var created = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            var final = new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero);
+            await store.WriteAsync([new PaymentDocument(NotFinal, 99, 100, null, "RUB", "declined", created, final)], ct);
+        }
+        finally
+        {
+            continueFind.TrySetResult();
+        }
+
+        var report = await verification;
+        Assert.True(report.Ok);
+        Assert.Equal(FinalRows, report.PostgresFinal);
+        Assert.Equal(FinalRows, report.Matched);
+        Assert.Equal(FinalRows + 1, report.MongoDocuments);
+        Assert.Equal(1, report.NewerThanSnapshot);
+        Assert.Equal(0, report.Orphans);
     }
 
     [Fact]

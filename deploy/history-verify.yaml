@@ -22,6 +22,25 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      # A new pod may start before its network rules are ready. Wait for PostgreSQL before the one-shot verifier
+      # starts; do not retry the verifier itself, because a mismatch is a result that must be examined.
+      initContainers:
+        - name: wait-for-postgres
+          image: ghcr.io/cloudnative-pg/postgresql:18.4-system-trixie
+          command: ["sh", "-ec", "for i in $(seq 1 30); do pg_isready -h pg-rw -p 5432 -t 3 && exit 0; sleep 2; done; exit 1"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 26
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
       containers:
         - name: history-verify
           image: history-service:dev
