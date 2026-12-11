@@ -106,7 +106,7 @@ dotnet run --project src\Payments.Api
 Оба транспорта используют один Redis, одни правила и общий лимит одновременных проверок. Для сравнения с HTTP задайте
 `$env:Antifraud__Mode = "Http"` и перезапустите только Payments.Api. `Http` — режим по умолчанию. Адрес gRPC задаётся
 через `Antifraud__GrpcAddress` (локально `http://localhost:5401`, в Kubernetes `http://antifraud:5401`).
-Для проверки через `POST /payments` запускайте банк и остальной стенд как в корневом README. Используйте новый
+Для проверки через `POST /payments` запускайте банк и остальной стенд как в [docs/running.md](../../docs/running.md). Используйте новый
 `Idempotency-Key` для каждого нового платежа. Метрика `payments.antifraud.decisions` показывает исход проверки.
 
 Контракт — [antifraud_v1.proto](antifraud/antifraud_v1.proto), метод `highload.antifraud.v1.Antifraud/CheckPayment`.

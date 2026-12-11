@@ -69,7 +69,7 @@ for ($i = 0; $i -lt $steps.Count; $i++) {
         kubectl top pods -A --sort-by=cpu | Select-Object -First 15 | Out-Host
     }
     else {
-        # The lag of every partition as the broker sees it, from the committed offsets (README, step 7):
+        # The lag of every partition as the broker sees it, from the committed offsets (docs/observability.md, section on local metrics):
         # at the end of a step it shows whether the ledger keeps up and which partition falls behind first.
         docker exec payments-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group ledger
     }

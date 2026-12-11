@@ -61,7 +61,7 @@ public static class Preflight
 
     /// <summary>
     /// In efficiency mode Windows runs Docker's relay of the Kafka port at Idle priority, and under load the relay nearly stops
-    /// (docs/load-testing.md, "Асинхронная часть"); README, step 8, checks it by hand. Returns what the report shows:
+    /// (docs/load-testing.md, "Асинхронная часть"); docs/running.md, step 8, checks it by hand. Returns what the report shows:
     /// the processes that listen on the port, with their priorities. Null: nothing was checked.
     /// </summary>
     private static async Task<string?> CheckDockerPriorityAsync(int kafkaPort)
@@ -71,7 +71,7 @@ public static class Preflight
 
         // A line "name=priority" for every process that listens on the port. Process 0 is left out: it is the System
         // Idle Process, which Windows names as the owner of a socket it does not attribute to a process, and it has no
-        // priority. The priority is read by Select-Object, as in the command of README: where Windows does not let it be
+        // priority. The priority is read by Select-Object, as in the command of docs/running.md: where Windows does not let it be
         // read, as for a process of another user, Select-Object leaves it empty instead of failing.
         // The exit code is not looked at: an error that SilentlyContinue hides, as for a process that has exited in between,
         // still makes Windows PowerShell exit with 1, and the lines of the other processes are all there. The hidden errors
@@ -87,7 +87,7 @@ public static class Preflight
 
         if (result is null)
         {
-            Console.WriteLine("Warning: powershell not found, so the priority of Docker's process is not checked (README, step 8).");
+            Console.WriteLine("Warning: powershell not found, so the priority of Docker's process is not checked (docs/running.md, step 8).");
             return null;
         }
 
@@ -101,20 +101,20 @@ public static class Preflight
         if (listeners.Count == 0)
         {
             Console.WriteLine(result.Errors.Length > 0
-                ? $"Warning: PowerShell did not tell the priority of Docker's process (README, step 8): {result.Errors.Split('\n')[0].Trim()}"
-                : $"Warning: no Windows process listens on port {kafkaPort}, so there is no priority to check (README, step 8).");
+                ? $"Warning: PowerShell did not tell the priority of Docker's process (docs/running.md, step 8): {result.Errors.Split('\n')[0].Trim()}"
+                : $"Warning: no Windows process listens on port {kafkaPort}, so there is no priority to check (docs/running.md, step 8).");
             return null;
         }
 
         if (listeners.Any(listener => listener.Priority.Length > 0 && listener.Priority != "Normal"))
             throw new MatrixException(
-                $"Port {kafkaPort} is served by {shown}, not Normal: under load the relay nearly stops (README, step 8). " +
+                $"Port {kafkaPort} is served by {shown}, not Normal: under load the relay nearly stops (docs/running.md, step 8). " +
                 "Turn off efficiency mode for it in Task Manager and start again.");
 
         var hidden = listeners.Where(listener => listener.Priority.Length == 0).Select(listener => listener.Name).ToList();
 
         if (hidden.Count > 0)
-            Console.WriteLine($"Warning: Windows does not show the priority of {string.Join(", ", hidden)} on port {kafkaPort} (README, step 8).");
+            Console.WriteLine($"Warning: Windows does not show the priority of {string.Join(", ", hidden)} on port {kafkaPort} (docs/running.md, step 8).");
         
         return shown;
     }

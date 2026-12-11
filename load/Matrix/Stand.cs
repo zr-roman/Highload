@@ -3,7 +3,7 @@
 namespace Matrix;
 
 /// <summary>
-/// The processes of the stand, started as README, step 8, says for load runs: the bank emulator with its defaults
+/// The processes of the stand, started as docs/running.md, step 8, says for load runs: the bank emulator with its defaults
 /// (or failing the hot merchant, --bank-fails-hot) and both services from the Release build with 1% of traces,
 /// each in one instance or several; with --antifraud also the antifraud service in a container (AntifraudContainer).
 /// Kafka, Redis, the dashboard and Postgres it only uses.

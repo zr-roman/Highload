@@ -13,7 +13,7 @@ namespace Matrix;
 public sealed partial class AntifraudContainer(string repository, string reports, int workers, int velocityLimit, bool grpcTrace) : IDisposable
 {
     /// <summary>
-    /// The port of the service in README, by its IPv4 address: Docker publishes it on 127.0.0.1 alone, and localhost
+    /// The port of the service in docs/running.md, by its IPv4 address: Docker publishes it on 127.0.0.1 alone, and localhost
     /// of Antifraud:BaseAddress is ::1 first, refused in 5-55 ms on Windows before .NET tries 127.0.0.1.
     /// </summary>
     public const string Url = "http://127.0.0.1:5400";
