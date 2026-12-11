@@ -2,7 +2,7 @@
 
 [![Backend CI](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml)
 
-Высоконагруженная платёжная платформа на микросервисах: приём платежа с идемпотентностью, банк и антифрод, журнал двойной записи в Ledger и история платежей. Архитектура выведена из замеров на PostgreSQL ([пять экспериментов](docs/postgres-experiments.md)) и проверена нагрузкой на одном ноутбуке ([отчёт](docs/load-testing.md)). Это учебный проект: стенд — ноутбук и локальный Kubernetes (k3d), а не продакшен.
+Высоконагруженная платёжная платформа на микросервисах: приём платежа с идемпотентностью, банк и антифрод, журнал двойной записи в Ledger и история платежей. Архитектура выведена из замеров на PostgreSQL ([пять экспериментов](docs/postgres-experiments.md)) и проверена нагрузкой на одном ноутбуке ([отчёт](docs/load-testing.md)). Стенд — ноутбук и локальный Kubernetes (k3d).
 
 ## Архитектура
 
