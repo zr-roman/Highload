@@ -2,7 +2,7 @@
 
 [![Backend CI](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml)
 
-Высоконагруженная платёжная платформа на микросервисах: приём платежа с идемпотентностью, банк и антифрод, журнал двойной записи в Ledger и история платежей. Архитектура выведена из замеров на PostgreSQL ([пять экспериментов](docs/postgres-experiments.md)) и проверена нагрузкой на одном ноутбуке ([отчёт](docs/load-testing.md)). Стенд — ноутбук и локальный Kubernetes (k3d).
+Высоконагруженная платёжная платформа на микросервисах: приём платежа с идемпотентностью, банк и антифрод, журнал двойной записи в Ledger и история платежей. Архитектура выведена из замеров на PostgreSQL ([пять экспериментов](docs/postgres-experiments.md)) и проверена нагрузкой на одном ноутбуке ([отчёт](docs/load-testing.md)). Это учебный проект: стенд — ноутбук и локальный Kubernetes (k3d), а не продакшен.
 
 ## Архитектура
 
@@ -33,7 +33,7 @@ flowchart LR
 | 3 | Горячий продавец: лимитер в Redis, квоты, свой конвейер банка, ключ с солью; хаос-тесты Ledger | готово | [stage-3](docs/stage-3.md) |
 | 4 | Антифрод на Python, сага с отменой авторизации (void) | в работе | [stage-4](docs/stage-4.md) |
 | 5 | История платежей в MongoDB (History.Service), восстановление и сверка | в работе | [stage-5](docs/stage-5.md) |
-| 6 | Уведомления продавцам на Go: вебхуки с ретраями и DLQ, на событии итогового статуса из этапа 5. | план | — |
+| 6 | Уведомления продавцам на Go: вебхуки с ретраями и DLQ, на событии итогового статуса из этапа 5. | план | [stage-6](docs/stage-6.md) |
 
 Главный результат на ноутбуке (i5-8250U, 24 ГБ): приём платежей держит 1500 в секунду с p99 = 48 мс, колено — между 1500 и 2000 ([отчёт](docs/load-testing.md)).
 
@@ -162,6 +162,6 @@ stateDiagram-v2
 | [docs/load-testing.md](docs/load-testing.md) | Нагрузочные прогоны всех этапов |
 | [docs/postgres-experiments.md](docs/postgres-experiments.md) | Пять экспериментов на PostgreSQL |
 | [docs/antifraud-grpc-plan.md](docs/antifraud-grpc-plan.md) | Сравнение HTTP и gRPC в антифроде |
-| [docs/stage-1.md](docs/stage-1.md) … [stage-5.md](docs/stage-5.md) | Что сделано и измерено на каждом этапе |
+| [docs/stage-1.md](docs/stage-1.md) … [stage-5.md](docs/stage-5.md), [stage-6.md](docs/stage-6.md) | Что сделано и измерено на каждом этапе; для этапа 6 — план |
 
 Новый этап: одна строка в таблицу «Этапы» и ссылка на документ этапа. Остальное — в `docs/`.
