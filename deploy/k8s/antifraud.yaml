@@ -55,6 +55,20 @@ spec:
           image: antifraud:dev
           imagePullPolicy: IfNotPresent
           env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4317
+            - name: OTEL_SERVICE_NAME
+              value: antifraud
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.instance.id=$(POD_NAME)
+            - name: OTEL_TRACES_SAMPLER
+              value: parentbased_traceidratio
+            - name: OTEL_TRACES_SAMPLER_ARG
+              value: "0.01"
             - name: ANTIFRAUD_GRPC_BIND
               value: "0.0.0.0:5401"
             # The Sentinels say which copy of Redis is the master now (redis.yaml); ANTIFRAUD_REDIS_URL, a single

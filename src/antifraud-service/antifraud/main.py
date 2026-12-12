@@ -12,7 +12,7 @@ from redis.asyncio.sentinel import Sentinel
 from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
 
-from antifraud import bench
+from antifraud import bench, telemetry
 from antifraud.admission import AdmissionLimit, CheckCapacity
 from antifraud.checker import check_payment
 from antifraud.models import CheckRequest, CheckResponse
@@ -24,15 +24,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # One settings object and one Redis connection pool per worker process, created at startup.
     settings = Settings.from_env()
     app.state.settings = settings
-    async with connect_redis(settings) as redis, AsyncExitStack() as stack:
-        app.state.redis = redis
-        if bench.enabled:
-            await stack.enter_async_context(bench.monitor())
-        if settings.grpc_bind:
-            from antifraud.grpc_service import grpc_listener
+    telemetry.start()
+    try:
+        async with connect_redis(settings) as redis, AsyncExitStack() as stack:
+            app.state.redis = redis
+            if bench.enabled:
+                await stack.enter_async_context(bench.monitor())
+            if settings.grpc_bind:
+                from antifraud.grpc_service import grpc_listener
 
-            await stack.enter_async_context(grpc_listener(settings.grpc_bind, redis, settings, app.state.capacity))
-        yield
+                await stack.enter_async_context(grpc_listener(settings.grpc_bind, redis, settings, app.state.capacity))
+            yield
+    finally:
+        telemetry.stop()
 
 
 # Never a retry: a Redis that does not answer in time is down for this check, and its 503 must come at once. Since
@@ -120,6 +124,7 @@ async def redis_unavailable(request: Request, exc: RedisError) -> JSONResponse:
     # Without Redis there is neither the stored decision nor the counter, so no answer can be trusted.
     # 503 means "outcome unknown" to Payments.Api, which then follows its own rule for an unavailable antifraud.
     # Timeouts and refused connections are both RedisError subclasses.
+    telemetry.current.failures.add(1, {"transport": "http", "reason": "redis"})
     return error_response(503, "redis unavailable")
 
 

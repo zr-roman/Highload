@@ -123,6 +123,19 @@ uv run ruff format .
 
 Тестам не нужен запущенный Redis: вместо него — fakeredis, Redis в памяти с тем же API. Lua-скрипты он выполняет через lupa — её ставит `fakeredis[lua]` из dev-зависимостей.
 
+## Телеметрия
+
+Если задан `OTEL_EXPORTER_OTLP_ENDPOINT`, каждый процесс отправляет метрики и спаны по OTLP/gRPC. Без этой переменной экспорт выключен. В Kubernetes адрес коллектора и имя сервиса заданы в Deployment, имя пода передаётся как `service.instance.id`. Для локального запуска рядом с Compose dashboard в PowerShell:
+
+```powershell
+$env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4317"
+$env:OTEL_SERVICE_NAME = "antifraud"
+```
+
+`antifraud.checks` и `antifraud.check.duration` учитывают входящие проверки по транспорту и исходу обработки, `antifraud.decisions` — возвращённые решения `allow` и `deny`, `antifraud.failures` — перегрузку и ошибки Redis. Метки не содержат ID платежей и продавцов. Счётчики учитывают вызовы, включая повторы одного платежа. Спан `antifraud.check` наследует W3C `traceparent` из HTTP или gRPC, а вложенные спаны `redis.decision.get`, `redis.decision.set` и `redis.velocity` показывают время Redis. `/healthz` не создаёт спан проверки. Корневые трассы выбираются с вероятностью `OTEL_TRACES_SAMPLER_ARG` (по умолчанию 0,01); решение родительской трассы сохраняется. При недоступности коллектора проверки продолжают работать, однако телеметрия может потеряться.
+
+В Aspire Dashboard откройте `http://localhost:18888`, раздел Metrics, источник `antifraud`; в Traces найдите `antifraud.check` или идентификатор родительского запроса. На Kubernetes-стенде данные также проходят через существующий OpenTelemetry Collector в Prometheus. Сбор и влияние телеметрии на нагрузку зависят от конфигурации стенда и требуют отдельного измерения.
+
 ## Структура
 
 - `antifraud/main.py` — приложение FastAPI, маршруты, Redis и настройки на старте процесса, ответы 400 и 503.
@@ -140,5 +153,5 @@ uv run ruff format .
 ## Что дальше
 
 1. Замер k6: p99 не больше 20 мс при 1000 RPS.
-2. Телеметрия OpenTelemetry в тот же дашборд.
+2. Сравнить нагрузку с телеметрией и без неё, проверить данные в Prometheus после выкатки.
 3. Модель поверх правил — отдельным этапом.

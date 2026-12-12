@@ -17,7 +17,7 @@ other — within the 20 ms Redis timeout and well within the 50 ms attempt of Pa
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from antifraud import bench
+from antifraud import bench, telemetry
 
 CHECKS_PATH = "/v1/checks"
 
@@ -54,16 +54,25 @@ class AdmissionLimit:
             await self.app(scope, receive, send)  # /healthz must answer even when the checks are full
             return
 
-        if bench.enabled:
-            with bench.measure("http"):
-                await self._check(scope, receive, send)
-        else:
-            await self._check(scope, receive, send)
+        carrier = {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope["headers"]}
+        with telemetry.current.check("http", carrier) as result:
+
+            async def capture(message):
+                if message["type"] == "http.response.start":
+                    result["outcome"] = "success" if message["status"] < 400 else f"http_{message['status']}"
+                await send(message)
+
+            if bench.enabled:
+                with bench.measure("http"):
+                    await self._check(scope, receive, capture)
+            else:
+                await self._check(scope, receive, capture)
 
     async def _check(self, scope: Scope, receive: Receive, send: Send) -> None:
         settings = getattr(scope["app"].state, "settings", None)
         limit = settings.max_in_flight if settings else 0
         if not self.capacity.try_enter(limit):
+            telemetry.current.failures.add(1, {"transport": "http", "reason": "overloaded"})
             response = JSONResponse(status_code=503, content={"error": "overloaded"})
             await response(scope, receive, send)
             return

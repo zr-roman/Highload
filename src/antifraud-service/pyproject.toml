@@ -9,6 +9,8 @@ dependencies = [
     "grpcio-tools>=1.85",
     "uvicorn[standard]>=0.32",
     "redis>=5.2",
+    "opentelemetry-sdk>=1.30",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.30",
 ]
 
 [dependency-groups]

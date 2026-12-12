@@ -11,7 +11,7 @@ from google.protobuf import timestamp_pb2
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from antifraud import bench
+from antifraud import bench, telemetry
 from antifraud.admission import CheckCapacity
 from antifraud.checker import check_payment
 from antifraud.models import CheckRequest, Decision, MerchantClass
@@ -33,6 +33,17 @@ class AntifraudService(services.AntifraudServicer):
         self.capacity = capacity
 
     async def CheckPayment(self, request, context: grpc.aio.ServicerContext):
+        carrier = {item.key: item.value for item in context.invocation_metadata() if isinstance(item.value, str)}
+        with telemetry.current.check("grpc", carrier) as result:
+            try:
+                reply = await self._instrumented_check(request, context)
+                result["outcome"] = "success"
+                return reply
+            except BaseException:
+                result["outcome"] = "error"
+                raise
+
+    async def _instrumented_check(self, request, context):
         trace_id = next((item.value for item in context.invocation_metadata() if item.key == "x-matrix-attempt"), None)
         if trace_id and os.getenv("MATRIX_GRPC_TRACE") == "1":
             start = time.perf_counter_ns()
@@ -49,6 +60,7 @@ class AntifraudService(services.AntifraudServicer):
 
     async def _check(self, request, context):
         if not self.capacity.try_enter(self.settings.max_in_flight):
+            telemetry.current.failures.add(1, {"transport": "grpc", "reason": "overloaded"})
             await context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "overloaded")
         try:
             try:
@@ -76,6 +88,7 @@ class AntifraudService(services.AntifraudServicer):
                 model_version=result.model_version,
             )
         except RedisError:
+            telemetry.current.failures.add(1, {"transport": "grpc", "reason": "redis"})
             await context.abort(grpc.StatusCode.UNAVAILABLE, "redis unavailable")
         finally:
             self.capacity.leave()

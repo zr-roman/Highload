@@ -2,6 +2,7 @@ from uuid import UUID
 
 from redis.asyncio import Redis
 
+from antifraud import telemetry
 from antifraud.models import CheckRequest, CheckResponse, Decision
 from antifraud.settings import Settings
 from antifraud.velocity import count_payment, velocity_limit
@@ -19,24 +20,34 @@ async def check_payment(request: CheckRequest, redis: Redis, settings: Settings)
 
     # A repeat after a timeout gets the stored decision as is: the rules do not run again,
     # so a payment is never counted twice and never decided differently.
-    stored = await redis.get(key)
+    with telemetry.current.tracer.start_as_current_span("redis.decision.get"):
+        stored = await redis.get(key)
     if stored is not None:
-        return CheckResponse.model_validate_json(stored)
+        return record_decision(CheckResponse.model_validate_json(stored))
 
     decision = await evaluate_rules(request, redis, settings)
 
     # NX: only the first decision is stored. If a concurrent request for the same payment stored first,
     # its decision wins, and both callers get the same answer.
-    if await redis.set(key, decision.model_dump_json(by_alias=True), nx=True, ex=settings.decision_ttl_seconds):
-        return decision
+    with telemetry.current.tracer.start_as_current_span("redis.decision.set"):
+        saved = await redis.set(key, decision.model_dump_json(by_alias=True), nx=True, ex=settings.decision_ttl_seconds)
+    if saved:
+        return record_decision(decision)
 
-    stored = await redis.get(key)
+    with telemetry.current.tracer.start_as_current_span("redis.decision.get"):
+        stored = await redis.get(key)
     # None only if the winner's key is already gone (expired or deleted); then there is nothing to agree with.
-    return CheckResponse.model_validate_json(stored) if stored is not None else decision
+    return record_decision(CheckResponse.model_validate_json(stored) if stored is not None else decision)
+
+
+def record_decision(decision: CheckResponse) -> CheckResponse:
+    telemetry.current.decisions.add(1, {"decision": decision.decision.value})
+    return decision
 
 
 async def evaluate_rules(request: CheckRequest, redis: Redis, settings: Settings) -> CheckResponse:
-    number_in_window = await count_payment(request, redis, settings)
+    with telemetry.current.tracer.start_as_current_span("redis.velocity"):
+        number_in_window = await count_payment(request, redis, settings)
 
     # The rules are hard limits, so the score is 0 or 1; a model will give values in between.
     if number_in_window > velocity_limit(request, settings):
