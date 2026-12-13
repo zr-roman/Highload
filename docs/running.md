@@ -40,7 +40,7 @@
    dotnet run --project src\Payments.Api
    dotnet run --project src\History.Service
    ```
-   Таблицы, индексы и топики Kafka сервисы создают сами при старте. History.Service (порт 5500, этап 5, в работе) читает `payments.captured` и `payments.finalized` своей группой `history` и пишет историю платежей в MongoDB из `docker compose`; его готовность — `/health/ready`, она проверяет MongoDB. Без него платежи и журнал работают как прежде: история просто отстаёт, а после его старта догоняет из Kafka.
+   Таблицы, индексы и топики Kafka сервисы создают сами при старте. History.Service (порт 5500, этап 5) читает `payments.captured` и `payments.finalized` своей группой `history` и пишет историю платежей в MongoDB из `docker compose`; его готовность — `/health/ready`, она проверяет MongoDB. Без него платежи и журнал работают как прежде: история просто отстаёт, а после его старта догоняет из Kafka.
 
    История платежей продавца, восстановление (`--backfill`) и сверка (`--verify`) — в [docs/history-service.md](history-service.md).
 

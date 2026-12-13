@@ -1,6 +1,6 @@
 # History.Service: история платежей, восстановление и сверка
 
-Этап 5, в работе. Сервис читает `payments.captured` и `payments.finalized` своей группой `history` и пишет историю платежей в MongoDB. Запуск — [docs/running.md](running.md), шаг 5; что сделано и что измерено на этапе — [stage-5.md](stage-5.md).
+Этап 5: функциональный объём готов для учебного стенда, нагрузочные проверки открыты. Сервис читает `payments.captured` и `payments.finalized` своей группой `history` и пишет историю платежей в MongoDB. Запуск — [docs/running.md](running.md), шаг 5; что сделано и что измерено на этапе — [stage-5.md](stage-5.md).
 
 ## API
 
