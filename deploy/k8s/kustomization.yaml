@@ -70,7 +70,7 @@ images:
     newTag: e4cee98da70e
     newName: ghcr.io/zr-roman/bank-emulator
   - name: antifraud
-    newTag: 2cf7186b8763
+    newTag: 767510a1ef3a
     newName: ghcr.io/zr-roman/antifraud
   - name: frontend
     newTag: e4cee98da70e
