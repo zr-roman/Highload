@@ -1,0 +1,74 @@
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestConfigAddress(t *testing.T) {
+	for _, tc := range []struct {
+		addr string
+		ok   bool
+	}{
+		{":5500", true}, {"127.0.0.1:5500", true}, {"[::1]:5500", true},
+		{"", false}, {":0", false}, {":65536", false}, {":http", false}, {":+5500", false},
+		{"localhost", false}, {"http://localhost:5500", false}, {"bad host:5500", false},
+	} {
+		t.Run(tc.addr, func(t *testing.T) {
+			t.Setenv("WEBHOOK_ADDR", tc.addr)
+			_, err := configFromEnv()
+			if (err == nil) != tc.ok {
+				t.Fatalf("configFromEnv(%q) error = %v", tc.addr, err)
+			}
+		})
+	}
+}
+
+func TestHealthz(t *testing.T) {
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{{"GET", "/healthz", http.StatusOK}, {"POST", "/healthz", http.StatusMethodNotAllowed}, {"GET", "/", http.StatusNotFound}} {
+		w := httptest.NewRecorder()
+		handler().ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.status {
+			t.Errorf("%s %s: got %d, want %d", tc.method, tc.path, w.Code, tc.status)
+		}
+		if tc.status == http.StatusOK && w.Body.String() != "ok" {
+			t.Errorf("health body = %q", w.Body.String())
+		}
+	}
+}
+
+func TestServeStopsOnCancellation(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	server := &http.Server{Handler: handler(), ReadHeaderTimeout: time.Second}
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, server, listener, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	client := &http.Client{Timeout: 3 * time.Second}
+	response, err := client.Get("http://" + listener.Addr().String() + "/healthz")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("server did not stop")
+	}
+}
