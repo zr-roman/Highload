@@ -79,7 +79,8 @@ images:
     newTag: 450bafd9a026
     newName: ghcr.io/zr-roman/webhook-service
   - name: webhook-sink
-    newTag: dev
+    newTag: 143fa83924e3
+    newName: ghcr.io/zr-roman/webhook-sink
   - name: frontend
     newTag: 143fa83924e3
     newName: ghcr.io/zr-roman/frontend
