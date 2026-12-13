@@ -76,7 +76,7 @@ images:
   - name: webhook-service
     newTag: dev
   - name: frontend
-    newTag: afeaeeb50068
+    newTag: 7f406442488d
     newName: ghcr.io/zr-roman/frontend
 
 # The Postgres password is not in git at all: CloudNativePG generates it in the cluster (Secret pg-app, postgres.yaml),
