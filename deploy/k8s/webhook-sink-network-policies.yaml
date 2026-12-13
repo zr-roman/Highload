@@ -1,0 +1,36 @@
+# Only the webhook service can reach the test receiver; port-forward remains available for manual checks.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: webhook-sink-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: webhook-sink
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: webhook-service
+      ports:
+        - protocol: TCP
+          port: 5600
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: webhook-service-to-sink
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: webhook-service
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: webhook-sink
+      ports:
+        - protocol: TCP
+          port: 5600

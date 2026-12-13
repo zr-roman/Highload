@@ -1,0 +1,76 @@
+# Test-only receiver: the secret below is a public demo value, never a merchant secret.
+apiVersion: v1
+kind: Service
+metadata:
+  name: webhook-sink
+  labels:
+    app.kubernetes.io/name: webhook-sink
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: webhook-sink
+  ports:
+    - name: http
+      port: 5600
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webhook-sink
+  labels:
+    app.kubernetes.io/name: webhook-sink
+spec:
+  # In-memory received events must stay in the same process during a test.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: webhook-sink
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: webhook-sink
+    spec:
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: webhook-sink
+          image: webhook-sink:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SINK_ADDR
+              value: ":5600"
+            # Deliberately public test credential; use only for this receiver, never for real webhooks.
+            - name: SINK_SECRET
+              value: whsec_local_test
+            - name: SINK_MODE
+              value: normal
+          ports:
+            - name: http
+              containerPort: 5600
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi

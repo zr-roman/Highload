@@ -19,7 +19,7 @@ import sys
 REGISTRY = "ghcr.io/zr-roman"
 KUSTOMIZATION = "deploy/k8s/kustomization.yaml"
 
-# What each image is built from. The local release script omits webhook-service until it has a Deployment.
+# What each image is built from. The separate local release script has its own explicit service list.
 BUILD_CONTEXT = [".dockerignore"]
 DOTNET_SHARED = ["src/Platform", "src/Contracts", "Directory.Build.props", "Directory.Packages.props"]
 CATALOG = {
@@ -31,6 +31,7 @@ CATALOG = {
     "bank-emulator": {"dockerfile": "src/bank-emulator/Dockerfile", "sources": ["src/bank-emulator", *BUILD_CONTEXT]},
     "antifraud": {"dockerfile": "src/antifraud-service/Dockerfile", "sources": ["src/antifraud-service", *BUILD_CONTEXT]},
     "webhook-service": {"dockerfile": "src/webhook-service/Dockerfile", "sources": ["src/webhook-service", *BUILD_CONTEXT]},
+    "webhook-sink": {"dockerfile": "src/webhook-service/cmd/webhook-sink/Dockerfile", "sources": ["src/webhook-service", *BUILD_CONTEXT]},
     "frontend": {"dockerfile": "frontend/Dockerfile", "sources": ["frontend", *BUILD_CONTEXT]},
 }
 

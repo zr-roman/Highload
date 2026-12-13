@@ -24,6 +24,7 @@ resources:
   - ledger-service.yaml
   - history-service.yaml
   - webhook-service.yaml
+  - webhook-sink.yaml
   - history-network-policies.yaml
   - history-ingress.yaml
   - ingress.yaml
@@ -38,6 +39,7 @@ resources:
   - backups.yaml
   - network-policies.yaml
   - network-policies-egress.yaml
+  - webhook-sink-network-policies.yaml
 
 # Grafana dashboards of the stand, from the JSON files in dashboards/. The Grafana sidecar picks up any ConfigMap
 # labelled grafana_dashboard: "1" in any namespace (deploy/monitoring/values.yaml) and loads it without a restart.
@@ -76,6 +78,8 @@ images:
   - name: webhook-service
     newTag: 450bafd9a026
     newName: ghcr.io/zr-roman/webhook-service
+  - name: webhook-sink
+    newTag: dev
   - name: frontend
     newTag: 7f406442488d
     newName: ghcr.io/zr-roman/frontend

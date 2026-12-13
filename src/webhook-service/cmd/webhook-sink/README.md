@@ -61,4 +61,26 @@ docker build -f src/webhook-service/cmd/webhook-sink/Dockerfile -t webhook-sink:
 docker run --rm -p 5600:5600 -e SINK_SECRET=whsec_local_test webhook-sink:dev
 ```
 
-Образ запускается без root. Публикация образа и манифесты получателя для k3d будут добавлены отдельно; он не разворачивается вместе с `webhook-service` автоматически.
+Образ запускается без root. Backend CI собирает и публикует `ghcr.io/zr-roman/webhook-sink` после успешных проверок, а затем обновляет тег в Kustomize. Публикация также включает проверку Trivy, подпись и SBOM.
+
+## Проверка в k3d
+
+После отправки изменений и завершения Backend CI дождитесь коммита CI с тегом образа и синхронизации Argo CD. Пока опубликованного тега нет, pod может находиться в `ImagePullBackOff`.
+
+```powershell
+kubectl -n argocd get application highload
+kubectl -n highload rollout status deployment/webhook-sink --timeout=180s
+kubectl -n highload get pods -l app.kubernetes.io/name=webhook-sink
+kubectl -n highload get service webhook-sink
+kubectl -n highload get deployment webhook-sink -o jsonpath='{.spec.template.spec.containers[0].image}'
+kubectl -n highload port-forward service/webhook-sink 15600:5600
+```
+
+В другом окне:
+
+```powershell
+Invoke-WebRequest http://localhost:15600/healthz
+Invoke-RestMethod http://localhost:15600/received
+```
+
+Для проверки подписи используйте команды из раздела «Локальный запуск», заменив порт `5600` на `15600`. Настройка в манифесте использует публичное тестовое значение `whsec_local_test`; это не секрет продавца, и для реальных уведомлений его использовать нельзя. Сетевые политики разрешают доступ к получателю только из `webhook-service`; тест через `kubectl port-forward` проходит отдельно. Получатель хранит события в памяти одной реплики и при перезапуске теряет их.
