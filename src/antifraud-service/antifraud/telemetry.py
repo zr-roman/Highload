@@ -15,6 +15,8 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 from opentelemetry.trace import NoOpTracerProvider, SpanKind
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError, ResponseError, TimeoutError
 
 
 class Telemetry:
@@ -28,7 +30,27 @@ class Telemetry:
         )
         self.decisions = meter.create_counter("antifraud.decisions", description="Antifraud decisions returned")
         self.failures = meter.create_counter("antifraud.failures", description="Antifraud failures by reason")
+        self.redis_errors = meter.create_counter(
+            "antifraud.redis.errors", description="Redis operation failures by operation and error type"
+        )
         self.duration = meter.create_histogram("antifraud.check.duration", unit="ms", description="Check duration")
+
+    @contextmanager
+    def redis_operation(self, operation, transport):
+        """Count only Redis failures at their origin and preserve the existing exception handling."""
+        try:
+            yield
+        except RedisError as exc:
+            if isinstance(exc, TimeoutError):
+                error_type = "timeout"
+            elif isinstance(exc, RedisConnectionError):
+                error_type = "connection"
+            elif isinstance(exc, ResponseError):
+                error_type = "response"
+            else:
+                error_type = "other"
+            self.redis_errors.add(1, {"transport": transport, "operation": operation, "error_type": error_type})
+            raise
 
     @contextmanager
     def check(self, transport, carrier):

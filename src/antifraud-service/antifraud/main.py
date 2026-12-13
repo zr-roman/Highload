@@ -139,4 +139,4 @@ async def checks(
     settings: Annotated[Settings, Depends(get_settings)],
     redis: Annotated[Redis, Depends(get_redis)],
 ) -> CheckResponse:
-    return await check_payment(request, redis, settings)
+    return await check_payment(request, redis, settings, transport="http")

@@ -134,6 +134,16 @@ $env:OTEL_SERVICE_NAME = "antifraud"
 
 `antifraud.checks` и `antifraud.check.duration` учитывают входящие проверки по транспорту и исходу обработки, `antifraud.decisions` — возвращённые решения `allow` и `deny`, `antifraud.failures` — перегрузку и ошибки Redis. Метки не содержат ID платежей и продавцов. Счётчики учитывают вызовы, включая повторы одного платежа. Спан `antifraud.check` наследует W3C `traceparent` из HTTP или gRPC, а вложенные спаны `redis.decision.get`, `redis.decision.set` и `redis.velocity` показывают время Redis. `/healthz` не создаёт спан проверки. Корневые трассы выбираются с вероятностью `OTEL_TRACES_SAMPLER_ARG` (по умолчанию 0,01); решение родительской трассы сохраняется. При недоступности коллектора проверки продолжают работать, однако телеметрия может потеряться.
 
+Счётчик `antifraud.redis.errors` (в Prometheus `antifraud_redis_errors_total`) уточняет ошибки Redis по меткам `transport` (`http`, `grpc`), `operation` (`decision_get`, `decision_set`, `velocity`) и `error_type` (`timeout`, `connection`, `response`, `other`). Он дополняет, а не заменяет `antifraud.failures`: одну ошибку можно увидеть в обоих счётчиках, их нельзя складывать. Сообщения исключений, адреса и ключи Redis в метки не попадают. Тип `timeout` включает как таймаут подключения, так и таймаут чтения; операция обозначает этап проверки, а не обязательно точную команду Redis или фазу сетевого соединения. Для `velocity` внутрь одного этапа входят выполнение и возможная загрузка Lua-скрипта.
+
+Например, после развёртывания нового образа распределение ошибок за пять минут можно посмотреть в Prometheus:
+
+```promql
+sum by (transport, operation, error_type) (increase(antifraud_redis_errors_total[5m]))
+```
+
+Отсутствие серии до первой ошибки не означает отсутствие телеметрии: отдельно проверяйте поступление `antifraud_checks_total`.
+
 В Aspire Dashboard откройте `http://localhost:18888`, раздел Metrics, источник `antifraud`; в Traces найдите `antifraud.check` или идентификатор родительского запроса. На Kubernetes-стенде данные также проходят через существующий OpenTelemetry Collector в Prometheus. Сбор и влияние телеметрии на нагрузку зависят от конфигурации стенда и требуют отдельного измерения.
 
 ## Структура

@@ -79,7 +79,7 @@ class AntifraudService(services.AntifraudServicer):
             except (ValueError, OverflowError) as error:
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
 
-            result = await check_payment(check, self.redis, self.settings)
+            result = await check_payment(check, self.redis, self.settings, transport="grpc")
             return messages.CheckPaymentReply(
                 payment_id=str(result.payment_id),
                 decision=DECISIONS[result.decision],

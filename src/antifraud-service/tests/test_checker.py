@@ -28,7 +28,9 @@ class ScriptedRules:
         self._decisions = iter(decisions)
         self.calls = 0
 
-    async def __call__(self, request: CheckRequest, redis: FakeAsyncRedis, settings: Settings) -> CheckResponse:
+    async def __call__(
+        self, request: CheckRequest, redis: FakeAsyncRedis, settings: Settings, *, transport: str = "unknown"
+    ) -> CheckResponse:
         self.calls += 1
         await asyncio.sleep(0)  # a concurrent duplicate gets to run up to this point too
         decision = next(self._decisions)
