@@ -37,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: mongodb
-          image: mongo:8.0
+          image: mongo:8.2
           command: ["mongod"]
           args: ["--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
           ports:
