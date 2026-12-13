@@ -52,7 +52,7 @@ flowchart LR
 
 ## Быстрый старт
 
-Нужны Docker Desktop, .NET 10 SDK, Go 1.24, Python 3.12 с [uv](https://docs.astral.sh/uv/) и PostgreSQL на порту 5433. Пароль Postgres сервисы берут из `pgpass.conf` — как его создать, см. шаг 2 в [docs/running.md](docs/running.md#запуск-стенда-windows-powershell). Первые две команды разовые, остальные запускаются каждая в своём окне PowerShell.
+Нужны Docker Desktop, .NET 10 SDK, Go 1.25 для сервиса вебхуков (для эмулятора банка достаточно Go 1.24), Python 3.12 с [uv](https://docs.astral.sh/uv/) и PostgreSQL на порту 5433. Пароль Postgres сервисы берут из `pgpass.conf` — как его создать, см. шаг 2 в [docs/running.md](docs/running.md#запуск-стенда-windows-powershell). Первые две команды разовые, остальные запускаются каждая в своём окне PowerShell.
 
 ```powershell
 docker compose up -d                                    # Kafka, Redis, MongoDB, дашборд телеметрии
