@@ -74,7 +74,8 @@ images:
     newName: ghcr.io/zr-roman/antifraud
   # CI publishes the image before the webhook Deployment is introduced; no pod is created by this entry.
   - name: webhook-service
-    newTag: dev
+    newTag: 7f406442488d
+    newName: ghcr.io/zr-roman/webhook-service
   - name: frontend
     newTag: 7f406442488d
     newName: ghcr.io/zr-roman/frontend
