@@ -1,0 +1,71 @@
+# Webhook service HTTP skeleton. Kafka, PostgreSQL and outbound delivery are added in later steps.
+apiVersion: v1
+kind: Service
+metadata:
+  name: webhook-service
+  labels:
+    app.kubernetes.io/name: webhook-service
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: webhook-service
+  ports:
+    - name: http
+      port: 5500
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webhook-service
+  labels:
+    app.kubernetes.io/name: webhook-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: webhook-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: webhook-service
+    spec:
+      # Shutdown allows active HTTP requests up to 10 seconds; Kubernetes gives the process extra time to exit.
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: webhook-service
+          image: webhook-service:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: WEBHOOK_ADDR
+              value: ":5500"
+          ports:
+            - name: http
+              containerPort: 5500
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
