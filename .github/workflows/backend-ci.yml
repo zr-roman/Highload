@@ -113,6 +113,23 @@ jobs:
           path: artifacts/coverage/go/
           if-no-files-found: error
 
+  webhooks:
+    name: Webhook service tests
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/webhook-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: src/webhook-service/go.mod
+          cache: false # no external dependencies or go.sum yet
+      - run: go vet ./...
+      - run: go test -race ./...
+
   python:
     name: Antifraud tests
     needs: changes
@@ -140,7 +157,7 @@ jobs:
   backend-check:
     name: Backend checks
     if: always()
-    needs: [changes, dotnet, go, python]
+    needs: [changes, dotnet, go, webhooks, python]
     runs-on: ubuntu-latest
     steps:
       - name: Verify backend checks
@@ -149,6 +166,7 @@ jobs:
           BACKEND_CHANGED: ${{ needs.changes.outputs.backend }}
           DOTNET_RESULT: ${{ needs.dotnet.result }}
           GO_RESULT: ${{ needs.go.result }}
+          WEBHOOKS_RESULT: ${{ needs.webhooks.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
         run: |
           if [[ "$DETECT_RESULT" != "success" ]]; then
@@ -161,7 +179,7 @@ jobs:
             exit 0
           fi
 
-          for result in "$DOTNET_RESULT" "$GO_RESULT" "$PYTHON_RESULT"; do
+          for result in "$DOTNET_RESULT" "$GO_RESULT" "$WEBHOOKS_RESULT" "$PYTHON_RESULT"; do
             if [[ "$result" != "success" ]]; then
               echo "A required backend test job did not succeed: $result"
               exit 1
@@ -185,8 +203,8 @@ jobs:
 
   images:
     name: Image ${{ matrix.service }}
-    needs: [changes, dotnet, go, python, plan]
-    if: always() && needs.changes.outputs.backend == 'true' && needs.dotnet.result == 'success' && needs.go.result == 'success' && needs.python.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.services != ''
+    needs: [changes, dotnet, go, webhooks, python, plan]
+    if: always() && needs.changes.outputs.backend == 'true' && needs.dotnet.result == 'success' && needs.go.result == 'success' && needs.webhooks.result == 'success' && needs.python.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.services != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
