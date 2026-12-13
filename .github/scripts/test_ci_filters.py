@@ -47,6 +47,31 @@ class ChangeDetectionTests(unittest.TestCase):
 
 
 class ImageReleaseTests(unittest.TestCase):
+    def test_webhook_initial_release_plans_image_and_updates_only_its_tag(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kustomization = Path(folder) / "kustomization.yaml"
+            output = Path(folder) / "output"
+            kustomization.write_text(
+                "images:\n  - name: webhook-service\n    newTag: dev\n  - name: antifraud\n    newTag: old\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(release, "KUSTOMIZATION", str(kustomization)),
+                patch.object(release, "built_from", return_value=None),
+                patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
+            ):
+                release.plan(set(release.CATALOG) - {"webhook-service"})
+                lines = output.read_text(encoding="utf-8").splitlines()
+                matrix = json.loads(lines[0].removeprefix("matrix="))
+                self.assertEqual(matrix["include"], [{
+                    "service": "webhook-service", "dockerfile": "src/webhook-service/Dockerfile"
+                }])
+                self.assertEqual(lines[1], "services=webhook-service")
+                release.apply("abcdef123456", ["webhook-service"])
+                result = kustomization.read_text(encoding="utf-8")
+                self.assertIn("newTag: abcdef123456\n    newName: ghcr.io/zr-roman/webhook-service", result)
+                self.assertIn("- name: antifraud\n    newTag: old", result)
+
     def test_real_git_diff_excludes_markdown_and_detects_source_removal(self):
         with tempfile.TemporaryDirectory() as folder:
             def git(*args):

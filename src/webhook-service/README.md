@@ -31,7 +31,7 @@ docker run --rm -p 5500:5500 webhook-service:dev
 Invoke-WebRequest http://localhost:5500/healthz
 ```
 
-Контейнер запускается без root. Манифестов Kubernetes и публикации образа в CI на этом шаге нет.
+Контейнер запускается без root. Backend CI собирает образ `ghcr.io/zr-roman/webhook-service`, проверяет его Trivy, публикует, подписывает и прикладывает SBOM после успешных backend-проверок. Тег обновляется в `deploy/k8s/kustomization.yaml` отдельным коммитом CI. Kubernetes Deployment и Service ещё предстоит добавить: одна запись образа не запускает pod в k3d.
 
 Тесты:
 
