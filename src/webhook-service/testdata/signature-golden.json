@@ -1,0 +1,9 @@
+{
+  "comment": "Golden vector of the webhook signature (docs/webhooks-contract.md). The secret is a test value, never used anywhere. Checked by internal/signature (Go) and docs/examples/verify_webhook.py (Python): if one of them changes the algorithm, the other fails.",
+  "secret": "whsec_dGVzdC1zZWNyZXQtZG8tbm90LXVzZS1pbi1wcm9k",
+  "webhookId": "evt_0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42",
+  "timestamp": "1797156930",
+  "body": "{\"eventId\":\"evt_0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42\",\"type\":\"payment.captured\",\"createdAt\":\"2026-12-13T10:15:30.123456Z\",\"data\":{\"paymentId\":\"0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42\",\"merchantId\":42,\"amount\":150000,\"currency\":\"RUB\",\"status\":\"captured\",\"paymentCreatedAt\":\"2026-12-13T10:15:29.987654Z\"}}",
+  "signedContent": "evt_0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42.1797156930.{\"eventId\":\"evt_0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42\",\"type\":\"payment.captured\",\"createdAt\":\"2026-12-13T10:15:30.123456Z\",\"data\":{\"paymentId\":\"0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42\",\"merchantId\":42,\"amount\":150000,\"currency\":\"RUB\",\"status\":\"captured\",\"paymentCreatedAt\":\"2026-12-13T10:15:29.987654Z\"}}",
+  "signature": "v1,ReFF3cSup0V/dd4xpk7DPOlAFRi1L2QKPGOPBOOuwyI="
+}
