@@ -12,6 +12,7 @@ import (
 )
 
 func TestConfigAddress(t *testing.T) {
+	t.Setenv("WEBHOOK_DATABASE_URL", "postgres://localhost:5433/webhooks")
 	for _, tc := range []struct {
 		addr string
 		ok   bool
@@ -27,6 +28,16 @@ func TestConfigAddress(t *testing.T) {
 				t.Fatalf("configFromEnv(%q) error = %v", tc.addr, err)
 			}
 		})
+	}
+}
+
+func TestConfigRequiresDatabase(t *testing.T) {
+	t.Setenv("WEBHOOK_ADDR", ":5500")
+	for _, url := range []string{"", "postgres://[invalid"} {
+		t.Setenv("WEBHOOK_DATABASE_URL", url)
+		if _, err := configFromEnv(); err == nil {
+			t.Fatalf("accepted invalid database configuration")
+		}
 	}
 }
 

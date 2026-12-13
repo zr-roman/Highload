@@ -43,9 +43,24 @@ spec:
           env:
             - name: WEBHOOK_ADDR
               value: ":5500"
+            - name: WEBHOOK_DATABASE_URL
+              value: "postgres://app@pg-rw:5432/webhooks?sslmode=disable&connect_timeout=3"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pg-app
+                  key: password
           ports:
             - name: http
               containerPort: 5500
+          # The HTTP listener starts only after the database migration has succeeded.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /healthz

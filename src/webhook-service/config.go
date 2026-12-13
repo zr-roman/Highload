@@ -6,10 +6,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type config struct {
-	Addr string
+	Addr        string
+	DatabaseURL string
 }
 
 // configFromEnv validates the listener before the service starts.
@@ -26,5 +29,12 @@ func configFromEnv() (config, error) {
 	if err != nil || strings.Trim(port, "0123456789") != "" || n < 1 || n > 65535 {
 		return config{}, fmt.Errorf("WEBHOOK_ADDR: port must be a number between 1 and 65535")
 	}
-	return config{Addr: addr}, nil
+	databaseURL := os.Getenv("WEBHOOK_DATABASE_URL")
+	if databaseURL == "" {
+		return config{}, fmt.Errorf("WEBHOOK_DATABASE_URL is required")
+	}
+	if _, err := pgx.ParseConfig(databaseURL); err != nil {
+		return config{}, fmt.Errorf("WEBHOOK_DATABASE_URL is invalid")
+	}
+	return config{Addr: addr, DatabaseURL: databaseURL}, nil
 }

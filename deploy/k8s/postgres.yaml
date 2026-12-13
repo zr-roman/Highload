@@ -85,3 +85,13 @@ spec:
     name: pg
   name: ledger
   owner: app
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-webhooks
+spec:
+  cluster:
+    name: pg
+  name: webhooks
+  owner: app

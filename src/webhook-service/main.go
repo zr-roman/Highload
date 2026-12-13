@@ -11,6 +11,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"webhook-service/internal/database"
 )
 
 func main() {
@@ -22,6 +24,14 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	migrationCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	err = database.Apply(migrationCtx, cfg.DatabaseURL)
+	cancel()
+	if err != nil {
+		logger.Error("webhook schema initialization failed", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("webhook database schema is ready")
 	if err := run(ctx, cfg, logger); err != nil {
 		logger.Error("webhook service failed", "error", err)
 		os.Exit(1)
