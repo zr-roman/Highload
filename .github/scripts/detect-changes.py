@@ -11,6 +11,7 @@ BACKEND_FILES = {
     ".dockerignore",
     ".github/dependabot.yml",
     ".github/scripts/detect-changes.py",
+    ".github/scripts/test_ci_filters.py",
     ".github/workflows/backend-ci.yml",
     ".editorconfig",
     ".config/dotnet-tools.json",
@@ -25,6 +26,7 @@ FRONTEND_FILES = {
     "tests/coverage-extra.ps1",
     ".dockerignore",
     ".github/scripts/detect-changes.py",
+    ".github/scripts/test_ci_filters.py",
     ".github/workflows/frontend-ci.yml",
     "deploy/ci-release.py",
 }
@@ -41,14 +43,14 @@ def changed_paths() -> set[str] | None:
         pull_request = event["pull_request"]
         base = pull_request["base"]["sha"]
         head = pull_request["head"]["sha"]
-        command = ["git", "diff", "--name-only", "-z", f"{base}...{head}"]
+        command = ["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}"]
     elif event_name == "push":
         base = event["before"]
         head = event["after"]
         command = (
             ["git", "ls-tree", "-r", "-z", "--name-only", head]
             if base == ZERO_SHA
-            else ["git", "diff", "--name-only", "-z", base, head]
+            else ["git", "diff", "--no-renames", "--name-only", "-z", base, head]
         )
     else:
         return None  # Unknown event: run checks conservatively.
@@ -65,7 +67,7 @@ def changed_paths() -> set[str] | None:
 def matches(paths: set[str] | None, prefixes: tuple[str, ...], exact: set[str]) -> bool:
     if paths is None:
         return True
-    return any(path in exact or path.startswith(prefixes) for path in paths)
+    return any(not path.lower().endswith('.md') and (path in exact or path.startswith(prefixes)) for path in paths)
 
 
 def main() -> None:

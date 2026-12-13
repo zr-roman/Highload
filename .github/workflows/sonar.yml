@@ -12,6 +12,7 @@ on:
       - 'payments-platform.slnx'
       - '.config/dotnet-tools.json'
       - '.github/workflows/sonar.yml'
+      - '!**/*.[mM][dD]'
   pull_request:
     branches: [main]
 

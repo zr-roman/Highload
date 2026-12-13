@@ -10,6 +10,7 @@ on:
     paths:
       - ".github/workflows/backend-ci.yml"
       - ".github/scripts/detect-changes.py"
+      - ".github/scripts/test_ci_filters.py"
       - ".dockerignore"
       - "src/**"
       - "tests/**"
@@ -21,6 +22,7 @@ on:
       - "global.json"
       - "payments-platform.slnx"
       - "deploy/ci-release.py"
+      - "!**/*.[mM][dD]"
   # Run on every PR so the stable summary check exists even when backend jobs are skipped.
   pull_request:
   # By hand, from the Actions tab: releases every service whose image is behind its sources, like a push would.
@@ -54,6 +56,8 @@ jobs:
         run: git fetch --no-tags origin "refs/pull/${{ github.event.pull_request.number }}/head"
       - id: detect
         run: python3 .github/scripts/detect-changes.py
+      - name: Test change and release filters
+        run: python3 -m unittest discover -s .github/scripts -p 'test_ci_filters.py'
 
   dotnet:
     name: .NET tests

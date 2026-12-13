@@ -9,7 +9,9 @@ on:
       - "tests/coverage-extra.ps1"
       - "deploy/ci-release.py"
       - ".github/scripts/detect-changes.py"
+      - ".github/scripts/test_ci_filters.py"
       - ".github/workflows/frontend-ci.yml"
+      - "!**/*.[mM][dD]"
   pull_request:
   workflow_dispatch:
     inputs:
@@ -44,6 +46,8 @@ jobs:
         run: git fetch --no-tags origin "refs/pull/${{ github.event.pull_request.number }}/head"
       - id: detect
         run: python3 .github/scripts/detect-changes.py
+      - name: Test change and release filters
+        run: python3 -m unittest discover -s .github/scripts -p 'test_ci_filters.py'
 
   build:
     name: React build

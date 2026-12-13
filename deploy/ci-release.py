@@ -58,6 +58,14 @@ def built_from(tag: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def sources_changed(commit: str, sources: list[str]) -> bool:
+    # Exclude Markdown only after selecting the service paths. --no-renames ensures moving a source file to
+    # a Markdown name still counts as a deletion, and an error conservatively triggers a release.
+    return subprocess.run([
+        "git", "diff", "--no-renames", "--quiet", commit, "HEAD", "--", *sources, ":(exclude,glob,icase)**/*.md"
+    ]).returncode != 0
+
+
 def plan(excluded: set[str] | None = None) -> None:
     excluded = excluded or set()
     text = read()
@@ -72,7 +80,7 @@ def plan(excluded: set[str] | None = None) -> None:
         commit = built_from(tag)
         if commit is None:
             reason = f"tag {tag} is not a commit"
-        elif subprocess.run(["git", "diff", "--quiet", commit, "HEAD", "--", *spec["sources"]]).returncode != 0:
+        elif sources_changed(commit, spec["sources"]):
             reason = f"sources changed since {tag}"
         else:
             print(f"{service}: up to date at {tag}", file=sys.stderr)
