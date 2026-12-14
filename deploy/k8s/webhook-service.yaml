@@ -1,4 +1,4 @@
-# Webhook service HTTP skeleton. Kafka, PostgreSQL and outbound delivery are added in later steps.
+# Webhook inbox consumes Kafka and persists deliveries in PostgreSQL.
 apiVersion: v1
 kind: Service
 metadata:
@@ -43,6 +43,8 @@ spec:
           env:
             - name: WEBHOOK_ADDR
               value: ":5700"
+            - name: WEBHOOK_KAFKA_BROKERS
+              value: "kafka-kafka-bootstrap:9092"
             - name: WEBHOOK_DATABASE_URL
               value: "postgres://app@pg-rw:5432/webhooks?sslmode=disable&connect_timeout=3"
             - name: PGPASSWORD

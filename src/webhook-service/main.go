@@ -12,8 +12,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kgo"
 	"webhook-service/internal/clock"
 	"webhook-service/internal/database"
+	"webhook-service/internal/inbox"
 )
 
 // application owns dependencies for future delivery and retry logic.
@@ -38,9 +40,30 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("webhook database schema is ready")
+	client, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...), kgo.ConsumerGroup("webhooks"), kgo.ConsumeTopics("payments.captured", "payments.finalized"), kgo.DisableAutoCommit(), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.BlockRebalanceOnPoll())
+	if err != nil {
+		logger.Error("invalid Kafka configuration", "error", err)
+		os.Exit(1)
+	}
+	defer client.Close()
+	workCtx, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
+	consumerDone := make(chan error, 1)
+	go func() {
+		err := inbox.Run(workCtx, client, cfg.DatabaseURL)
+		consumerDone <- err
+		if err != nil {
+			cancelWork()
+		}
+	}()
 	app := &application{clock: clock.System{}}
-	if err := app.run(ctx, cfg, logger); err != nil {
+	if err := app.run(workCtx, cfg, logger); err != nil {
 		logger.Error("webhook service failed", "error", err)
+		os.Exit(1)
+	}
+	cancelWork()
+	if err := <-consumerDone; err != nil {
+		logger.Error("webhook consumer failed", "error", err)
 		os.Exit(1)
 	}
 }

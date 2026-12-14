@@ -11,8 +11,9 @@ import (
 )
 
 type config struct {
-	Addr        string
-	DatabaseURL string
+	Addr         string
+	DatabaseURL  string
+	KafkaBrokers []string
 }
 
 // configFromEnv validates the listener before the service starts.
@@ -36,5 +37,17 @@ func configFromEnv() (config, error) {
 	if _, err := pgx.ParseConfig(databaseURL); err != nil {
 		return config{}, fmt.Errorf("WEBHOOK_DATABASE_URL is invalid")
 	}
-	return config{Addr: addr, DatabaseURL: databaseURL}, nil
+	brokers := os.Getenv("WEBHOOK_KAFKA_BROKERS")
+	if brokers == "" {
+		brokers = "localhost:9092"
+	}
+	var kafkaBrokers []string
+	for _, broker := range strings.Split(brokers, ",") {
+		broker = strings.TrimSpace(broker)
+		if _, _, err := net.SplitHostPort(broker); err != nil {
+			return config{}, fmt.Errorf("WEBHOOK_KAFKA_BROKERS: invalid broker address")
+		}
+		kafkaBrokers = append(kafkaBrokers, broker)
+	}
+	return config{Addr: addr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers}, nil
 }
