@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"webhook-service/internal/address"
 	"webhook-service/internal/clock"
 	"webhook-service/internal/signature"
 )
@@ -27,16 +28,21 @@ type task struct {
 
 // Runner owns a small worker pool. Only the explicitly configured receiver URL is eligible.
 type Runner struct {
-	DatabaseURL string
-	AllowedURLs []string
-	Clock       clock.Clock
-	Logger      *slog.Logger
-	Client      *http.Client
-	Policy      Policy
+	DatabaseURL   string
+	AllowedURLs   []string
+	Clock         clock.Clock
+	Logger        *slog.Logger
+	Client        *http.Client
+	Policy        Policy
+	AddressPolicy *address.Policy
 }
 
 func NewClient() *http.Client {
 	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func NewSecureClient(policy *address.Policy) *http.Client {
+	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DialContext: policy.Dial, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // claim serializes selection briefly across instances; no transaction remains open during HTTP.
@@ -58,7 +64,7 @@ func (r *Runner) claim(ctx context.Context) (*task, error) {
 	}
 	err = tx.QueryRow(ctx, `WITH candidate AS (
 	 SELECT d.id FROM deliveries d JOIN subscriptions s ON s.merchant_id=d.merchant_id
-	 WHERE s.enabled AND s.url=ANY($1::text[]) AND ((d.status='pending' AND d.next_attempt_at<=now()) OR (d.status='in_flight' AND d.lease_until<=now()))
+	 WHERE s.enabled AND (s.url=ANY($1::text[]) OR $2::boolean) AND ((d.status='pending' AND d.next_attempt_at<=now()) OR (d.status='in_flight' AND d.lease_until<=now()))
 	 AND NOT EXISTS (SELECT 1 FROM webhook_breakers b WHERE b.url=s.url AND b.open_until>now())
 	 AND NOT EXISTS (SELECT 1 FROM deliveries active JOIN subscriptions owner ON owner.merchant_id=active.merchant_id
 	   WHERE owner.url=s.url AND active.status='in_flight' AND active.lease_until>now())
@@ -66,7 +72,7 @@ func (r *Runner) claim(ctx context.Context) (*task, error) {
 	 ), claimed AS (
 	 UPDATE deliveries d SET status='in_flight',lease_until=now()+interval '30 seconds',updated_at=now()
 	 FROM candidate c WHERE d.id=c.id RETURNING d.id,d.merchant_id,d.body,d.lease_until,d.attempts
-	 ) SELECT c.id,s.url,s.secret,c.body,c.lease_until,c.attempts FROM claimed c JOIN subscriptions s ON s.merchant_id=c.merchant_id`, r.AllowedURLs).Scan(&t.id, &t.url, &t.secret, &t.body, &t.lease, &t.attempts)
+	 ) SELECT c.id,s.url,s.secret,c.body,c.lease_until,c.attempts FROM claimed c JOIN subscriptions s ON s.merchant_id=c.merchant_id`, r.AllowedURLs, r.AddressPolicy != nil).Scan(&t.id, &t.url, &t.secret, &t.body, &t.lease, &t.attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -86,6 +92,16 @@ func (r *Runner) send(ctx context.Context, t *task) (int, string, error) {
 			allowed = true
 			break
 		}
+	}
+	if r.AddressPolicy != nil {
+		validationCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := r.AddressPolicy.Validate(validationCtx, t.url)
+		cancel()
+		if err != nil {
+			return 0, "", err
+		}
+		allowed = true
+		ctx = address.WithURL(ctx, t.url)
 	}
 	if !allowed {
 		return 0, "", errors.New("receiver is not allowed")

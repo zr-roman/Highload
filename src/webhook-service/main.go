@@ -13,15 +13,18 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"webhook-service/internal/address"
 	"webhook-service/internal/clock"
 	"webhook-service/internal/database"
 	"webhook-service/internal/delivery"
 	"webhook-service/internal/inbox"
+	"webhook-service/internal/subscriptions"
 )
 
 // application owns dependencies for future delivery and retry logic.
 type application struct {
-	clock clock.Clock
+	clock         clock.Clock
+	addressPolicy *address.Policy
 }
 
 func main() {
@@ -57,11 +60,12 @@ func main() {
 			cancelWork()
 		}
 	}()
-	app := &application{clock: clock.System{}}
+	addressPolicy := address.New(cfg.DeliveryURLs)
+	app := &application{clock: clock.System{}, addressPolicy: addressPolicy}
 	var deliveryDone chan struct{}
-	if len(cfg.DeliveryURLs) > 0 {
+	{
 		deliveryDone = make(chan struct{})
-		runner := &delivery.Runner{DatabaseURL: cfg.DatabaseURL, AllowedURLs: cfg.DeliveryURLs, Clock: app.clock, Logger: logger, Client: delivery.NewClient(), Policy: cfg.DeliveryPolicy}
+		runner := &delivery.Runner{DatabaseURL: cfg.DatabaseURL, AllowedURLs: cfg.DeliveryURLs, Clock: app.clock, Logger: logger, Client: delivery.NewSecureClient(addressPolicy), Policy: cfg.DeliveryPolicy, AddressPolicy: addressPolicy}
 		go func() { runner.Run(workCtx); close(deliveryDone) }()
 	}
 	if err := app.run(workCtx, cfg, logger); err != nil {
@@ -83,12 +87,17 @@ func handler() http.Handler {
 }
 
 func handlerWithDatabase(databaseURL string) http.Handler {
+	return handlerWithPolicy(databaseURL, address.New(nil))
+}
+
+func handlerWithPolicy(databaseURL string, policy *address.Policy) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok"))
 	})
 	delivery.RegisterAPI(mux, databaseURL)
+	subscriptions.Register(mux, databaseURL, policy)
 	return mux
 }
 
@@ -97,7 +106,7 @@ func (app *application) run(ctx context.Context, cfg config, logger *slog.Logger
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: handlerWithDatabase(cfg.DatabaseURL), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: handlerWithPolicy(cfg.DatabaseURL, app.addressPolicy), ReadHeaderTimeout: 5 * time.Second}
 	return serve(ctx, server, listener, logger)
 }
 

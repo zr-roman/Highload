@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"webhook-service/internal/address"
 	"webhook-service/internal/clock"
 	"webhook-service/internal/database"
 	"webhook-service/internal/signature"
@@ -37,6 +38,21 @@ func TestSendSignsAndRejectsRedirects(t *testing.T) {
 	code, _, err := r.send(context.Background(), &task{id: "evt_test", url: server.URL, secret: "secret", body: []byte(`{"ok":true}`)})
 	if err == nil || code != 302 || forwarded.Load() {
 		t.Fatalf("code=%d error=%v followed=%v", code, err, forwarded.Load())
+	}
+}
+
+func TestSecureClientAllowsOnlyExplicitTestReceiver(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer server.Close()
+	policy := address.New([]string{server.URL})
+	r := Runner{AllowedURLs: []string{server.URL}, AddressPolicy: policy, Clock: clock.System{}, Client: NewSecureClient(policy)}
+	code, _, err := r.send(context.Background(), &task{id: "evt_test", url: server.URL, secret: "secret", body: []byte(`{}`)})
+	if err != nil || code != 204 {
+		t.Fatalf("allowed receiver: status %d error %v", code, err)
+	}
+	_, _, err = r.send(context.Background(), &task{id: "evt_test", url: server.URL + "/other", secret: "secret", body: []byte(`{}`)})
+	if err == nil {
+		t.Fatal("unlisted private receiver path accepted")
 	}
 }
 

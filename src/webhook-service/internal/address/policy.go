@@ -1,0 +1,135 @@
+// Package address validates receiver URLs and pins validated DNS results during connection.
+package address
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var forbidden = func() []netip.Prefix {
+	var result []netip.Prefix
+	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "2001:db8::/32", "2001::/23", "2002::/16"} {
+		result = append(result, netip.MustParsePrefix(s))
+	}
+	return result
+}()
+
+func public(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+		return false
+	}
+	if ip.Is6() && !netip.MustParsePrefix("2000::/3").Contains(ip) {
+		return false
+	}
+	for _, p := range forbidden {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+type Resolver interface {
+	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
+}
+type Policy struct {
+	Exceptions map[string]bool
+	Resolver   Resolver
+}
+
+func New(exceptions []string) *Policy {
+	p := &Policy{Exceptions: map[string]bool{}, Resolver: net.DefaultResolver}
+	for _, v := range exceptions {
+		p.Exceptions[v] = true
+	}
+	return p
+}
+
+func (p *Policy) Validate(ctx context.Context, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.ContainsAny(raw, "\r\n\t") {
+		return errors.New("invalid webhook URL")
+	}
+	if port := u.Port(); port != "" {
+		n, e := strconv.Atoi(port)
+		if e != nil || n < 1 || n > 65535 {
+			return errors.New("invalid receiver port")
+		}
+	}
+	if p.Exceptions[raw] {
+		return nil
+	}
+	_, err = p.resolve(ctx, u.Hostname())
+	return err
+}
+
+func (p *Policy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !public(ip) {
+			return nil, errors.New("receiver address is not public")
+		}
+		return []netip.Addr{ip.Unmap()}, nil
+	}
+	addresses, err := p.Resolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(addresses) == 0 {
+		return nil, errors.New("cannot resolve receiver")
+	}
+	for _, ip := range addresses {
+		if !public(ip) {
+			return nil, errors.New("receiver address is not public")
+		}
+	}
+	return addresses, nil
+}
+
+// Dial re-resolves each time and connects directly to an inspected IP, avoiding DNS rebinding.
+func (p *Policy) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	// An exception permits only the configured host and port; Validate checks the complete URL.
+	if raw, ok := ctx.Value(urlKey{}).(string); ok && p.Exceptions[raw] {
+		u, _ := url.Parse(raw)
+		if u != nil && strings.EqualFold(u.Hostname(), host) && effectivePort(u) == port {
+			return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
+		}
+	}
+	addresses, err := p.resolve(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var last error
+	for _, ip := range addresses {
+		c, e := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if e == nil {
+			return c, nil
+		}
+		last = e
+	}
+	return nil, fmt.Errorf("receiver connection failed: %w", last)
+}
+
+func effectivePort(u *url.URL) string {
+	if u.Port() != "" {
+		return u.Port()
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+type urlKey struct{}
+
+func WithURL(ctx context.Context, raw string) context.Context {
+	return context.WithValue(ctx, urlKey{}, raw)
+}

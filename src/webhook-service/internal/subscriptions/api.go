@@ -1,0 +1,144 @@
+// Package subscriptions implements the closed-stand webhook subscription API.
+package subscriptions
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"webhook-service/internal/address"
+)
+
+func Register(mux *http.ServeMux, db string, policy *address.Policy) {
+	merchantID := func(r *http.Request) (int64, error) {
+		id, err := strconv.ParseInt(r.PathValue("merchantId"), 10, 64)
+		if err != nil || id <= 0 {
+			return 0, errors.New("invalid merchant")
+		}
+		return id, nil
+	}
+	mux.HandleFunc("PUT /merchants/{merchantId}/webhook", func(w http.ResponseWriter, r *http.Request) {
+		id, err := merchantID(r)
+		if err != nil {
+			http.Error(w, "invalid merchant", 400)
+			return
+		}
+		var body struct {
+			URL string `json:"url"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if err = dec.Decode(&body); err != nil {
+			http.Error(w, "invalid request", 400)
+			return
+		}
+		if err = dec.Decode(&struct{}{}); err != io.EOF {
+			http.Error(w, "invalid request", 400)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		if err = policy.Validate(ctx, body.URL); err != nil {
+			http.Error(w, "invalid receiver URL", 400)
+			return
+		}
+		secretBytes := make([]byte, 32)
+		if _, err = rand.Read(secretBytes); err != nil {
+			http.Error(w, "cannot create subscription", 500)
+			return
+		}
+		secret := "whsec_" + base64.StdEncoding.EncodeToString(secretBytes)
+		conn, err := pgx.Connect(ctx, db)
+		if err != nil {
+			http.Error(w, "database unavailable", 503)
+			return
+		}
+		defer conn.Close(context.Background())
+		var inserted int64
+		err = conn.QueryRow(ctx, `INSERT INTO subscriptions (merchant_id,url,secret) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING merchant_id`, id, body.URL, secret).Scan(&inserted)
+		created := err == nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			_, err = conn.Exec(ctx, `UPDATE subscriptions SET url=$2,enabled=true,updated_at=now() WHERE merchant_id=$1`, id, body.URL)
+		}
+		if err != nil {
+			http.Error(w, "cannot save subscription", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if created {
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(struct {
+				MerchantID int64  `json:"merchantId"`
+				URL        string `json:"url"`
+				Secret     string `json:"secret"`
+			}{id, body.URL, secret})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(struct {
+			MerchantID int64  `json:"merchantId"`
+			URL        string `json:"url"`
+		}{id, body.URL})
+	})
+	mux.HandleFunc("GET /merchants/{merchantId}/webhook", func(w http.ResponseWriter, r *http.Request) {
+		id, err := merchantID(r)
+		if err != nil {
+			http.Error(w, "invalid merchant", 400)
+			return
+		}
+		conn, err := pgx.Connect(r.Context(), db)
+		if err != nil {
+			http.Error(w, "database unavailable", 503)
+			return
+		}
+		defer conn.Close(context.Background())
+		var result struct {
+			MerchantID int64     `json:"merchantId"`
+			URL        string    `json:"url"`
+			Enabled    bool      `json:"enabled"`
+			CreatedAt  time.Time `json:"createdAt"`
+			UpdatedAt  time.Time `json:"updatedAt"`
+		}
+		err = conn.QueryRow(r.Context(), "SELECT merchant_id,url,enabled,created_at,updated_at FROM subscriptions WHERE merchant_id=$1", id).Scan(&result.MerchantID, &result.URL, &result.Enabled, &result.CreatedAt, &result.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "query failed", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(result)
+	})
+	mux.HandleFunc("DELETE /merchants/{merchantId}/webhook", func(w http.ResponseWriter, r *http.Request) {
+		id, err := merchantID(r)
+		if err != nil {
+			http.Error(w, "invalid merchant", 400)
+			return
+		}
+		conn, err := pgx.Connect(r.Context(), db)
+		if err != nil {
+			http.Error(w, "database unavailable", 503)
+			return
+		}
+		defer conn.Close(context.Background())
+		result, err := conn.Exec(r.Context(), "UPDATE subscriptions SET enabled=false,updated_at=now() WHERE merchant_id=$1", id)
+		if err != nil {
+			http.Error(w, "update failed", 500)
+			return
+		}
+		if result.RowsAffected() == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
