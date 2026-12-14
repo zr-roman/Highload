@@ -87,6 +87,25 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: webhook-sink-from-webhook-service
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: webhook-sink
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: webhook-service
+      ports:
+        - port: 5600
+          protocol: TCP
+---
+# Kafka: Strimzi also generates an exporter ingress policy permitting access to its metrics port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: kafka-exporter-metrics
 spec:
   podSelector:

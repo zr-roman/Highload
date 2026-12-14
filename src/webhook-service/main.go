@@ -15,6 +15,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"webhook-service/internal/clock"
 	"webhook-service/internal/database"
+	"webhook-service/internal/delivery"
 	"webhook-service/internal/inbox"
 )
 
@@ -57,11 +58,20 @@ func main() {
 		}
 	}()
 	app := &application{clock: clock.System{}}
+	var deliveryDone chan struct{}
+	if len(cfg.DeliveryURLs) > 0 {
+		deliveryDone = make(chan struct{})
+		runner := &delivery.Runner{DatabaseURL: cfg.DatabaseURL, AllowedURLs: cfg.DeliveryURLs, Clock: app.clock, Logger: logger, Client: delivery.NewClient()}
+		go func() { runner.Run(workCtx); close(deliveryDone) }()
+	}
 	if err := app.run(workCtx, cfg, logger); err != nil {
 		logger.Error("webhook service failed", "error", err)
 		os.Exit(1)
 	}
 	cancelWork()
+	if deliveryDone != nil {
+		<-deliveryDone
+	}
 	if err := <-consumerDone; err != nil {
 		logger.Error("webhook consumer failed", "error", err)
 		os.Exit(1)

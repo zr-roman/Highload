@@ -66,6 +66,25 @@ func TestConfigRequiresDatabase(t *testing.T) {
 	}
 }
 
+func TestConfigDeliveryURLs(t *testing.T) {
+	t.Setenv("WEBHOOK_DATABASE_URL", "postgres://localhost:5433/webhooks")
+	for _, tc := range []struct {
+		value string
+		ok    bool
+		count int
+	}{
+		{"", true, 0}, {"http://webhook-sink:5600/webhook", true, 1},
+		{"http://a/webhook,https://b/webhook", true, 2}, {"http://user:secret@a/", false, 0},
+		{"file:///etc/passwd", false, 0}, {"http://a/#fragment", false, 0}, {"http://a/,", false, 0},
+	} {
+		t.Setenv("WEBHOOK_DELIVERY_URLS", tc.value)
+		cfg, err := configFromEnv()
+		if (err == nil) != tc.ok || (err == nil && len(cfg.DeliveryURLs) != tc.count) {
+			t.Fatalf("URL config %q: %+v, %v", tc.value, cfg.DeliveryURLs, err)
+		}
+	}
+}
+
 func TestHealthz(t *testing.T) {
 	for _, tc := range []struct {
 		method, path string

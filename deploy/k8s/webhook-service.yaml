@@ -45,6 +45,8 @@ spec:
               value: ":5700"
             - name: WEBHOOK_KAFKA_BROKERS
               value: "kafka-kafka-bootstrap:9092"
+            - name: WEBHOOK_DELIVERY_URLS
+              value: "http://webhook-sink:5600/webhook"
             - name: WEBHOOK_DATABASE_URL
               value: "postgres://app@pg-rw:5432/webhooks?sslmode=disable&connect_timeout=3"
             - name: PGPASSWORD

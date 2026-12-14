@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ type config struct {
 	Addr         string
 	DatabaseURL  string
 	KafkaBrokers []string
+	DeliveryURLs []string
 }
 
 // configFromEnv validates the listener before the service starts.
@@ -49,5 +51,16 @@ func configFromEnv() (config, error) {
 		}
 		kafkaBrokers = append(kafkaBrokers, broker)
 	}
-	return config{Addr: addr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers}, nil
+	var deliveryURLs []string
+	if allowed := strings.TrimSpace(os.Getenv("WEBHOOK_DELIVERY_URLS")); allowed != "" {
+		for _, raw := range strings.Split(allowed, ",") {
+			raw = strings.TrimSpace(raw)
+			u, err := url.Parse(raw)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
+				return config{}, fmt.Errorf("WEBHOOK_DELIVERY_URLS: invalid receiver URL")
+			}
+			deliveryURLs = append(deliveryURLs, raw)
+		}
+	}
+	return config{Addr: addr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs}, nil
 }
