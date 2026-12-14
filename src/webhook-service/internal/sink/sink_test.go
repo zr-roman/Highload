@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"webhook-service/internal/clock"
 	"webhook-service/internal/signature"
 )
 
@@ -26,7 +27,7 @@ var testBody = []byte(`{"eventId":"evt_123","type":"payment.captured"}`)
 func receiver(t *testing.T, cfg Config) *Receiver {
 	t.Helper()
 	cfg.Secret = testSecret
-	s, err := New(cfg, func() time.Time { return testTime })
+	s, err := New(cfg, clock.NewFake(testTime))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +79,25 @@ func TestAcceptDuplicatesAndRejectInvalid(t *testing.T) {
 	}
 	if got.Attempts != 2 || len(got.Events) != 1 || got.Events[0].Deliveries != 2 || got.Events[0].Duplicates != 1 || string(got.Events[0].Body) != string(testBody) {
 		t.Fatalf("unexpected state: %+v", got)
+	}
+}
+
+func TestInjectedClockControlsTimestampValidation(t *testing.T) {
+	fake := clock.NewFake(testTime)
+	s, err := New(Config{Mode: "normal", Secret: testSecret}, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, request(testTime, testBody))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("initial delivery: %d", w.Code)
+	}
+	fake.Advance(6 * time.Minute)
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, request(testTime, testBody))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expired delivery: %d", w.Code)
 	}
 }
 

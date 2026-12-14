@@ -11,7 +11,7 @@ spec:
     app.kubernetes.io/name: webhook-service
   ports:
     - name: http
-      port: 5500
+      port: 5700
       targetPort: http
 ---
 apiVersion: apps/v1
@@ -42,7 +42,7 @@ spec:
           imagePullPolicy: IfNotPresent
           env:
             - name: WEBHOOK_ADDR
-              value: ":5500"
+              value: ":5700"
             - name: WEBHOOK_DATABASE_URL
               value: "postgres://app@pg-rw:5432/webhooks?sslmode=disable&connect_timeout=3"
             - name: PGPASSWORD
@@ -52,7 +52,7 @@ spec:
                   key: password
           ports:
             - name: http
-              containerPort: 5500
+              containerPort: 5700
           # The HTTP listener starts only after the database migration has succeeded.
           startupProbe:
             httpGet:

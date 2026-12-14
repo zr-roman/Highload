@@ -19,11 +19,11 @@ type config struct {
 func configFromEnv() (config, error) {
 	addr, present := os.LookupEnv("WEBHOOK_ADDR")
 	if !present {
-		addr = ":5500"
+		addr = ":5700"
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || strings.ContainsAny(host, " \t\r\n/") {
-		return config{}, fmt.Errorf("WEBHOOK_ADDR: expected host:port, for example :5500")
+		return config{}, fmt.Errorf("WEBHOOK_ADDR: expected host:port, for example :5700")
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || strings.Trim(port, "0123456789") != "" || n < 1 || n > 65535 {

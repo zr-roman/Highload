@@ -2,7 +2,7 @@
 
 Полный порядок локального запуска. Короткая версия — в [README](../README.md#быстрый-старт).
 
-Нужны Docker Desktop, .NET 10 SDK, Go 1.24, Python 3.12 с [uv](https://docs.astral.sh/uv/) и PostgreSQL на порту 5433. Для нагрузки — k6: `winget install k6 --source winget`.
+Нужны Docker Desktop, .NET 10 SDK, Go 1.25 для вебхук-сервиса (для эмулятора банка достаточно Go 1.24), Python 3.12 с [uv](https://docs.astral.sh/uv/) и PostgreSQL на порту 5433. Для нагрузки — k6: `winget install k6 --source winget`.
 
 1. **Kafka, Redis, MongoDB и дашборд:**
    ```powershell

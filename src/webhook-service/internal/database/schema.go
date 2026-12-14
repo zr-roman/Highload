@@ -12,8 +12,27 @@ import (
 //go:embed schema.sql
 var schema string
 
-// Apply creates version 1 atomically. The transaction lock serializes replicas starting together.
+type migration struct {
+	version int
+	sql     string
+}
+
+// Add future migrations in strictly increasing order; never change an already applied migration.
+var migrations = []migration{{version: 1, sql: schema}}
+
+// Apply runs pending migrations atomically. The transaction lock serializes replicas starting together.
 func Apply(ctx context.Context, connectionString string) error {
+	return applyMigrations(ctx, connectionString, migrations)
+}
+
+func applyMigrations(ctx context.Context, connectionString string, steps []migration) error {
+	previous := 0
+	for _, step := range steps {
+		if step.version <= previous || step.sql == "" {
+			return fmt.Errorf("webhook migrations must contain nonempty SQL in strictly increasing versions")
+		}
+		previous = step.version
+	}
 	conn, err := pgx.Connect(ctx, connectionString)
 	if err != nil {
 		return fmt.Errorf("connect to webhook database: %w", err)
@@ -32,16 +51,34 @@ func Apply(ctx context.Context, connectionString string) error {
 	)`); err != nil {
 		return fmt.Errorf("create migration history: %w", err)
 	}
-	var applied bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM webhook_schema_migrations WHERE version = 1)").Scan(&applied); err != nil {
+	rows, err := tx.Query(ctx, "SELECT version FROM webhook_schema_migrations ORDER BY version")
+	if err != nil {
 		return fmt.Errorf("read migration history: %w", err)
 	}
-	if !applied {
-		if _, err := tx.Exec(ctx, schema); err != nil {
-			return fmt.Errorf("apply webhook schema: %w", err)
+	applied := 0
+	for rows.Next() {
+		var version int
+		if err := rows.Scan(&version); err != nil {
+			rows.Close()
+			return fmt.Errorf("read migration version: %w", err)
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO webhook_schema_migrations (version) VALUES (1)"); err != nil {
-			return fmt.Errorf("record webhook migration: %w", err)
+		if applied >= len(steps) || version != steps[applied].version {
+			rows.Close()
+			return fmt.Errorf("unexpected webhook migration version %d", version)
+		}
+		applied++
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("read migration history: %w", err)
+	}
+	rows.Close()
+	for _, step := range steps[applied:] {
+		if _, err := tx.Exec(ctx, step.sql); err != nil {
+			return fmt.Errorf("apply webhook migration %d: %w", step.version, err)
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO webhook_schema_migrations (version) VALUES ($1)", step.version); err != nil {
+			return fmt.Errorf("record webhook migration %d: %w", step.version, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

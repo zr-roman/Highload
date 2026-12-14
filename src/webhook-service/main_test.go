@@ -7,9 +7,34 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
+
+	"webhook-service/internal/clock"
 )
+
+func TestDefaultAddress(t *testing.T) {
+	t.Setenv("WEBHOOK_DATABASE_URL", "postgres://localhost:5433/webhooks")
+	t.Setenv("WEBHOOK_ADDR", "")
+	if err := os.Unsetenv("WEBHOOK_ADDR"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := configFromEnv()
+	if err != nil || cfg.Addr != ":5700" {
+		t.Fatalf("default address %q, error %v", cfg.Addr, err)
+	}
+}
+
+func TestApplicationUsesInjectedClock(t *testing.T) {
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	fake := clock.NewFake(start)
+	app := &application{clock: fake}
+	fake.Advance(time.Minute)
+	if got := app.clock.Now(); !got.Equal(start.Add(time.Minute)) {
+		t.Fatalf("clock = %s", got)
+	}
+}
 
 func TestConfigAddress(t *testing.T) {
 	t.Setenv("WEBHOOK_DATABASE_URL", "postgres://localhost:5433/webhooks")
@@ -17,9 +42,9 @@ func TestConfigAddress(t *testing.T) {
 		addr string
 		ok   bool
 	}{
-		{":5500", true}, {"127.0.0.1:5500", true}, {"[::1]:5500", true},
-		{"", false}, {":0", false}, {":65536", false}, {":http", false}, {":+5500", false},
-		{"localhost", false}, {"http://localhost:5500", false}, {"bad host:5500", false},
+		{":5700", true}, {"127.0.0.1:5700", true}, {"[::1]:5700", true},
+		{"", false}, {":0", false}, {":65536", false}, {":http", false}, {":+5700", false},
+		{"localhost", false}, {"http://localhost:5700", false}, {"bad host:5700", false},
 	} {
 		t.Run(tc.addr, func(t *testing.T) {
 			t.Setenv("WEBHOOK_ADDR", tc.addr)
@@ -32,7 +57,7 @@ func TestConfigAddress(t *testing.T) {
 }
 
 func TestConfigRequiresDatabase(t *testing.T) {
-	t.Setenv("WEBHOOK_ADDR", ":5500")
+	t.Setenv("WEBHOOK_ADDR", ":5700")
 	for _, url := range []string{"", "postgres://[invalid"} {
 		t.Setenv("WEBHOOK_DATABASE_URL", url)
 		if _, err := configFromEnv(); err == nil {

@@ -12,8 +12,14 @@ import (
 	"syscall"
 	"time"
 
+	"webhook-service/internal/clock"
 	"webhook-service/internal/database"
 )
+
+// application owns dependencies for future delivery and retry logic.
+type application struct {
+	clock clock.Clock
+}
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -32,7 +38,8 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("webhook database schema is ready")
-	if err := run(ctx, cfg, logger); err != nil {
+	app := &application{clock: clock.System{}}
+	if err := app.run(ctx, cfg, logger); err != nil {
 		logger.Error("webhook service failed", "error", err)
 		os.Exit(1)
 	}
@@ -47,7 +54,7 @@ func handler() http.Handler {
 	return mux
 }
 
-func run(ctx context.Context, cfg config, logger *slog.Logger) error {
+func (app *application) run(ctx context.Context, cfg config, logger *slog.Logger) error {
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return err

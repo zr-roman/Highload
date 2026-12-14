@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"webhook-service/internal/clock"
 	"webhook-service/internal/signature"
 )
 
@@ -57,20 +58,20 @@ type received struct {
 
 type Receiver struct {
 	cfg      Config
-	now      func() time.Time
+	clock    clock.Clock
 	mu       sync.Mutex
 	attempts int
 	events   map[string]*received
 }
 
-func New(cfg Config, now func() time.Time) (*Receiver, error) {
+func New(cfg Config, now clock.Clock) (*Receiver, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	if now == nil {
 		return nil, errors.New("clock must not be nil")
 	}
-	return &Receiver{cfg: cfg, now: now, events: make(map[string]*received)}, nil
+	return &Receiver{cfg: cfg, clock: now, events: make(map[string]*received)}, nil
 }
 
 func (s *Receiver) Handler() http.Handler {
@@ -102,7 +103,7 @@ func (s *Receiver) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.Header.Get("Webhook-Id")
-	if id == "" || signature.Verify(s.cfg.Secret, id, r.Header.Get("Webhook-Timestamp"), r.Header.Get("Webhook-Signature"), body, s.now()) != nil {
+	if id == "" || signature.Verify(s.cfg.Secret, id, r.Header.Get("Webhook-Timestamp"), r.Header.Get("Webhook-Signature"), body, s.clock.Now()) != nil {
 		http.Error(w, "invalid signature", http.StatusUnauthorized)
 		return
 	}

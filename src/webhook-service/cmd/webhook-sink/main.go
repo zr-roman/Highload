@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"webhook-service/internal/clock"
 	"webhook-service/internal/sink"
 )
 
@@ -62,7 +63,7 @@ func main() {
 		logger.Error("invalid configuration", "error", err)
 		os.Exit(1)
 	}
-	receiver, err := sink.New(cfg, time.Now)
+	receiver, err := sink.New(cfg, clock.System{})
 	if err != nil {
 		logger.Error("invalid receiver configuration", "error", err)
 		os.Exit(1)
