@@ -97,8 +97,8 @@ spec:
       log.retention.hours: 1
   # Scrape committed group offsets even when the Ledger group has no active members.
   kafkaExporter:
-    groupRegex: '^ledger$'
-    topicRegex: '^payments[.]captured$'
+    groupRegex: '^(ledger|webhooks)$'
+    topicRegex: '^payments[.](captured|finalized)$'
     showAllOffsets: true
     resources:
       requests:

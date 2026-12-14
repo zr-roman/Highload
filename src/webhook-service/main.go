@@ -18,6 +18,7 @@ import (
 	"webhook-service/internal/database"
 	"webhook-service/internal/delivery"
 	"webhook-service/internal/inbox"
+	"webhook-service/internal/metrics"
 	"webhook-service/internal/subscriptions"
 )
 
@@ -52,6 +53,19 @@ func main() {
 	defer client.Close()
 	workCtx, cancelWork := context.WithCancel(ctx)
 	defer cancelWork()
+	metricsListener, err := net.Listen("tcp", cfg.MetricsAddr)
+	if err != nil {
+		logger.Error("metrics listener failed", "error", err)
+		os.Exit(1)
+	}
+	metricsDone := make(chan error, 1)
+	go func() {
+		err := serve(workCtx, &http.Server{Handler: metrics.Default.Handler(cfg.DatabaseURL), ReadHeaderTimeout: 5 * time.Second}, metricsListener, logger)
+		metricsDone <- err
+		if err != nil {
+			cancelWork()
+		}
+	}()
 	consumerDone := make(chan error, 1)
 	go func() {
 		err := inbox.Run(workCtx, client, cfg.DatabaseURL)
@@ -75,6 +89,10 @@ func main() {
 	cancelWork()
 	if deliveryDone != nil {
 		<-deliveryDone
+	}
+	if err := <-metricsDone; err != nil {
+		logger.Error("metrics server failed", "error", err)
+		os.Exit(1)
 	}
 	if err := <-consumerDone; err != nil {
 		logger.Error("webhook consumer failed", "error", err)

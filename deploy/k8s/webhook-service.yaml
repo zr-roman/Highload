@@ -57,6 +57,8 @@ spec:
           ports:
             - name: http
               containerPort: 5700
+            - name: metrics
+              containerPort: 5701
           # The HTTP listener starts only after the database migration has succeeded.
           startupProbe:
             httpGet:

@@ -35,6 +35,22 @@ spec:
 ---
 # Argo CD: syncs, their results and how long they take, the state of the applications.
 apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: webhook-service
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: webhook-service
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 15s
+      relabelings:
+        - targetLabel: job
+          replacement: webhook-service
+---
+# Argo CD: syncs, their results and how long they take, the state of the applications.
+apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
   name: argocd

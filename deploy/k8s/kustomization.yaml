@@ -49,6 +49,7 @@ configMapGenerator:
     files:
       - dashboards/payments.json
       - dashboards/resilience.json
+      - dashboards/webhooks.json
     options:
       # A fixed name: nothing refers to it, and a new name on every change would only leave old ConfigMaps behind.
       disableNameSuffixHash: true

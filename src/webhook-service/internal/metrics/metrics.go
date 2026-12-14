@@ -1,0 +1,92 @@
+// Package metrics exposes process-local attempt counters and database-backed queue gauges.
+package metrics
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var bounds = []float64{0.1, 0.5, 1, 2.5, 5, 10}
+
+type Registry struct {
+	mu                            sync.Mutex
+	success, failure, writeErrors uint64
+	counts                        [6]uint64
+	count                         uint64
+	sum                           float64
+}
+
+var Default = &Registry{}
+
+// Observe records HTTP attempt outcomes, not a guarantee that the result was persisted.
+func (r *Registry) Observe(duration time.Duration, success bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if success {
+		r.success++
+	} else {
+		r.failure++
+	}
+	seconds := duration.Seconds()
+	r.count++
+	r.sum += seconds
+	for i, b := range bounds {
+		if seconds <= b {
+			r.counts[i]++
+		}
+	}
+}
+func (r *Registry) WriteError() { r.mu.Lock(); r.writeErrors++; r.mu.Unlock() }
+
+// Handler emits no queue gauges when PostgreSQL cannot be queried; zero is never substituted for unknown.
+func (r *Registry) Handler(databaseURL string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/metrics" {
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		r.mu.Lock()
+		success, failure, writeErrors, counts, count, sum := r.success, r.failure, r.writeErrors, r.counts, r.count, r.sum
+		r.mu.Unlock()
+		fmt.Fprintln(w, "# HELP webhook_delivery_attempts_total HTTP delivery attempts by outcome.\n# TYPE webhook_delivery_attempts_total counter")
+		fmt.Fprintf(w, "webhook_delivery_attempts_total{result=\"success\"} %d\nwebhook_delivery_attempts_total{result=\"error\"} %d\n", success, failure)
+		fmt.Fprintln(w, "# HELP webhook_delivery_result_write_errors_total Failed attempts to persist a delivery result.\n# TYPE webhook_delivery_result_write_errors_total counter")
+		fmt.Fprintf(w, "webhook_delivery_result_write_errors_total %d\n", writeErrors)
+		fmt.Fprintln(w, "# HELP webhook_delivery_duration_seconds Time spent sending an HTTP attempt.\n# TYPE webhook_delivery_duration_seconds histogram")
+		for i, b := range bounds {
+			fmt.Fprintf(w, "webhook_delivery_duration_seconds_bucket{le=\"%g\"} %d\n", b, counts[i])
+		}
+		fmt.Fprintf(w, "webhook_delivery_duration_seconds_bucket{le=\"+Inf\"} %d\nwebhook_delivery_duration_seconds_sum %g\nwebhook_delivery_duration_seconds_count %d\n", count, sum, count)
+		ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
+		defer cancel()
+		conn, err := pgx.Connect(ctx, databaseURL)
+		var pending, inflight, dead, disabled int64
+		var oldest float64
+		if err == nil {
+			defer conn.Close(context.Background())
+			err = conn.QueryRow(ctx, `SELECT
+		 count(*) FILTER (WHERE d.status='pending' AND s.enabled),
+		 count(*) FILTER (WHERE d.status='in_flight' AND s.enabled),
+		 count(*) FILTER (WHERE d.status='dead'),
+		 count(*) FILTER (WHERE d.status IN ('pending','in_flight') AND NOT coalesce(s.enabled,false)),
+		 coalesce(greatest(0,extract(epoch from (now()-min(d.created_at) FILTER (WHERE d.status='pending' AND s.enabled)))),0)::float8
+		 FROM deliveries d LEFT JOIN subscriptions s ON s.merchant_id=d.merchant_id`).Scan(&pending, &inflight, &dead, &disabled, &oldest)
+		}
+		fmt.Fprintln(w, "# HELP webhook_queue_scrape_success Whether PostgreSQL queue metrics were read.\n# TYPE webhook_queue_scrape_success gauge")
+		if err != nil {
+			fmt.Fprintln(w, "webhook_queue_scrape_success 0")
+			return
+		}
+		fmt.Fprintln(w, "webhook_queue_scrape_success 1")
+		fmt.Fprintln(w, "# HELP webhook_queue_deliveries Number of deliveries by queue status.\n# TYPE webhook_queue_deliveries gauge")
+		fmt.Fprintf(w, "webhook_queue_deliveries{status=\"pending\"} %d\nwebhook_queue_deliveries{status=\"in_flight\"} %d\nwebhook_queue_deliveries{status=\"dead\"} %d\nwebhook_queue_deliveries{status=\"disabled\"} %d\n", pending, inflight, dead, disabled)
+		fmt.Fprintln(w, "# HELP webhook_queue_oldest_pending_seconds Age of oldest pending delivery for an enabled subscription.\n# TYPE webhook_queue_oldest_pending_seconds gauge")
+		fmt.Fprintf(w, "webhook_queue_oldest_pending_seconds %g\n", oldest)
+	})
+}

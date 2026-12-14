@@ -83,6 +83,25 @@ spec:
       ports:
         - port: 27017
 ---
+# Prometheus can scrape the dedicated metrics port, without access to the subscription API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: webhook-service-metrics
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: webhook-service
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 5701
+          protocol: TCP
+---
 # Kafka: Strimzi also generates an exporter ingress policy permitting access to its metrics port.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

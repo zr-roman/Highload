@@ -1,0 +1,84 @@
+package metrics
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"webhook-service/internal/database"
+)
+
+func TestCountersAndUnavailableDatabase(t *testing.T) {
+	r := &Registry{}
+	r.Observe(200*time.Millisecond, true)
+	r.Observe(2*time.Second, false)
+	r.WriteError()
+	w := httptest.NewRecorder()
+	r.Handler("postgres://127.0.0.1:1/no?connect_timeout=1").ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, want := range []string{`webhook_delivery_attempts_total{result="success"} 1`, `webhook_delivery_attempts_total{result="error"} 1`, `webhook_delivery_duration_seconds_bucket{le="0.5"} 1`, `webhook_delivery_duration_seconds_count 2`, `webhook_delivery_result_write_errors_total 1`, `webhook_queue_scrape_success 0`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Contains(w.Body.String(), "webhook_queue_deliveries{") {
+		t.Fatal("unavailable database reported queue values")
+	}
+}
+
+func TestQueueMetrics(t *testing.T) {
+	base := os.Getenv("WEBHOOK_TEST_DATABASE_URL")
+	if base == "" {
+		t.Fatal("WEBHOOK_TEST_DATABASE_URL is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	admin, err := pgx.Connect(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	schema := fmt.Sprintf("metrics_test_%d", time.Now().UnixNano())
+	ident := pgx.Identifier{schema}.Sanitize()
+	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE")
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	db := u.String()
+	if err = database.Apply(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	c, err := pgx.Connect(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(context.Background())
+	_, err = c.Exec(ctx, `INSERT INTO subscriptions (merchant_id,url,secret,enabled) VALUES (1,'http://one','s',true),(2,'http://two','s',false);
+	INSERT INTO deliveries (id,payment_id,merchant_id,type,body,status,created_at) VALUES
+	('a','00000000-0000-4000-8000-000000000001',1,'payment.captured','x','pending',now()-interval '10 minutes'),
+	('b','00000000-0000-4000-8000-000000000002',2,'payment.captured','x','pending',now()-interval '1 hour'),
+	('c','00000000-0000-4000-8000-000000000003',1,'payment.captured','x','dead',now());`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	(&Registry{}).Handler(db).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	body := w.Body.String()
+	for _, want := range []string{`webhook_queue_scrape_success 1`, `webhook_queue_deliveries{status="pending"} 1`, `webhook_queue_deliveries{status="disabled"} 1`, `webhook_queue_deliveries{status="dead"} 1`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %s in %s", want, body)
+		}
+	}
+}

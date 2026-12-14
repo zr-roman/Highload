@@ -11,6 +11,104 @@ rule_files:
 evaluation_interval: 30s
 
 tests:
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="0"}'
+        values: '0x14'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: WebhookKafkaOffsetsIncomplete
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook Kafka offsets are incomplete"
+              description: "Check both topics and eight partitions each; new groups may not have committed every offset yet."
+  - interval: 30s
+    input_series:
+      - series: 'up{job="webhook-service",namespace="highload",instance="pod1"}'
+        values: '1 0 0 0 0 0 1 1'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: WebhookMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook metrics endpoint is unavailable"
+              description: "Check the webhook deployment, PodMonitor and network policy."
+      - eval_time: 3m
+        alertname: WebhookMetricsUnavailable
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="0"}'
+        values: '0 1200 1200 1200 1200 1200 0'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: WebhookKafkaBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook Kafka consumer is behind"
+              description: "Check the webhook service, database and Kafka; missing offsets are not zero."
+      - eval_time: 3m
+        alertname: WebhookKafkaBacklog
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'webhook_queue_oldest_pending_seconds{job="webhook-service",instance="pod1"}'
+        values: '0 301 301 0 301 301 301 301 301 0 0'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: WebhookQueueOld
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: WebhookQueueOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook deliveries have been waiting over five minutes"
+              description: "Check the receiver, delivery workers, network and PostgreSQL."
+      - eval_time: 5m
+        alertname: WebhookQueueOld
+        exp_alerts: []
+
+  - interval: 30s
+    input_series:
+      - series: 'webhook_queue_deliveries{job="webhook-service",instance="pod1",status="dead"}'
+        values: '3 3 4 4 4 4 4'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: WebhookDeadGrowing
+        exp_alerts: []
+      - eval_time: 1m30s
+        alertname: WebhookDeadGrowing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook dead-letter queue has grown"
+              description: "Inspect dead deliveries and the receiver before replaying them."
+
+  - interval: 30s
+    input_series:
+      - series: 'webhook_queue_scrape_success{job="webhook-service",instance="pod1"}'
+        values: '1 0 0 0 0 0 1 1'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: WebhookQueueMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook queue metrics are unavailable"
+              description: "Check PostgreSQL and webhook database connectivity; queue state is unknown."
+      - eval_time: 3m
+        alertname: WebhookQueueMetricsUnavailable
+        exp_alerts: []
   # A short burst clears before the two-minute window; sustained lag fires, then resolves.
   - interval: 30s
     input_series:

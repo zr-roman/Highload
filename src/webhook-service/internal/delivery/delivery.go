@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"webhook-service/internal/address"
 	"webhook-service/internal/clock"
+	"webhook-service/internal/metrics"
 	"webhook-service/internal/signature"
 )
 
@@ -209,8 +210,11 @@ func (r *Runner) worker(ctx context.Context) {
 			r.Logger.Error("webhook claim failed", "error", err)
 		}
 		if t != nil {
+			started := time.Now()
 			code, retryAfter, sendErr := r.send(ctx, t)
+			metrics.Default.Observe(time.Since(started), sendErr == nil)
 			if err := r.finishWithRetry(ctx, t, code, retryAfter, sendErr); err != nil && ctx.Err() == nil {
+				metrics.Default.WriteError()
 				r.Logger.Error("webhook result failed", "error", err)
 			}
 			continue

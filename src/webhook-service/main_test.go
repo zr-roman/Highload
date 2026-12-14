@@ -17,12 +17,33 @@ import (
 func TestDefaultAddress(t *testing.T) {
 	t.Setenv("WEBHOOK_DATABASE_URL", "postgres://localhost:5433/webhooks")
 	t.Setenv("WEBHOOK_ADDR", "")
+	t.Setenv("WEBHOOK_METRICS_ADDR", "")
 	if err := os.Unsetenv("WEBHOOK_ADDR"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Unsetenv("WEBHOOK_METRICS_ADDR"); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := configFromEnv()
 	if err != nil || cfg.Addr != ":5700" {
 		t.Fatalf("default address %q, error %v", cfg.Addr, err)
+	}
+	if cfg.MetricsAddr != ":5701" {
+		t.Fatalf("default metrics address = %q", cfg.MetricsAddr)
+	}
+}
+
+func TestMetricsAddressValidation(t *testing.T) {
+	t.Setenv("WEBHOOK_DATABASE_URL", "postgres://localhost:5433/webhooks")
+	for _, tc := range []struct {
+		addr string
+		ok   bool
+	}{{":5701", true}, {"127.0.0.1:5701", true}, {"", false}, {":0", false}, {"localhost", false}, {":65536", false}} {
+		t.Setenv("WEBHOOK_METRICS_ADDR", tc.addr)
+		_, err := configFromEnv()
+		if (err == nil) != tc.ok {
+			t.Errorf("metrics address %q: %v", tc.addr, err)
+		}
 	}
 }
 

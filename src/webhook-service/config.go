@@ -14,6 +14,7 @@ import (
 
 type config struct {
 	Addr           string
+	MetricsAddr    string
 	DatabaseURL    string
 	KafkaBrokers   []string
 	DeliveryURLs   []string
@@ -33,6 +34,18 @@ func configFromEnv() (config, error) {
 	n, err := strconv.Atoi(port)
 	if err != nil || strings.Trim(port, "0123456789") != "" || n < 1 || n > 65535 {
 		return config{}, fmt.Errorf("WEBHOOK_ADDR: port must be a number between 1 and 65535")
+	}
+	metricsAddr, present := os.LookupEnv("WEBHOOK_METRICS_ADDR")
+	if !present {
+		metricsAddr = ":5701"
+	}
+	metricsHost, metricsPort, err := net.SplitHostPort(metricsAddr)
+	if err != nil || strings.ContainsAny(metricsHost, " \t\r\n/") {
+		return config{}, fmt.Errorf("WEBHOOK_METRICS_ADDR: expected host:port")
+	}
+	metricsNum, err := strconv.Atoi(metricsPort)
+	if err != nil || strings.Trim(metricsPort, "0123456789") != "" || metricsNum < 1 || metricsNum > 65535 {
+		return config{}, fmt.Errorf("WEBHOOK_METRICS_ADDR: invalid port")
 	}
 	databaseURL := os.Getenv("WEBHOOK_DATABASE_URL")
 	if databaseURL == "" {
@@ -68,5 +81,5 @@ func configFromEnv() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
-	return config{Addr: addr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy}, nil
+	return config{Addr: addr, MetricsAddr: metricsAddr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy}, nil
 }
