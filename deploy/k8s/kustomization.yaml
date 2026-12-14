@@ -76,10 +76,10 @@ images:
     newTag: 4709fb12ac04
     newName: ghcr.io/zr-roman/antifraud
   - name: webhook-service
-    newTag: b85da098654b
+    newTag: ed0a238541f0
     newName: ghcr.io/zr-roman/webhook-service
   - name: webhook-sink
-    newTag: b85da098654b
+    newTag: ed0a238541f0
     newName: ghcr.io/zr-roman/webhook-sink
   - name: frontend
     newTag: 143fa83924e3
