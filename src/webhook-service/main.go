@@ -61,7 +61,7 @@ func main() {
 	var deliveryDone chan struct{}
 	if len(cfg.DeliveryURLs) > 0 {
 		deliveryDone = make(chan struct{})
-		runner := &delivery.Runner{DatabaseURL: cfg.DatabaseURL, AllowedURLs: cfg.DeliveryURLs, Clock: app.clock, Logger: logger, Client: delivery.NewClient()}
+		runner := &delivery.Runner{DatabaseURL: cfg.DatabaseURL, AllowedURLs: cfg.DeliveryURLs, Clock: app.clock, Logger: logger, Client: delivery.NewClient(), Policy: cfg.DeliveryPolicy}
 		go func() { runner.Run(workCtx); close(deliveryDone) }()
 	}
 	if err := app.run(workCtx, cfg, logger); err != nil {
@@ -79,11 +79,16 @@ func main() {
 }
 
 func handler() http.Handler {
+	return handlerWithDatabase("")
+}
+
+func handlerWithDatabase(databaseURL string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok"))
 	})
+	delivery.RegisterAPI(mux, databaseURL)
 	return mux
 }
 
@@ -92,7 +97,7 @@ func (app *application) run(ctx context.Context, cfg config, logger *slog.Logger
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: handler(), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: handlerWithDatabase(cfg.DatabaseURL), ReadHeaderTimeout: 5 * time.Second}
 	return serve(ctx, server, listener, logger)
 }
 

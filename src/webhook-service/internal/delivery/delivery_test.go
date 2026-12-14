@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,7 +34,7 @@ func TestSendSignsAndRejectsRedirects(t *testing.T) {
 	}))
 	defer server.Close()
 	r := Runner{AllowedURLs: []string{server.URL}, Clock: clock.NewFake(now), Client: NewClient()}
-	code, err := r.send(context.Background(), &task{id: "evt_test", url: server.URL, secret: "secret", body: []byte(`{"ok":true}`)})
+	code, _, err := r.send(context.Background(), &task{id: "evt_test", url: server.URL, secret: "secret", body: []byte(`{"ok":true}`)})
 	if err == nil || code != 302 || forwarded.Load() {
 		t.Fatalf("code=%d error=%v followed=%v", code, err, forwarded.Load())
 	}
@@ -166,5 +167,63 @@ func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
 	}
 	if err = conn.QueryRow(ctx, "SELECT status FROM deliveries WHERE id='evt_1'").Scan(&status); err != nil || status != "delivered" {
 		t.Fatalf("completion: %s %v", status, err)
+	}
+	// Eighth failed attempt becomes dead; replay must only affect the requested merchant.
+	if _, err = conn.Exec(ctx, "UPDATE deliveries SET status='in_flight',attempts=7,lease_until=now()+interval '30 seconds' WHERE id='evt_1' RETURNING lease_until"); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow(ctx, "SELECT lease_until FROM deliveries WHERE id='evt_1'").Scan(&reclaimed.lease); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed.attempts = 7
+	r.Policy = DefaultPolicy()
+	r.Policy.BreakerThreshold = 1
+	if err = r.finishWithRetry(ctx, reclaimed, 503, "10", fmt.Errorf("failed")); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow(ctx, "SELECT status FROM deliveries WHERE id='evt_1'").Scan(&status); err != nil || status != "dead" {
+		t.Fatalf("DLQ: %s %v", status, err)
+	}
+	if _, err = conn.Exec(ctx, "UPDATE deliveries SET status='pending',next_attempt_at=now() WHERE id IN ('evt_2','evt_6')"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := r.claim(ctx)
+	if err != nil || other == nil || other.id != "evt_6" {
+		t.Fatalf("open breaker blocked other receiver: %+v %v", other, err)
+	}
+	if err = r.finish(ctx, other, 204, nil); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	RegisterAPI(mux, db)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/merchants/1/webhook-deliveries?status=dead", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "evt_1") {
+		t.Fatalf("DLQ list %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/merchants/2/webhook-deliveries/evt_1/replay", nil))
+	if w.Code != 404 {
+		t.Fatalf("wrong merchant replay %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/merchants/1/webhook-deliveries/evt_1/replay", nil))
+	if w.Code != 204 {
+		t.Fatalf("replay %d %s", w.Code, w.Body.String())
+	}
+	var attempts int
+	if err = conn.QueryRow(ctx, "SELECT status,attempts FROM deliveries WHERE id='evt_1'").Scan(&status, &attempts); err != nil || status != "pending" || attempts != 0 {
+		t.Fatalf("replay %s attempts=%d err=%v", status, attempts, err)
+	}
+	if err = conn.QueryRow(ctx, "UPDATE deliveries SET status='in_flight',lease_until=now()+interval '30 seconds' WHERE id='evt_1' RETURNING lease_until").Scan(&reclaimed.lease); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed.attempts = 0
+	if err = r.finishWithRetry(ctx, reclaimed, 410, "", fmt.Errorf("gone")); err != nil {
+		t.Fatal(err)
+	}
+	var enabled bool
+	if err = conn.QueryRow(ctx, "SELECT d.status,s.enabled FROM deliveries d JOIN subscriptions s USING (merchant_id) WHERE d.id='evt_1'").Scan(&status, &enabled); err != nil || status != "dead" || enabled {
+		t.Fatalf("410 status=%s enabled=%v err=%v", status, enabled, err)
 	}
 }

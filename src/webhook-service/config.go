@@ -9,13 +9,15 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"webhook-service/internal/delivery"
 )
 
 type config struct {
-	Addr         string
-	DatabaseURL  string
-	KafkaBrokers []string
-	DeliveryURLs []string
+	Addr           string
+	DatabaseURL    string
+	KafkaBrokers   []string
+	DeliveryURLs   []string
+	DeliveryPolicy delivery.Policy
 }
 
 // configFromEnv validates the listener before the service starts.
@@ -62,5 +64,9 @@ func configFromEnv() (config, error) {
 			deliveryURLs = append(deliveryURLs, raw)
 		}
 	}
-	return config{Addr: addr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs}, nil
+	policy, err := delivery.PolicyFromEnv(os.Getenv)
+	if err != nil {
+		return config{}, err
+	}
+	return config{Addr: addr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy}, nil
 }

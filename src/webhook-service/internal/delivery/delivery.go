@@ -22,6 +22,7 @@ type task struct {
 	id, url, secret string
 	body            []byte
 	lease           time.Time
+	attempts        int
 }
 
 // Runner owns a small worker pool. Only the explicitly configured receiver URL is eligible.
@@ -31,6 +32,7 @@ type Runner struct {
 	Clock       clock.Clock
 	Logger      *slog.Logger
 	Client      *http.Client
+	Policy      Policy
 }
 
 func NewClient() *http.Client {
@@ -57,13 +59,14 @@ func (r *Runner) claim(ctx context.Context) (*task, error) {
 	err = tx.QueryRow(ctx, `WITH candidate AS (
 	 SELECT d.id FROM deliveries d JOIN subscriptions s ON s.merchant_id=d.merchant_id
 	 WHERE s.enabled AND s.url=ANY($1::text[]) AND ((d.status='pending' AND d.next_attempt_at<=now()) OR (d.status='in_flight' AND d.lease_until<=now()))
+	 AND NOT EXISTS (SELECT 1 FROM webhook_breakers b WHERE b.url=s.url AND b.open_until>now())
 	 AND NOT EXISTS (SELECT 1 FROM deliveries active JOIN subscriptions owner ON owner.merchant_id=active.merchant_id
 	   WHERE owner.url=s.url AND active.status='in_flight' AND active.lease_until>now())
 	 ORDER BY d.next_attempt_at,d.id FOR UPDATE OF d SKIP LOCKED LIMIT 1
 	 ), claimed AS (
 	 UPDATE deliveries d SET status='in_flight',lease_until=now()+interval '30 seconds',updated_at=now()
-	 FROM candidate c WHERE d.id=c.id RETURNING d.id,d.merchant_id,d.body,d.lease_until
-	 ) SELECT c.id,s.url,s.secret,c.body,c.lease_until FROM claimed c JOIN subscriptions s ON s.merchant_id=c.merchant_id`, r.AllowedURLs).Scan(&t.id, &t.url, &t.secret, &t.body, &t.lease)
+	 FROM candidate c WHERE d.id=c.id RETURNING d.id,d.merchant_id,d.body,d.lease_until,d.attempts
+	 ) SELECT c.id,s.url,s.secret,c.body,c.lease_until,c.attempts FROM claimed c JOIN subscriptions s ON s.merchant_id=c.merchant_id`, r.AllowedURLs).Scan(&t.id, &t.url, &t.secret, &t.body, &t.lease, &t.attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -76,7 +79,7 @@ func (r *Runner) claim(ctx context.Context) (*task, error) {
 	return &t, nil
 }
 
-func (r *Runner) send(ctx context.Context, t *task) (int, error) {
+func (r *Runner) send(ctx context.Context, t *task) (int, string, error) {
 	allowed := false
 	for _, u := range r.AllowedURLs {
 		if t.url == u {
@@ -85,11 +88,11 @@ func (r *Runner) send(ctx context.Context, t *task) (int, error) {
 		}
 	}
 	if !allowed {
-		return 0, errors.New("receiver is not allowed")
+		return 0, "", errors.New("receiver is not allowed")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(t.body))
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	ts := r.Clock.Now().Unix()
 	req.Header.Set("Content-Type", "application/json")
@@ -99,41 +102,88 @@ func (r *Runner) send(ctx context.Context, t *task) (int, error) {
 	req.Header.Set("Webhook-Signature", signature.Sign(t.secret, t.id, ts, t.body))
 	resp, err := r.Client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer resp.Body.Close()
-	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if err != nil {
-		return resp.StatusCode, err
-	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("receiver returned HTTP %d", resp.StatusCode)
+		return resp.StatusCode, resp.Header.Get("Retry-After"), fmt.Errorf("receiver returned HTTP %d", resp.StatusCode)
 	}
-	return resp.StatusCode, nil
+	return resp.StatusCode, "", nil
 }
 
 func (r *Runner) finish(ctx context.Context, t *task, code int, sendErr error) error {
+	return r.finishWithRetry(ctx, t, code, "", sendErr)
+}
+
+func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAfter string, sendErr error) error {
 	conn, err := pgx.Connect(ctx, r.DatabaseURL)
 	if err != nil {
 		return err
 	}
 	defer conn.Close(context.Background())
+	p := r.Policy
+	if len(p.Schedule) == 0 {
+		p = DefaultPolicy()
+	}
+	if err := p.Validate(); err != nil {
+		return err
+	}
 	status := "delivered"
 	message := ""
+	now := r.Clock.Now()
+	var next any
 	if sendErr != nil {
-		status = "pending"
+		status = "dead"
 		message = "delivery failed"
+		if code != http.StatusGone {
+			if code != http.StatusTooManyRequests && code != http.StatusServiceUnavailable {
+				retryAfter = ""
+			}
+			if scheduled, ok := p.next(now, t.attempts+1, retryAfter, randomJitter()); ok {
+				status = "pending"
+				next = scheduled
+			}
+		}
 	}
 	var httpStatus any
 	if code != 0 {
 		httpStatus = code
 	}
 	// The lease value fences out a worker whose claim expired and was taken over.
-	_, err = conn.Exec(ctx, `UPDATE deliveries SET status=$3,attempts=attempts+1,lease_until=NULL,
-	 next_attempt_at=CASE WHEN $3='pending' THEN now()+interval '1 minute' ELSE next_attempt_at END,
-	 last_http_status=$4,last_error=NULLIF($5,''),updated_at=now()
-	 WHERE id=$1 AND status='in_flight' AND lease_until=$2`, t.id, t.lease, status, httpStatus, message)
-	return err
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(727065310605)"); err != nil {
+		return err
+	}
+	var merchant int64
+	err = tx.QueryRow(ctx, `UPDATE deliveries SET status=$3,attempts=attempts+1,lease_until=NULL,
+	 next_attempt_at=COALESCE($6::timestamptz,next_attempt_at),last_http_status=$4,last_error=NULLIF($5,''),updated_at=now()
+	 WHERE id=$1 AND status='in_flight' AND lease_until=$2 RETURNING merchant_id`, t.id, t.lease, status, httpStatus, message, next).Scan(&merchant)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if code == http.StatusGone {
+		if _, err = tx.Exec(ctx, "UPDATE subscriptions SET enabled=false,updated_at=now() WHERE merchant_id=$1 AND url=$2", merchant, t.url); err != nil {
+			return err
+		}
+	} else if sendErr == nil {
+		if _, err = tx.Exec(ctx, "DELETE FROM webhook_breakers WHERE url=$1", t.url); err != nil {
+			return err
+		}
+	} else {
+		if _, err = tx.Exec(ctx, `INSERT INTO webhook_breakers (url,failures,open_until) VALUES ($1,1,CASE WHEN $2<=1 THEN $3::timestamptz ELSE NULL END)
+		 ON CONFLICT(url) DO UPDATE SET failures=webhook_breakers.failures+1,open_until=CASE WHEN webhook_breakers.failures+1 >= $2 THEN $3::timestamptz ELSE NULL END`, t.url, p.BreakerThreshold, now.Add(p.BreakerPause)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *Runner) worker(ctx context.Context) {
@@ -143,8 +193,8 @@ func (r *Runner) worker(ctx context.Context) {
 			r.Logger.Error("webhook claim failed", "error", err)
 		}
 		if t != nil {
-			code, sendErr := r.send(ctx, t)
-			if err := r.finish(ctx, t, code, sendErr); err != nil && ctx.Err() == nil {
+			code, retryAfter, sendErr := r.send(ctx, t)
+			if err := r.finishWithRetry(ctx, t, code, retryAfter, sendErr); err != nil && ctx.Err() == nil {
 				r.Logger.Error("webhook result failed", "error", err)
 			}
 			continue
