@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"webhook-service/internal/database"
 	"webhook-service/internal/metrics"
@@ -20,6 +21,8 @@ import (
 
 // ErrInvalidEvent identifies a permanent payload error, not an infrastructure failure.
 var ErrInvalidEvent = errors.New("invalid payment event")
+
+const maxBatchRecords = 100
 
 type payment struct {
 	PaymentID   string    `json:"paymentId"`
@@ -83,17 +86,74 @@ func decode(topic string, raw []byte) (payment, envelope, error) {
 	return p, envelope{id, "payment." + status, timestamp(final), data{p.PaymentID, p.MerchantID, p.Amount, p.Currency, status, timestamp(p.CreatedAt)}}, nil
 }
 
-// Store writes one event atomically; duplicate deliveries and events without an eligible subscription are ignored.
-func Store(ctx context.Context, databaseURL, topic string, raw []byte) error {
+type entry struct {
+	ID         string    `json:"id"`
+	PaymentID  string    `json:"payment_id"`
+	MerchantID int64     `json:"merchant_id"`
+	Type       string    `json:"type"`
+	Body       []byte    `json:"body"`
+	FinalAt    time.Time `json:"final_at"`
+}
+
+func prepare(topic string, raw []byte) (entry, error) {
 	p, event, err := decode(topic, raw)
 	if err != nil {
-		return err
+		return entry{}, err
 	}
 	body, err := json.Marshal(event)
 	if err != nil {
-		return err
+		return entry{}, err
 	}
 	finalTime, err := time.Parse(time.RFC3339Nano, event.CreatedAt)
+	if err != nil {
+		return entry{}, err
+	}
+	return entry{event.EventID, p.PaymentID, p.MerchantID, event.Type, body, finalTime}, nil
+}
+
+type transactionStarter interface {
+	Begin(context.Context) (pgx.Tx, error)
+}
+
+func storeBatch(ctx context.Context, db transactionStarter, entries []entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return fmt.Errorf("encode inbox batch: %w", err)
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin inbox transaction: %w", err)
+	}
+	defer tx.Rollback(context.Background())
+	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
+		return fmt.Errorf("lock inbox transaction: %w", err)
+	}
+	_, err = tx.Exec(ctx, `WITH input AS MATERIALIZED (
+	 SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(id text,payment_id uuid,merchant_id bigint,type text,body text,final_at timestamptz)
+	), eligible AS MATERIALIZED (
+	 SELECT s.merchant_id,s.created_at FROM subscriptions s
+	 WHERE s.enabled AND s.merchant_id IN (SELECT merchant_id FROM input)
+	 ORDER BY s.merchant_id FOR UPDATE OF s
+	)
+	INSERT INTO deliveries (id,payment_id,merchant_id,type,body)
+	SELECT i.id,i.payment_id,i.merchant_id,i.type,decode(i.body,'base64')
+	FROM input i JOIN eligible s ON s.merchant_id=i.merchant_id AND s.created_at<=i.final_at
+	ON CONFLICT DO NOTHING`, data)
+	if err != nil {
+		return fmt.Errorf("insert inbox batch: %w", err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit inbox transaction: %w", err)
+	}
+	return nil
+}
+
+// Store supports individual events, including callers outside the long-running consumer.
+func Store(ctx context.Context, databaseURL, topic string, raw []byte) error {
+	prepared, err := prepare(topic, raw)
 	if err != nil {
 		return err
 	}
@@ -102,23 +162,28 @@ func Store(ctx context.Context, databaseURL, topic string, raw []byte) error {
 		return fmt.Errorf("connect database: %w", err)
 	}
 	defer conn.Close(context.Background())
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin inbox transaction: %w", err)
+	return storeBatch(ctx, conn, []entry{prepared})
+}
+
+func processBatch(ctx context.Context, records []*kgo.Record, store func(context.Context, []entry) error, commit func(context.Context, ...*kgo.Record) error) error {
+	entries := make([]entry, 0, len(records))
+	for _, record := range records {
+		e, err := prepare(record.Topic, record.Value)
+		if err != nil {
+			if !errors.Is(err, ErrInvalidEvent) {
+				return fmt.Errorf("prepare %s partition %d offset %d: %w", record.Topic, record.Partition, record.Offset, err)
+			}
+			slog.Warn("skipping invalid payment event", "topic", record.Topic, "partition", record.Partition, "offset", record.Offset, "reason", err.Error())
+			metrics.Default.InvalidEvent()
+			continue
+		}
+		entries = append(entries, e)
 	}
-	defer tx.Rollback(context.Background())
-	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
-		return fmt.Errorf("lock inbox transaction: %w", err)
+	if err := store(ctx, entries); err != nil {
+		return fmt.Errorf("store batch: %w", err)
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO deliveries (id, payment_id, merchant_id, type, body)
-		SELECT $1, $2::uuid, $3, $4, $5 FROM
-		(SELECT merchant_id FROM subscriptions WHERE merchant_id = $3 AND enabled AND created_at <= $6 FOR UPDATE) eligible
-		ON CONFLICT (payment_id, type) DO NOTHING`, event.EventID, p.PaymentID, p.MerchantID, event.Type, body, finalTime)
-	if err != nil {
-		return fmt.Errorf("insert delivery: %w", err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit inbox transaction: %w", err)
+	if err := commit(ctx, records...); err != nil {
+		return fmt.Errorf("commit offsets: %w", err)
 	}
 	return nil
 }
@@ -138,10 +203,20 @@ func process(ctx context.Context, record *kgo.Record, store func(context.Context
 	return nil
 }
 
-// Run processes records one at a time, keeping the assignment until storage and offset commit succeed.
+// Run keeps the assignment until the entire batch is stored and its offsets are committed.
 func Run(ctx context.Context, client *kgo.Client, databaseURL string) error {
+	poolConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return fmt.Errorf("parse inbox pool: %w", err)
+	}
+	poolConfig.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		return fmt.Errorf("create inbox pool: %w", err)
+	}
+	defer pool.Close()
 	for ctx.Err() == nil {
-		fetches := client.PollRecords(ctx, 1)
+		fetches := client.PollRecords(ctx, maxBatchRecords)
 		if ctx.Err() != nil {
 			client.AllowRebalance()
 			break
@@ -155,16 +230,17 @@ func Run(ctx context.Context, client *kgo.Client, databaseURL string) error {
 			client.AllowRebalance()
 			continue
 		}
-		record := iter.Next()
-		err := process(ctx, record, func(ctx context.Context, record *kgo.Record) error {
-			return Store(ctx, databaseURL, record.Topic, record.Value)
-		}, func(ctx context.Context, record *kgo.Record) error { return client.CommitRecords(ctx, record) })
+		var records []*kgo.Record
+		for !iter.Done() {
+			records = append(records, iter.Next())
+		}
+		err := processBatch(ctx, records, func(ctx context.Context, entries []entry) error { return storeBatch(ctx, pool, entries) }, client.CommitRecords)
 		if err != nil {
 			client.AllowRebalance()
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("process %s partition %d offset %d: %w", record.Topic, record.Partition, record.Offset, err)
+			return fmt.Errorf("process inbox batch (%d records): %w", len(records), err)
 		}
 		client.AllowRebalance()
 	}

@@ -105,3 +105,38 @@ func TestInvalidEventIsCommittedButInfrastructureErrorIsNot(t *testing.T) {
 		t.Fatalf("database failure committed: commits=%d err=%v", commits, err)
 	}
 }
+
+func TestProcessBatchPreservesOffsetSafety(t *testing.T) {
+	ctx := context.Background()
+	records := []*kgo.Record{{Topic: "payments.captured", Partition: 0, Offset: 4, Value: []byte(captured)}, {Topic: "payments.captured", Partition: 0, Offset: 5, Value: []byte(`{`)}, {Topic: "payments.captured", Partition: 1, Offset: 7, Value: []byte(captured)}}
+	stored, committed := 0, 0
+	store := func(_ context.Context, entries []entry) error {
+		stored++
+		if len(entries) != 2 {
+			t.Fatalf("valid entries=%d", len(entries))
+		}
+		return nil
+	}
+	commit := func(_ context.Context, got ...*kgo.Record) error {
+		committed++
+		if len(got) != len(records) {
+			t.Fatalf("committed records=%d", len(got))
+		}
+		return nil
+	}
+	if err := processBatch(ctx, records, store, commit); err != nil || stored != 1 || committed != 1 {
+		t.Fatalf("stored=%d committed=%d err=%v", stored, committed, err)
+	}
+	failedStore := func(context.Context, []entry) error { return errors.New("database unavailable") }
+	if err := processBatch(ctx, records, failedStore, commit); err == nil || committed != 1 {
+		t.Fatalf("database failure committed: %d %v", committed, err)
+	}
+	failedCommit := func(context.Context, ...*kgo.Record) error { return errors.New("Kafka unavailable") }
+	if err := processBatch(ctx, records, store, failedCommit); err == nil {
+		t.Fatal("commit failure ignored")
+	}
+	unknown := []*kgo.Record{{Topic: "unexpected", Value: []byte(captured)}}
+	if err := processBatch(ctx, unknown, store, commit); err == nil || committed != 1 {
+		t.Fatalf("unknown topic was committed: %d %v", committed, err)
+	}
+}
