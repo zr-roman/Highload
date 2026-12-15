@@ -4,14 +4,117 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"webhook-service/internal/database"
+	"webhook-service/internal/metrics"
 )
+
+func TestInvalidKafkaEventsDoNotBlockValidEvent(t *testing.T) {
+	db, broker := os.Getenv("WEBHOOK_TEST_DATABASE_URL"), os.Getenv("WEBHOOK_TEST_KAFKA_BROKER")
+	if db == "" || broker == "" {
+		t.Skip("set WEBHOOK_TEST_DATABASE_URL and WEBHOOK_TEST_KAFKA_BROKER for isolated integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := database.Apply(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	merchant := time.Now().UnixNano() % 1000000000000
+	if _, err = conn.Exec(ctx, "INSERT INTO subscriptions (merchant_id,url,secret,created_at) VALUES ($1,'http://sink','test',now()-interval '1 minute')", merchant); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Exec(context.Background(), "DELETE FROM deliveries WHERE merchant_id=$1", merchant)
+	defer conn.Exec(context.Background(), "DELETE FROM subscriptions WHERE merchant_id=$1", merchant)
+	producer, err := kgo.NewClient(kgo.SeedBrokers(broker), kgo.AllowAutoTopicCreation(), kgo.RecordPartitioner(kgo.ManualPartitioner()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer producer.Close()
+	produce := func(body []byte) int64 {
+		for {
+			record := &kgo.Record{Topic: "payments.captured", Partition: 0, Value: body}
+			err := producer.ProduceSync(ctx, record).FirstErr()
+			if err == nil {
+				return record.Offset
+			}
+			if ctx.Err() != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+		}
+	}
+	// Ensure the topic exists before joining the group on the isolated broker.
+	produce([]byte(`{}`))
+	assigned := make(chan struct{}, 1)
+	worker, err := kgo.NewClient(kgo.SeedBrokers(broker), kgo.ConsumerGroup(fmt.Sprintf("webhook-invalid-test-%d", time.Now().UnixNano())), kgo.ConsumeTopics("payments.captured"), kgo.DisableAutoCommit(), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.BlockRebalanceOnPoll(), kgo.OnPartitionsAssigned(func(_ context.Context, _ *kgo.Client, _ map[string][]int32) {
+		select {
+		case assigned <- struct{}{}:
+		default:
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- Run(workerCtx, worker, db) }()
+	defer func() { stop(); <-done; worker.Close() }()
+	select {
+	case <-assigned:
+	case <-ctx.Done():
+		t.Fatal("consumer was not assigned")
+	}
+	metric := func() uint64 {
+		w := httptest.NewRecorder()
+		metrics.Default.Handler(db).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		for _, line := range strings.Split(w.Body.String(), "\n") {
+			if strings.HasPrefix(line, "webhook_inbox_invalid_events_total ") {
+				n, err := strconv.ParseUint(strings.TrimPrefix(line, "webhook_inbox_invalid_events_total "), 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+		}
+		t.Fatal("invalid-event counter missing")
+		return 0
+	}
+	before := metric()
+	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", merchant)
+	body := fmt.Sprintf(`{"paymentId":%q,"merchantId":%d,"amount":100,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, id, merchant, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+	produce([]byte(`{`))
+	produce([]byte(strings.Replace(body, `"amount":100`, `"amount":0`, 1)))
+	produce([]byte(strings.Replace(body, id, "invalid-uuid", 1)))
+	validOffset := produce([]byte(body))
+	for {
+		var count int
+		if err = conn.QueryRow(ctx, "SELECT count(*) FROM deliveries WHERE payment_id=$1::uuid", id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		committed := worker.CommittedOffsets()["payments.captured"][0].Offset
+		if count == 1 && metric()-before >= 3 && committed > validOffset {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("valid event did not follow invalid events: count=%d committed=%d expected>%d", count, committed, validOffset)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
 
 // The broker and database must be isolated test instances: this test creates subscriptions and Kafka offsets.
 func TestKafkaPostgresRedelivery(t *testing.T) {

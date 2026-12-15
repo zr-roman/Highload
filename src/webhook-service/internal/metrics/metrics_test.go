@@ -19,9 +19,10 @@ func TestCountersAndUnavailableDatabase(t *testing.T) {
 	r.Observe(200*time.Millisecond, true)
 	r.Observe(2*time.Second, false)
 	r.WriteError()
+	r.InvalidEvent()
 	w := httptest.NewRecorder()
 	r.Handler("postgres://127.0.0.1:1/no?connect_timeout=1").ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
-	for _, want := range []string{`webhook_delivery_attempts_total{result="success"} 1`, `webhook_delivery_attempts_total{result="error"} 1`, `webhook_delivery_duration_seconds_bucket{le="0.5"} 1`, `webhook_delivery_duration_seconds_count 2`, `webhook_delivery_result_write_errors_total 1`, `webhook_queue_scrape_success 0`} {
+	for _, want := range []string{`webhook_delivery_attempts_total{result="success"} 1`, `webhook_delivery_attempts_total{result="error"} 1`, `webhook_delivery_duration_seconds_bucket{le="0.5"} 1`, `webhook_delivery_duration_seconds_count 2`, `webhook_delivery_result_write_errors_total 1`, `webhook_inbox_invalid_events_total 1`, `webhook_queue_scrape_success 0`} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("missing %s", want)
 		}

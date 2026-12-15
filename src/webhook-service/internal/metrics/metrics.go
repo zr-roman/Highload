@@ -14,11 +14,11 @@ import (
 var bounds = []float64{0.1, 0.5, 1, 2.5, 5, 10}
 
 type Registry struct {
-	mu                            sync.Mutex
-	success, failure, writeErrors uint64
-	counts                        [6]uint64
-	count                         uint64
-	sum                           float64
+	mu                                           sync.Mutex
+	success, failure, writeErrors, invalidEvents uint64
+	counts                                       [6]uint64
+	count                                        uint64
+	sum                                          float64
 }
 
 var Default = &Registry{}
@@ -43,6 +43,9 @@ func (r *Registry) Observe(duration time.Duration, success bool) {
 }
 func (r *Registry) WriteError() { r.mu.Lock(); r.writeErrors++; r.mu.Unlock() }
 
+// InvalidEvent counts handling attempts; a failed Kafka commit may count the same record again.
+func (r *Registry) InvalidEvent() { r.mu.Lock(); r.invalidEvents++; r.mu.Unlock() }
+
 // Handler emits no queue gauges when PostgreSQL cannot be queried; zero is never substituted for unknown.
 func (r *Registry) Handler(databaseURL string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -52,12 +55,14 @@ func (r *Registry) Handler(databaseURL string) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		r.mu.Lock()
-		success, failure, writeErrors, counts, count, sum := r.success, r.failure, r.writeErrors, r.counts, r.count, r.sum
+		success, failure, writeErrors, invalidEvents, counts, count, sum := r.success, r.failure, r.writeErrors, r.invalidEvents, r.counts, r.count, r.sum
 		r.mu.Unlock()
 		fmt.Fprintln(w, "# HELP webhook_delivery_attempts_total HTTP delivery attempts by outcome.\n# TYPE webhook_delivery_attempts_total counter")
 		fmt.Fprintf(w, "webhook_delivery_attempts_total{result=\"success\"} %d\nwebhook_delivery_attempts_total{result=\"error\"} %d\n", success, failure)
 		fmt.Fprintln(w, "# HELP webhook_delivery_result_write_errors_total Failed attempts to persist a delivery result.\n# TYPE webhook_delivery_result_write_errors_total counter")
 		fmt.Fprintf(w, "webhook_delivery_result_write_errors_total %d\n", writeErrors)
+		fmt.Fprintln(w, "# HELP webhook_inbox_invalid_events_total Invalid Kafka event handling attempts; may repeat if offset commit fails.\n# TYPE webhook_inbox_invalid_events_total counter")
+		fmt.Fprintf(w, "webhook_inbox_invalid_events_total %d\n", invalidEvents)
 		fmt.Fprintln(w, "# HELP webhook_delivery_duration_seconds Time spent sending an HTTP attempt.\n# TYPE webhook_delivery_duration_seconds histogram")
 		for i, b := range bounds {
 			fmt.Fprintf(w, "webhook_delivery_duration_seconds_bucket{le=\"%g\"} %d\n", b, counts[i])

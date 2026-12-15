@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"strings"
 	"testing"
@@ -64,7 +65,43 @@ func TestDecodeFinalized(t *testing.T) {
 
 func TestStoreFailureDoesNotSucceed(t *testing.T) {
 	err := Store(context.Background(), "postgres://localhost:1/webhooks?connect_timeout=1", "payments.captured", []byte(captured))
-	if err == nil {
+	if err == nil || errors.Is(err, ErrInvalidEvent) {
 		t.Fatal("expected database error")
+	}
+}
+
+func TestInvalidEventsAreClassifiedBeforeDatabase(t *testing.T) {
+	for name, raw := range map[string]string{
+		"malformed":     `{`,
+		"amount":        strings.Replace(captured, `"amount":150000`, `"amount":0`, 1),
+		"uuid":          strings.Replace(captured, `0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42`, `not-a-uuid`, 1),
+		"bad-delimiter": strings.Replace(captured, `0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42`, `0198d3a4X7b2e-7c11-9a55-3f0e6d1b8c42`, 1),
+		"invalid-utf8":  string([]byte{0xff}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := Store(context.Background(), "invalid database", "payments.captured", []byte(raw))
+			if !errors.Is(err, ErrInvalidEvent) {
+				t.Fatalf("expected permanent event error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestInvalidEventIsCommittedButInfrastructureErrorIsNot(t *testing.T) {
+	ctx := context.Background()
+	record := &kgo.Record{Topic: "payments.captured", Partition: 0, Offset: 123}
+	commits := 0
+	commit := func(context.Context, *kgo.Record) error { commits++; return nil }
+	invalid := func(context.Context, *kgo.Record) error { return fmt.Errorf("%w: invalid field", ErrInvalidEvent) }
+	if err := process(ctx, record, invalid, commit); err != nil || commits != 1 {
+		t.Fatalf("invalid event: commits=%d err=%v", commits, err)
+	}
+	failedCommit := func(context.Context, *kgo.Record) error { return errors.New("Kafka unavailable") }
+	if err := process(ctx, record, invalid, failedCommit); err == nil {
+		t.Fatal("commit failure ignored")
+	}
+	dbError := func(context.Context, *kgo.Record) error { return errors.New("database unavailable") }
+	if err := process(ctx, record, dbError, commit); err == nil || commits != 1 {
+		t.Fatalf("database failure committed: commits=%d err=%v", commits, err)
 	}
 }

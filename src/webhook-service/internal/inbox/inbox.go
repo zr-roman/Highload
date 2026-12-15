@@ -4,13 +4,21 @@ package inbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"webhook-service/internal/metrics"
 )
+
+// ErrInvalidEvent identifies a permanent payload error, not an infrastructure failure.
+var ErrInvalidEvent = errors.New("invalid payment event")
 
 type payment struct {
 	PaymentID   string    `json:"paymentId"`
@@ -43,8 +51,11 @@ func timestamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.
 
 func decode(topic string, raw []byte) (payment, envelope, error) {
 	var p payment
+	if !utf8.Valid(raw) {
+		return p, envelope{}, fmt.Errorf("%w: invalid UTF-8", ErrInvalidEvent)
+	}
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return p, envelope{}, fmt.Errorf("decode payment: %w", err)
+		return p, envelope{}, fmt.Errorf("%w: malformed JSON or field type", ErrInvalidEvent)
 	}
 	var status string
 	var final time.Time
@@ -54,14 +65,19 @@ func decode(topic string, raw []byte) (payment, envelope, error) {
 	case "payments.finalized":
 		status, final = p.Status, p.FinalizedAt
 		if status != "declined" && status != "voided" {
-			return p, envelope{}, fmt.Errorf("invalid final status %q", status)
+			return p, envelope{}, fmt.Errorf("%w: invalid final status", ErrInvalidEvent)
 		}
 	default:
 		return p, envelope{}, fmt.Errorf("unexpected topic %q", topic)
 	}
 	if p.PaymentID == "" || p.MerchantID <= 0 || p.Amount <= 0 || p.Currency == "" || p.CreatedAt.IsZero() || final.IsZero() {
-		return p, envelope{}, fmt.Errorf("incomplete payment event")
+		return p, envelope{}, fmt.Errorf("%w: missing or invalid required fields", ErrInvalidEvent)
 	}
+	var uuid pgtype.UUID
+	if len(p.PaymentID) != 36 || p.PaymentID[8] != '-' || p.PaymentID[13] != '-' || p.PaymentID[18] != '-' || p.PaymentID[23] != '-' || uuid.Scan(p.PaymentID) != nil {
+		return p, envelope{}, fmt.Errorf("%w: invalid payment UUID", ErrInvalidEvent)
+	}
+	p.PaymentID = strings.ToLower(p.PaymentID)
 	id := "evt_" + strings.ToLower(p.PaymentID)
 	return p, envelope{id, "payment." + status, timestamp(final), data{p.PaymentID, p.MerchantID, p.Amount, p.Currency, status, timestamp(p.CreatedAt)}}, nil
 }
@@ -97,7 +113,12 @@ func Store(ctx context.Context, databaseURL, topic string, raw []byte) error {
 
 func process(ctx context.Context, record *kgo.Record, store func(context.Context, *kgo.Record) error, commit func(context.Context, *kgo.Record) error) error {
 	if err := store(ctx, record); err != nil {
-		return fmt.Errorf("store: %w", err)
+		if !errors.Is(err, ErrInvalidEvent) {
+			return fmt.Errorf("store: %w", err)
+		}
+		// Do not log the payload or identifiers within it. A failed commit replays this record.
+		slog.Warn("skipping invalid payment event", "topic", record.Topic, "partition", record.Partition, "offset", record.Offset, "reason", err.Error())
+		metrics.Default.InvalidEvent()
 	}
 	if err := commit(ctx, record); err != nil {
 		return fmt.Errorf("commit: %w", err)
