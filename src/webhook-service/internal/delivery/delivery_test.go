@@ -197,8 +197,9 @@ func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
 	if err = r.finishWithRetry(ctx, reclaimed, 503, "10", fmt.Errorf("failed")); err != nil {
 		t.Fatal(err)
 	}
-	if err = conn.QueryRow(ctx, "SELECT status FROM deliveries WHERE id='evt_1'").Scan(&status); err != nil || status != "dead" {
-		t.Fatalf("DLQ: %s %v", status, err)
+	var lastError *string
+	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_1'").Scan(&status, &lastError); err != nil || status != "dead" || lastError == nil || *lastError != "http_5xx" {
+		t.Fatalf("DLQ: %s error class=%v database error=%v", status, lastError, err)
 	}
 	if _, err = conn.Exec(ctx, "UPDATE deliveries SET status='pending',next_attempt_at=now() WHERE id IN ('evt_2','evt_6')"); err != nil {
 		t.Fatal(err)
@@ -241,5 +242,23 @@ func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
 	var enabled bool
 	if err = conn.QueryRow(ctx, "SELECT d.status,s.enabled FROM deliveries d JOIN subscriptions s USING (merchant_id) WHERE d.id='evt_1'").Scan(&status, &enabled); err != nil || status != "dead" || enabled {
 		t.Fatalf("410 status=%s enabled=%v err=%v", status, enabled, err)
+	}
+	if err = conn.QueryRow(ctx, "UPDATE deliveries SET status='in_flight',lease_until=now()+interval '30 seconds' WHERE id='evt_6' RETURNING lease_until").Scan(&other.lease); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.finishWithRetry(ctx, other, 0, "", fmt.Errorf("private URL and secret: %w", address.ErrBlockedAddress)); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_6'").Scan(&status, &lastError); err != nil || status != "pending" || lastError == nil || *lastError != "blocked_address" {
+		t.Fatalf("error classification status=%s last_error=%v db=%v", status, lastError, err)
+	}
+	if err = conn.QueryRow(ctx, "UPDATE deliveries SET status='in_flight',lease_until=now()+interval '30 seconds' WHERE id='evt_6' RETURNING lease_until").Scan(&other.lease); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.finish(ctx, other, 204, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_6'").Scan(&status, &lastError); err != nil || status != "delivered" || lastError == nil || *lastError != "blocked_address" {
+		t.Fatalf("success must retain last failure class: status=%s last_error=%v db=%v", status, lastError, err)
 	}
 }

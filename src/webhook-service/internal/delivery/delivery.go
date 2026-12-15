@@ -117,7 +117,7 @@ func (r *Runner) send(ctx context.Context, t *task) (int, string, error) {
 		ctx = address.WithURL(ctx, t.url)
 	}
 	if !allowed {
-		return 0, "", errors.New("receiver is not allowed")
+		return 0, "", address.ErrBlockedAddress
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(t.body))
 	if err != nil {
@@ -164,7 +164,7 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 	var next any
 	if sendErr != nil {
 		status = "dead"
-		message = "delivery failed"
+		message = errorClass(code, sendErr)
 		if code != http.StatusGone {
 			if code != http.StatusTooManyRequests && code != http.StatusServiceUnavailable {
 				retryAfter = ""
@@ -190,7 +190,8 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 	}
 	var merchant int64
 	err = tx.QueryRow(ctx, `UPDATE deliveries SET status=$3,attempts=attempts+1,lease_until=NULL,
-	 next_attempt_at=COALESCE($6::timestamptz,next_attempt_at),last_http_status=$4,last_error=NULLIF($5,''),updated_at=now()
+	 next_attempt_at=COALESCE($6::timestamptz,next_attempt_at),last_http_status=$4,
+	 last_error=CASE WHEN $3='delivered' THEN last_error ELSE NULLIF($5,'') END,updated_at=now()
 	 WHERE id=$1 AND status='in_flight' AND lease_until=$2 RETURNING merchant_id`, t.id, t.lease, status, httpStatus, message, next).Scan(&merchant)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

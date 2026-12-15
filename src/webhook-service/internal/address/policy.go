@@ -40,6 +40,14 @@ func public(ip netip.Addr) bool {
 type Resolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
+
+// Error categories do not contain the receiver address or other user data.
+var (
+	ErrInvalidAddress = errors.New("invalid receiver address")
+	ErrBlockedAddress = errors.New("receiver address is not public")
+	ErrDNS            = errors.New("cannot resolve receiver")
+)
+
 type Policy struct {
 	Exceptions map[string]bool
 	Resolver   Resolver
@@ -56,12 +64,12 @@ func New(exceptions []string) *Policy {
 func (p *Policy) Validate(ctx context.Context, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.ContainsAny(raw, "\r\n\t") {
-		return errors.New("invalid webhook URL")
+		return ErrInvalidAddress
 	}
 	if port := u.Port(); port != "" {
 		n, e := strconv.Atoi(port)
 		if e != nil || n < 1 || n > 65535 {
-			return errors.New("invalid receiver port")
+			return ErrInvalidAddress
 		}
 	}
 	if p.Exceptions[raw] {
@@ -74,17 +82,20 @@ func (p *Policy) Validate(ctx context.Context, raw string) error {
 func (p *Policy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if !public(ip) {
-			return nil, errors.New("receiver address is not public")
+			return nil, ErrBlockedAddress
 		}
 		return []netip.Addr{ip.Unmap()}, nil
 	}
 	addresses, err := p.Resolver.LookupNetIP(ctx, "ip", host)
-	if err != nil || len(addresses) == 0 {
-		return nil, errors.New("cannot resolve receiver")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDNS, err)
+	}
+	if len(addresses) == 0 {
+		return nil, ErrDNS
 	}
 	for _, ip := range addresses {
 		if !public(ip) {
-			return nil, errors.New("receiver address is not public")
+			return nil, ErrBlockedAddress
 		}
 	}
 	return addresses, nil

@@ -2,9 +2,30 @@ package address
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"testing"
 )
+
+type errorResolver struct{ err error }
+
+func (r errorResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return nil, r.err
+}
+
+func TestAddressErrorCategories(t *testing.T) {
+	p := New(nil)
+	if err := p.Validate(context.Background(), "http://127.0.0.1/"); !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("blocked: %v", err)
+	}
+	if err := p.Validate(context.Background(), "file:///tmp/x"); !errors.Is(err, ErrInvalidAddress) {
+		t.Fatalf("invalid: %v", err)
+	}
+	p.Resolver = errorResolver{context.DeadlineExceeded}
+	if err := p.Validate(context.Background(), "http://receiver.example/"); !errors.Is(err, ErrDNS) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("DNS timeout cause lost: %v", err)
+	}
+}
 
 type fakeResolver struct {
 	answers [][]netip.Addr
