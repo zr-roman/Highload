@@ -166,6 +166,10 @@ jobs:
           working-directory: src/webhook-service
       - run: go vet ./...
       - run: go test -race ./...
+      - name: Test webhook smoke flow
+        shell: pwsh
+        working-directory: .
+        run: ./tests/smoke-webhook-tests.ps1
 
   python:
     name: Antifraud tests

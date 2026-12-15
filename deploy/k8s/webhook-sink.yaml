@@ -48,6 +48,9 @@ spec:
               value: whsec_local_test
             - name: SINK_MODE
               value: normal
+            # Test-only, private sink: smoke can register a per-merchant verification secret.
+            - name: SINK_ALLOW_TEST_SECRETS
+              value: "true"
           ports:
             - name: http
               containerPort: 5600

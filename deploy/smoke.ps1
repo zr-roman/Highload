@@ -18,7 +18,14 @@ param(
     # How long the Ledger may take to get the payment: the outbox relay and the consumer take well under a second.
     [int]$LedgerSeconds = 20,
     # How long the history of MongoDB may take to get the payment: the outbox relay, Kafka and History.Service.
-    [int]$HistorySeconds = 20
+    [int]$HistorySeconds = 20,
+    # Optional webhook check requires an isolated receiver and a setup callback.
+    [switch]$Webhook,
+    [string]$WebhookApiUrl = "http://localhost:15700",
+    [string]$WebhookSinkUrl = "http://localhost:15600",
+    [string]$WebhookReceiverUrl = "http://webhook-sink:5600/webhook",
+    [int]$WebhookSeconds = 30,
+    [scriptblock]$WebhookReceiverSetup
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,6 +58,36 @@ function Balance {
     if ($answer.Status -eq 404) { return 0 }  # no payment of the merchant has reached the Ledger yet
     if ($answer.Status -ne 200) { throw "Smoke: the Ledger answered $($answer.Status) to the balance of merchant ${MerchantId}: $($answer.Text)" }
     [long]$answer.Json.balance
+}
+
+$webhookCreated = $false
+$webhookCleanup = $null
+$cleanupFailed = $false
+try {
+if ($Webhook) {
+    # A fresh merchant prevents changing an existing subscription or its secret.
+    $MerchantId = Get-Random -Minimum 1000000000 -Maximum 2000000000
+    $subscriptionUri = "$WebhookApiUrl/merchants/$MerchantId/webhook"
+    $existing = Invoke-WebRequest -Uri $subscriptionUri -Method Get -SkipHttpErrorCheck -TimeoutSec 10
+    if ($existing.StatusCode -ne 404) { throw "Smoke: chosen merchant already has a subscription or the subscription API is unavailable; retry with a fresh ID." }
+    $subscriptionBody = @{ url = $WebhookReceiverUrl } | ConvertTo-Json -Compress
+    $subscriptionResponse = Invoke-WebRequest -Uri $subscriptionUri -Method Put -ContentType "application/json" -Body $subscriptionBody -TimeoutSec 10
+    if ($subscriptionResponse.StatusCode -ne 201) { throw "Smoke: expected a new webhook subscription (201)." }
+    $webhookCreated = $true
+    $subscription = $subscriptionResponse.Content | ConvertFrom-Json
+    if (-not $subscription.secret) { throw "Smoke: the new subscription did not return its secret." }
+    if ($WebhookReceiverSetup) {
+        $webhookCleanup = & $WebhookReceiverSetup $subscription.secret $MerchantId
+    }
+    else {
+        # The test-only sink keeps this secret per merchant without changing other tests.
+        $secretUri = "$WebhookSinkUrl/__test__/secrets/$MerchantId"
+        $secretBody = @{ secret = $subscription.secret } | ConvertTo-Json -Compress
+        Invoke-WebRequest -Uri $secretUri -Method Put -ContentType "application/json" -Body $secretBody -TimeoutSec 10 | Out-Null
+        $webhookCleanup = { Invoke-WebRequest -Uri $secretUri -Method Delete -TimeoutSec 10 | Out-Null }.GetNewClosure()
+    }
+    if ($webhookCleanup -isnot [scriptblock]) { throw "Smoke: receiver setup must return a cleanup scriptblock." }
+    Ok "webhook subscription and test receiver are ready for merchant $MerchantId"
 }
 
 # 1. The balance before: what the payment will add to.
@@ -118,4 +155,34 @@ if (-not $seen) {
 }
 Ok ("the history has it, {0:N1} s after the Ledger step" -f ($clock.Elapsed - $historyStarted).TotalSeconds)
 
+if ($Webhook) {
+    $deadline = (Get-Date).AddSeconds($WebhookSeconds)
+    $eventId = "evt_$id"
+    $event = $null
+    do {
+        # The receiver must verify the signature before adding an event to /received.
+        $received = Invoke-RestMethod -Uri "$WebhookSinkUrl/received" -TimeoutSec 10
+        $event = @($received.events | Where-Object { $_.id -eq $eventId }) | Select-Object -First 1
+        if ($event) { break }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+    if (-not $event -or $event.body.type -ne "payment.captured" -or $event.body.data.paymentId -ne $id) {
+        throw "Smoke: signed captured webhook $eventId was not received within $WebhookSeconds s."
+    }
+    Ok "the isolated receiver accepted the signed webhook $eventId"
+}
+
+}
+finally {
+    if ($webhookCreated) {
+        try { Invoke-WebRequest -Uri $subscriptionUri -Method Delete -TimeoutSec 10 | Out-Null }
+        catch { $cleanupFailed = $true; Write-Warning "Smoke: could not disable test subscription for merchant $MerchantId; check it manually." }
+    }
+    if ($webhookCleanup -is [scriptblock]) {
+        try { & $webhookCleanup | Out-Null }
+        catch { $cleanupFailed = $true; Write-Warning "Smoke: receiver cleanup failed; restore the isolated receiver manually." }
+    }
+    $http.Dispose()
+}
+if ($cleanupFailed) { throw 'Smoke: test resources were not cleaned up completely.' }
 Write-Host ("Smoke passed in {0:N1} s" -f $clock.Elapsed.TotalSeconds)

@@ -22,6 +22,42 @@ var testTime = time.Unix(1797156930, 0)
 const testSecret = "whsec_test"
 const testID = "evt_123"
 
+func Test_Per_Merchant_Test_Secret_Is_Opt_In_And_Can_Be_Removed(t *testing.T) {
+	path := "/__test__/secrets/42"
+	disabled := receiver(t, Config{Mode: "normal"})
+	w := httptest.NewRecorder()
+	disabled.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPut, path, strings.NewReader(`{"secret":"another"}`)))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("disabled endpoint: %d", w.Code)
+	}
+	s := receiver(t, Config{Mode: "normal", AllowTestSecrets: true})
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPut, path, strings.NewReader(`{"secret":"another"}`)))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("register secret: %d", w.Code)
+	}
+	body := []byte(`{"eventId":"evt_123","data":{"merchantId":42}}`)
+	r := request(testTime, body)
+	r.Header.Set("Webhook-Signature", signature.Sign("another", testID, testTime.Unix(), body))
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("registered secret: %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodDelete, path, nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("remove secret: %d", w.Code)
+	}
+	r = request(testTime, body)
+	r.Header.Set("Webhook-Signature", signature.Sign("another", testID, testTime.Unix(), body))
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("removed secret still accepted: %d", w.Code)
+	}
+}
+
 var testBody = []byte(`{"eventId":"evt_123","type":"payment.captured"}`)
 
 func receiver(t *testing.T, cfg Config) *Receiver {

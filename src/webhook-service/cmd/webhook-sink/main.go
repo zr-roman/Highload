@@ -48,8 +48,12 @@ func configFromEnv() (string, sink.Config, error) {
 	if err != nil {
 		return "", sink.Config{}, errors.New("SINK_FAIL_EVERY must be a number")
 	}
+	allowTestSecrets, err := strconv.ParseBool(env("SINK_ALLOW_TEST_SECRETS", "false"))
+	if err != nil {
+		return "", sink.Config{}, errors.New("SINK_ALLOW_TEST_SECRETS must be true or false")
+	}
 	cfg := sink.Config{Secret: env("SINK_SECRET", ""), Mode: env("SINK_MODE", "normal"), Delay: delay,
-		Status: status, RetryAfter: env("SINK_RETRY_AFTER", ""), FailEvery: every}
+		Status: status, RetryAfter: env("SINK_RETRY_AFTER", ""), FailEvery: every, AllowTestSecrets: allowTestSecrets}
 	if err := cfg.Validate(); err != nil {
 		return "", sink.Config{}, err
 	}
