@@ -46,6 +46,28 @@ func NewSecureClient(policy *address.Policy) *http.Client {
 	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DialContext: policy.Dial, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
+// claimSQL excludes busy/open URLs before looking up at most one due delivery per eligible merchant.
+// The materialized boundary prevents a blocked URL's pending backlog from being scanned.
+const claimSQL = `WITH eligible AS MATERIALIZED (
+ SELECT s.merchant_id FROM subscriptions s
+ WHERE s.enabled AND (s.url=ANY($1::text[]) OR $2::boolean)
+ AND NOT EXISTS (SELECT 1 FROM webhook_breakers b WHERE b.url=s.url AND b.open_until>now())
+ AND NOT EXISTS (SELECT 1 FROM subscriptions owner JOIN deliveries active ON active.merchant_id=owner.merchant_id
+   WHERE owner.url=s.url AND active.status='in_flight' AND active.lease_until>now())
+ ), candidate AS (
+ SELECT d.id FROM eligible e
+ CROSS JOIN LATERAL (
+   (SELECT id,next_attempt_at AS due FROM deliveries WHERE merchant_id=e.merchant_id AND status='pending' AND next_attempt_at<=now() ORDER BY next_attempt_at,id LIMIT 1)
+   UNION ALL
+   (SELECT id,lease_until AS due FROM deliveries WHERE merchant_id=e.merchant_id AND status='in_flight' AND lease_until<=now() ORDER BY lease_until,id LIMIT 1)
+   ORDER BY due,id LIMIT 1
+ ) next_delivery JOIN deliveries d ON d.id=next_delivery.id
+ ORDER BY next_delivery.due,next_delivery.id FOR UPDATE OF d SKIP LOCKED LIMIT 1
+ ), claimed AS (
+ UPDATE deliveries d SET status='in_flight',lease_until=now()+interval '30 seconds',updated_at=now()
+ FROM candidate c WHERE d.id=c.id RETURNING d.id,d.merchant_id,d.body,d.lease_until,d.attempts
+ ) SELECT c.id,s.url,s.secret,c.body,c.lease_until,c.attempts FROM claimed c JOIN subscriptions s ON s.merchant_id=c.merchant_id`
+
 // claim serializes selection briefly across instances; no transaction remains open during HTTP.
 // One in-flight delivery per URL preserves worker capacity for other receivers.
 func (r *Runner) claim(ctx context.Context) (*task, error) {
@@ -63,17 +85,7 @@ func (r *Runner) claim(ctx context.Context) (*task, error) {
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(727065310605)"); err != nil {
 		return nil, err
 	}
-	err = tx.QueryRow(ctx, `WITH candidate AS (
-	 SELECT d.id FROM deliveries d JOIN subscriptions s ON s.merchant_id=d.merchant_id
-	 WHERE s.enabled AND (s.url=ANY($1::text[]) OR $2::boolean) AND ((d.status='pending' AND d.next_attempt_at<=now()) OR (d.status='in_flight' AND d.lease_until<=now()))
-	 AND NOT EXISTS (SELECT 1 FROM webhook_breakers b WHERE b.url=s.url AND b.open_until>now())
-	 AND NOT EXISTS (SELECT 1 FROM deliveries active JOIN subscriptions owner ON owner.merchant_id=active.merchant_id
-	   WHERE owner.url=s.url AND active.status='in_flight' AND active.lease_until>now())
-	 ORDER BY d.next_attempt_at,d.id FOR UPDATE OF d SKIP LOCKED LIMIT 1
-	 ), claimed AS (
-	 UPDATE deliveries d SET status='in_flight',lease_until=now()+interval '30 seconds',updated_at=now()
-	 FROM candidate c WHERE d.id=c.id RETURNING d.id,d.merchant_id,d.body,d.lease_until,d.attempts
-	 ) SELECT c.id,s.url,s.secret,c.body,c.lease_until,c.attempts FROM claimed c JOIN subscriptions s ON s.merchant_id=c.merchant_id`, r.AllowedURLs, r.AddressPolicy != nil).Scan(&t.id, &t.url, &t.secret, &t.body, &t.lease, &t.attempts)
+	err = tx.QueryRow(ctx, claimSQL, r.AllowedURLs, r.AddressPolicy != nil).Scan(&t.id, &t.url, &t.secret, &t.body, &t.lease, &t.attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
