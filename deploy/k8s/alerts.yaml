@@ -221,13 +221,13 @@ spec:
     - name: highload.webhooks
       rules:
         - alert: WebhookQueueOld
-          expr: max(webhook_queue_oldest_pending_seconds{job="webhook-service"}) > 300
+          expr: max(webhook_queue_oldest_overdue_seconds{job="webhook-service"}) > 300
           for: 2m
           labels:
             severity: warning
           annotations:
-            summary: "Webhook deliveries have been waiting over five minutes"
-            description: "Check the receiver, delivery workers, network and PostgreSQL."
+            summary: "Webhook deliveries are overdue by over five minutes"
+            description: "Check pending due times, expired leases, receiver, workers, network and PostgreSQL."
         - alert: WebhookDeadGrowing
           expr: max(webhook_queue_deliveries{job="webhook-service",status="dead"}) - min(min_over_time(webhook_queue_deliveries{job="webhook-service",status="dead"}[10m])) > 0
           for: 30s
@@ -265,13 +265,16 @@ spec:
             summary: "Webhook metrics endpoint is unavailable"
             description: "Check the webhook deployment, PodMonitor and network policy."
         - alert: WebhookQueueMetricsUnavailable
-          expr: absent(webhook_queue_scrape_success{job="webhook-service"}) or max(webhook_queue_scrape_success{job="webhook-service"}) == 0
+          expr: |
+            absent(webhook_queue_scrape_success{job="webhook-service"})
+            or max(webhook_queue_scrape_success{job="webhook-service"}) == 0
+            or sum(absent(webhook_queue_oldest_overdue_seconds{job="webhook-service"}))
           for: 2m
           labels:
             severity: warning
           annotations:
             summary: "Webhook queue metrics are unavailable"
-            description: "Check PostgreSQL and webhook database connectivity; queue state is unknown."
+            description: "Check PostgreSQL, webhook database connectivity and metric versions; queue state is unknown."
 
     - name: highload.cluster
       rules:

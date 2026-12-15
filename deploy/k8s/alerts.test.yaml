@@ -58,7 +58,7 @@ tests:
         exp_alerts: []
   - interval: 30s
     input_series:
-      - series: 'webhook_queue_oldest_pending_seconds{job="webhook-service",instance="pod1"}'
+      - series: 'webhook_queue_oldest_overdue_seconds{job="webhook-service",instance="pod1"}'
         values: '0 301 301 0 301 301 301 301 301 0 0'
     alert_rule_test:
       - eval_time: 1m30s
@@ -70,8 +70,8 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: "Webhook deliveries have been waiting over five minutes"
-              description: "Check the receiver, delivery workers, network and PostgreSQL."
+              summary: "Webhook deliveries are overdue by over five minutes"
+              description: "Check pending due times, expired leases, receiver, workers, network and PostgreSQL."
       - eval_time: 5m
         alertname: WebhookQueueOld
         exp_alerts: []
@@ -97,6 +97,8 @@ tests:
     input_series:
       - series: 'webhook_queue_scrape_success{job="webhook-service",instance="pod1"}'
         values: '1 0 0 0 0 0 1 1'
+      - series: 'webhook_queue_oldest_overdue_seconds{job="webhook-service",instance="pod1"}'
+        values: '0x7'
     alert_rule_test:
       - eval_time: 2m30s
         alertname: WebhookQueueMetricsUnavailable
@@ -105,10 +107,24 @@ tests:
               severity: warning
             exp_annotations:
               summary: "Webhook queue metrics are unavailable"
-              description: "Check PostgreSQL and webhook database connectivity; queue state is unknown."
+              description: "Check PostgreSQL, webhook database connectivity and metric versions; queue state is unknown."
       - eval_time: 3m
         alertname: WebhookQueueMetricsUnavailable
         exp_alerts: []
+
+  - interval: 30s
+    input_series:
+      - series: 'webhook_queue_scrape_success{job="webhook-service",instance="pod1"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WebhookQueueMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook queue metrics are unavailable"
+              description: "Check PostgreSQL, webhook database connectivity and metric versions; queue state is unknown."
   # A short burst clears before the two-minute window; sustained lag fires, then resolves.
   - interval: 30s
     input_series:

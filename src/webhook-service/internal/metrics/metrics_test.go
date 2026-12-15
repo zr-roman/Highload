@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,9 @@ func TestCountersAndUnavailableDatabase(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "webhook_queue_deliveries{") {
 		t.Fatal("unavailable database reported queue values")
+	}
+	if strings.Contains(w.Body.String(), "webhook_queue_oldest_overdue_seconds ") {
+		t.Fatal("unavailable database reported overdue value")
 	}
 }
 
@@ -81,5 +85,56 @@ func TestQueueMetrics(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %s in %s", want, body)
 		}
+	}
+	readOverdue := func() float64 {
+		t.Helper()
+		w := httptest.NewRecorder()
+		(&Registry{}).Handler(db).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		for _, line := range strings.Split(w.Body.String(), "\n") {
+			if strings.HasPrefix(line, "webhook_queue_oldest_overdue_seconds ") {
+				n, err := strconv.ParseFloat(strings.TrimPrefix(line, "webhook_queue_oldest_overdue_seconds "), 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+		}
+		t.Fatalf("overdue metric missing: %s", w.Body.String())
+		return 0
+	}
+	// Old events scheduled for the future and active leases are not overdue; disabled subscriptions are excluded.
+	_, err = c.Exec(ctx, `UPDATE deliveries SET next_attempt_at=now()+interval '1 hour' WHERE id='a';
+	INSERT INTO deliveries (id,payment_id,merchant_id,type,body,status,created_at,lease_until) VALUES
+	('active','00000000-0000-4000-8000-000000000004',1,'payment.captured','x','in_flight',now()-interval '2 hours',now()+interval '1 minute'),
+	('disabled-expired','00000000-0000-4000-8000-000000000005',2,'payment.captured','x','in_flight',now()-interval '3 hours',now()-interval '1 hour');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if age := readOverdue(); age != 0 {
+		t.Fatalf("future retries or disabled deliveries counted as overdue: %g", age)
+	}
+	if _, err = c.Exec(ctx, "UPDATE deliveries SET next_attempt_at=now()-interval '2 minutes' WHERE id='a'"); err != nil {
+		t.Fatal(err)
+	}
+	if age := readOverdue(); age < 119 || age > 150 {
+		t.Fatalf("pending overdue should be about 120s, got %g", age)
+	}
+	if _, err = c.Exec(ctx, "UPDATE deliveries SET lease_until=now()-interval '8 minutes' WHERE id='active'"); err != nil {
+		t.Fatal(err)
+	}
+	if age := readOverdue(); age < 479 || age > 510 {
+		t.Fatalf("expired lease should be about 480s, got %g", age)
+	}
+	if _, err = c.Exec(ctx, "UPDATE deliveries SET next_attempt_at=now()+interval '1 hour' WHERE id='a'"); err != nil {
+		t.Fatal(err)
+	}
+	if age := readOverdue(); age < 479 || age > 510 {
+		t.Fatalf("expired lease without due pending should count, got %g", age)
+	}
+	if _, err = c.Exec(ctx, "UPDATE deliveries SET lease_until=now()+interval '1 minute' WHERE id='active'"); err != nil {
+		t.Fatal(err)
+	}
+	if age := readOverdue(); age != 0 {
+		t.Fatalf("all enabled deliveries are scheduled for future, got %g", age)
 	}
 }

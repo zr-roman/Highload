@@ -80,7 +80,10 @@ func (r *Registry) Handler(databaseURL string) http.Handler {
 		 count(*) FILTER (WHERE d.status='in_flight' AND s.enabled),
 		 count(*) FILTER (WHERE d.status='dead'),
 		 count(*) FILTER (WHERE d.status IN ('pending','in_flight') AND NOT coalesce(s.enabled,false)),
-		 coalesce(greatest(0,extract(epoch from (now()-min(d.created_at) FILTER (WHERE d.status='pending' AND s.enabled)))),0)::float8
+		 coalesce(extract(epoch from (now()-min(CASE
+		   WHEN s.enabled AND d.status='pending' AND d.next_attempt_at<=now() THEN d.next_attempt_at
+		   WHEN s.enabled AND d.status='in_flight' AND d.lease_until<=now() THEN d.lease_until
+		 END))),0)::float8
 		 FROM deliveries d LEFT JOIN subscriptions s ON s.merchant_id=d.merchant_id`).Scan(&pending, &inflight, &dead, &disabled, &oldest)
 		}
 		fmt.Fprintln(w, "# HELP webhook_queue_scrape_success Whether PostgreSQL queue metrics were read.\n# TYPE webhook_queue_scrape_success gauge")
@@ -91,7 +94,7 @@ func (r *Registry) Handler(databaseURL string) http.Handler {
 		fmt.Fprintln(w, "webhook_queue_scrape_success 1")
 		fmt.Fprintln(w, "# HELP webhook_queue_deliveries Number of deliveries by queue status.\n# TYPE webhook_queue_deliveries gauge")
 		fmt.Fprintf(w, "webhook_queue_deliveries{status=\"pending\"} %d\nwebhook_queue_deliveries{status=\"in_flight\"} %d\nwebhook_queue_deliveries{status=\"dead\"} %d\nwebhook_queue_deliveries{status=\"disabled\"} %d\n", pending, inflight, dead, disabled)
-		fmt.Fprintln(w, "# HELP webhook_queue_oldest_pending_seconds Age of oldest pending delivery for an enabled subscription.\n# TYPE webhook_queue_oldest_pending_seconds gauge")
-		fmt.Fprintf(w, "webhook_queue_oldest_pending_seconds %g\n", oldest)
+		fmt.Fprintln(w, "# HELP webhook_queue_oldest_overdue_seconds Seconds since the earliest due pending delivery or expired lease for an enabled subscription.\n# TYPE webhook_queue_oldest_overdue_seconds gauge")
+		fmt.Fprintf(w, "webhook_queue_oldest_overdue_seconds %g\n", oldest)
 	})
 }
