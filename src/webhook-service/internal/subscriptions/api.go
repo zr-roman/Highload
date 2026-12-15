@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"webhook-service/internal/address"
+	"webhook-service/internal/database"
 )
 
 func Register(mux *http.ServeMux, db string, policy *address.Policy) {
@@ -130,13 +131,27 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 			return
 		}
 		defer conn.Close(context.Background())
-		result, err := conn.Exec(r.Context(), "UPDATE subscriptions SET enabled=false,updated_at=now() WHERE merchant_id=$1", id)
+		tx, err := conn.Begin(r.Context())
 		if err != nil {
 			http.Error(w, "update failed", 500)
 			return
 		}
-		if result.RowsAffected() == 0 {
+		defer tx.Rollback(context.Background())
+		if err = database.LockDeliveryQueue(r.Context(), tx); err != nil {
+			http.Error(w, "update failed", 500)
+			return
+		}
+		found, err := database.DisableSubscription(r.Context(), tx, id, nil)
+		if err != nil {
+			http.Error(w, "update failed", 500)
+			return
+		}
+		if !found {
 			http.NotFound(w, r)
+			return
+		}
+		if err = tx.Commit(r.Context()); err != nil {
+			http.Error(w, "update failed", 500)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

@@ -235,6 +235,10 @@ func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
 	if err = conn.QueryRow(ctx, "UPDATE deliveries SET status='in_flight',lease_until=now()+interval '30 seconds' WHERE id='evt_1' RETURNING lease_until").Scan(&reclaimed.lease); err != nil {
 		t.Fatal(err)
 	}
+	var oldLease time.Time
+	if err = conn.QueryRow(ctx, `INSERT INTO deliveries (id,payment_id,merchant_id,type,body,status,lease_until) VALUES ('flight410','00000000-0000-4000-8000-000000000099',1,'payment.captured','x','in_flight',now()+interval '30 seconds') RETURNING lease_until`).Scan(&oldLease); err != nil {
+		t.Fatal(err)
+	}
 	reclaimed.attempts = 0
 	if err = r.finishWithRetry(ctx, reclaimed, 410, "", fmt.Errorf("gone")); err != nil {
 		t.Fatal(err)
@@ -242,6 +246,21 @@ func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
 	var enabled bool
 	if err = conn.QueryRow(ctx, "SELECT d.status,s.enabled FROM deliveries d JOIN subscriptions s USING (merchant_id) WHERE d.id='evt_1'").Scan(&status, &enabled); err != nil || status != "dead" || enabled {
 		t.Fatalf("410 status=%s enabled=%v err=%v", status, enabled, err)
+	}
+	var disabledCount int
+	if err = conn.QueryRow(ctx, "SELECT count(*) FROM deliveries WHERE id IN ('evt_2','flight410') AND status='dead' AND last_error='subscription_disabled' AND lease_until IS NULL").Scan(&disabledCount); err != nil || disabledCount != 2 {
+		t.Fatalf("410 stranded work count=%d err=%v", disabledCount, err)
+	}
+	if err = r.finish(ctx, &task{id: "flight410", url: hang.URL, lease: oldLease}, 204, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow(ctx, "SELECT status FROM deliveries WHERE id='flight410'").Scan(&status); err != nil || status != "dead" {
+		t.Fatalf("stale completion after disable: %s %v", status, err)
+	}
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/merchants/1/webhook-deliveries/evt_2/replay", nil))
+	if w.Code != 409 {
+		t.Fatalf("disabled replay should be conflict: %d", w.Code)
 	}
 	if err = conn.QueryRow(ctx, "UPDATE deliveries SET status='in_flight',lease_until=now()+interval '30 seconds' WHERE id='evt_6' RETURNING lease_until").Scan(&other.lease); err != nil {
 		t.Fatal(err)

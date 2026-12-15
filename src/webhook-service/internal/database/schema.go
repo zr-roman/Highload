@@ -18,13 +18,16 @@ var schemaV2 string
 //go:embed schema_v3.sql
 var schemaV3 string
 
+//go:embed schema_v4.sql
+var schemaV4 string
+
 type migration struct {
 	version int
 	sql     string
 }
 
 // Add future migrations in strictly increasing order; never change an already applied migration.
-var migrations = []migration{{version: 1, sql: schema}, {version: 2, sql: schemaV2}, {version: 3, sql: schemaV3}}
+var migrations = []migration{{version: 1, sql: schema}, {version: 2, sql: schemaV2}, {version: 3, sql: schemaV3}, {version: 4, sql: schemaV4}}
 
 // Apply runs pending migrations atomically. The transaction lock serializes replicas starting together.
 func Apply(ctx context.Context, connectionString string) error {

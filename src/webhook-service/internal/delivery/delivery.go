@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"webhook-service/internal/address"
 	"webhook-service/internal/clock"
+	"webhook-service/internal/database"
 	"webhook-service/internal/metrics"
 	"webhook-service/internal/signature"
 )
@@ -82,7 +83,7 @@ func (r *Runner) claim(ctx context.Context) (*task, error) {
 		return nil, err
 	}
 	defer tx.Rollback(context.Background())
-	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(727065310605)"); err != nil {
+	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 		return nil, err
 	}
 	err = tx.QueryRow(ctx, claimSQL, r.AllowedURLs, r.AddressPolicy != nil).Scan(&t.id, &t.url, &t.secret, &t.body, &t.lease, &t.attempts)
@@ -185,7 +186,7 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 		return err
 	}
 	defer tx.Rollback(context.Background())
-	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(727065310605)"); err != nil {
+	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 		return err
 	}
 	var merchant int64
@@ -200,7 +201,7 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 		return err
 	}
 	if code == http.StatusGone {
-		if _, err = tx.Exec(ctx, "UPDATE subscriptions SET enabled=false,updated_at=now() WHERE merchant_id=$1 AND url=$2", merchant, t.url); err != nil {
+		if _, err = database.DisableSubscription(ctx, tx, merchant, &t.url); err != nil {
 			return err
 		}
 	} else if sendErr == nil {

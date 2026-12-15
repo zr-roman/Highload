@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"webhook-service/internal/database"
 	"webhook-service/internal/metrics"
 )
 
@@ -101,12 +102,23 @@ func Store(ctx context.Context, databaseURL, topic string, raw []byte) error {
 		return fmt.Errorf("connect database: %w", err)
 	}
 	defer conn.Close(context.Background())
-	_, err = conn.Exec(ctx, `INSERT INTO deliveries (id, payment_id, merchant_id, type, body)
-		SELECT $1, $2::uuid, $3, $4, $5 FROM subscriptions
-		WHERE merchant_id = $3 AND enabled AND created_at <= $6
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin inbox transaction: %w", err)
+	}
+	defer tx.Rollback(context.Background())
+	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
+		return fmt.Errorf("lock inbox transaction: %w", err)
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO deliveries (id, payment_id, merchant_id, type, body)
+		SELECT $1, $2::uuid, $3, $4, $5 FROM
+		(SELECT merchant_id FROM subscriptions WHERE merchant_id = $3 AND enabled AND created_at <= $6 FOR UPDATE) eligible
 		ON CONFLICT (payment_id, type) DO NOTHING`, event.EventID, p.PaymentID, p.MerchantID, event.Type, body, finalTime)
 	if err != nil {
 		return fmt.Errorf("insert delivery: %w", err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit inbox transaction: %w", err)
 	}
 	return nil
 }

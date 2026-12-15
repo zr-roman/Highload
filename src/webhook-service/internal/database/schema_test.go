@@ -99,29 +99,29 @@ func TestSchemaOnPostgres(t *testing.T) {
 	if err := c.QueryRow(ctx, "SELECT count(*) FROM webhook_schema_migrations WHERE version = 1").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("migration count=%d, err=%v", count, err)
 	}
-	steps := append(append([]migration(nil), migrations...), migration{version: 4, sql: "CREATE INDEX test_dead_idx ON deliveries (id) WHERE status = 'dead'"})
+	steps := append(append([]migration(nil), migrations...), migration{version: 5, sql: "CREATE INDEX test_dead_idx ON deliveries (id) WHERE status = 'dead'"})
 	if err := applyMigrations(ctx, testURL, steps); err != nil {
-		t.Fatalf("upgrade to version 4: %v", err)
+		t.Fatalf("upgrade to version 5: %v", err)
 	}
 	if err := applyMigrations(ctx, testURL, steps); err != nil {
-		t.Fatalf("repeat version 4: %v", err)
+		t.Fatalf("repeat version 5: %v", err)
 	}
 	if err := applyMigrations(ctx, testURL, migrations); err == nil {
 		t.Fatal("older application accepted a newer database schema")
 	}
-	if err := c.QueryRow(ctx, "SELECT count(*) FROM webhook_schema_migrations WHERE version IN (1, 2, 3, 4)").Scan(&count); err != nil || count != 4 {
+	if err := c.QueryRow(ctx, "SELECT count(*) FROM webhook_schema_migrations WHERE version IN (1, 2, 3, 4, 5)").Scan(&count); err != nil || count != 5 {
 		t.Fatalf("migration count=%d, err=%v", count, err)
 	}
 	var indexExists bool
 	if err := c.QueryRow(ctx, "SELECT to_regclass('test_dead_idx') IS NOT NULL").Scan(&indexExists); err != nil || !indexExists {
-		t.Fatalf("version 4 index exists=%t, err=%v", indexExists, err)
+		t.Fatalf("version 5 index exists=%t, err=%v", indexExists, err)
 	}
-	failing := append(append([]migration(nil), steps...), migration{version: 5, sql: "CREATE TABLE rollback_probe (id int); SELECT missing_function()"})
+	failing := append(append([]migration(nil), steps...), migration{version: 6, sql: "CREATE TABLE rollback_probe (id int); SELECT missing_function()"})
 	if err := applyMigrations(ctx, testURL, failing); err == nil {
 		t.Fatal("invalid migration unexpectedly succeeded")
 	}
 	var rolledBack bool
-	if err := c.QueryRow(ctx, "SELECT to_regclass('rollback_probe') IS NULL AND NOT EXISTS (SELECT 1 FROM webhook_schema_migrations WHERE version = 5)").Scan(&rolledBack); err != nil || !rolledBack {
+	if err := c.QueryRow(ctx, "SELECT to_regclass('rollback_probe') IS NULL AND NOT EXISTS (SELECT 1 FROM webhook_schema_migrations WHERE version = 6)").Scan(&rolledBack); err != nil || !rolledBack {
 		t.Fatalf("failed migration was not rolled back, err=%v", err)
 	}
 	if _, err := c.Exec(ctx, `INSERT INTO subscriptions (merchant_id, url, secret) VALUES (1, 'https://example.invalid', 'test')`); err != nil {
