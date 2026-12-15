@@ -127,7 +127,7 @@ func storeBatch(ctx context.Context, db transactionStarter, entries []entry) err
 	if err != nil {
 		return fmt.Errorf("begin inbox transaction: %w", err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 		return fmt.Errorf("lock inbox transaction: %w", err)
 	}
@@ -161,7 +161,7 @@ func Store(ctx context.Context, databaseURL, topic string, raw []byte) error {
 	if err != nil {
 		return fmt.Errorf("connect database: %w", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	return storeBatch(ctx, conn, []entry{prepared})
 }
 

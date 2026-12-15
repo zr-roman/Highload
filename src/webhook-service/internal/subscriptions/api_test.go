@@ -29,13 +29,13 @@ func TestSubscriptionAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	schema := fmt.Sprintf("subscriptions_test_%d", time.Now().UnixNano())
 	ident := pgx.Identifier{schema}.Sanitize()
 	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE")
+	defer func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE") }()
 	u, err := url.Parse(base)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestSubscriptionAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	_, err = conn.Exec(ctx, `INSERT INTO subscriptions (merchant_id,url,secret) VALUES (43,'http://other','secret');
 	 INSERT INTO deliveries (id,payment_id,merchant_id,type,body,status,lease_until) VALUES
 	 ('pending','00000000-0000-4000-8000-000000000001',42,'payment.captured','x','pending',NULL),
@@ -124,7 +124,7 @@ func TestSubscriptionAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 		t.Fatal(err)
 	}

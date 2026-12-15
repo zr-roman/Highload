@@ -62,7 +62,7 @@ func TestDNSRebindingBlockedAtDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c, err := p.Dial(ctx, "tcp", "receiver.example:80"); err == nil {
-		c.Close()
+		_ = c.Close()
 		t.Fatal("rebound address accepted")
 	}
 }
@@ -77,7 +77,7 @@ func TestExceptionIsExactURL(t *testing.T) {
 		t.Fatal("accepted another path")
 	}
 	if c, err := p.Dial(context.Background(), "tcp", "webhook-sink:5600"); err == nil {
-		c.Close()
+		_ = c.Close()
 		t.Fatal("exception without matching URL context")
 	}
 }

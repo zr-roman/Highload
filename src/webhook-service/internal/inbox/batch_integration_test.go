@@ -29,8 +29,8 @@ func TestStoreBatchAtomicAndIdempotent(t *testing.T) {
 	if _, err = pool.Exec(ctx, `INSERT INTO subscriptions (merchant_id,url,secret,created_at) VALUES ($1,'http://sink','test',now()-interval '1 minute')`, merchant); err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Exec(ctx, "DELETE FROM subscriptions WHERE merchant_id=$1", merchant)
-	defer pool.Exec(ctx, "DELETE FROM deliveries WHERE merchant_id=$1", merchant)
+	defer func() { _, _ = pool.Exec(ctx, "DELETE FROM subscriptions WHERE merchant_id=$1", merchant) }()
+	defer func() { _, _ = pool.Exec(ctx, "DELETE FROM deliveries WHERE merchant_id=$1", merchant) }()
 	makeEntry := func(n int) entry {
 		id := fmt.Sprintf("%08x-0000-4000-8000-%012d", uint32(merchant), n)
 		return entry{ID: "evt_" + id, PaymentID: id, MerchantID: merchant, Type: "payment.captured", Body: []byte(`{"test":true}`), FinalAt: time.Now().UTC()}

@@ -32,8 +32,8 @@ func BenchmarkInboxStore(b *testing.B) {
 			if _, err = pool.Exec(ctx, `INSERT INTO subscriptions (merchant_id,url,secret,created_at) VALUES ($1,'http://sink','test',now()-interval '1 minute')`, merchant); err != nil {
 				b.Fatal(err)
 			}
-			defer pool.Exec(ctx, "DELETE FROM subscriptions WHERE merchant_id=$1", merchant)
-			defer pool.Exec(ctx, "DELETE FROM deliveries WHERE merchant_id=$1", merchant)
+			defer func() { _, _ = pool.Exec(ctx, "DELETE FROM subscriptions WHERE merchant_id=$1", merchant) }()
+			defer func() { _, _ = pool.Exec(ctx, "DELETE FROM deliveries WHERE merchant_id=$1", merchant) }()
 			b.ResetTimer()
 			for n := 0; n < b.N; n++ {
 				for start := 0; start < 1000; start += size {

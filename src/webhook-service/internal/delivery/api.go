@@ -22,10 +22,10 @@ func RegisterAPI(mux *http.ServeMux, databaseURL string) {
 		}
 		conn, err := pgx.Connect(r.Context(), databaseURL)
 		if err != nil {
-			http.Error(w, "database unavailable", 503)
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer conn.Close(r.Context())
+		defer func() { _ = conn.Close(r.Context()) }()
 		rows, err := conn.Query(r.Context(), `SELECT id,payment_id::text,type,attempts,last_http_status,last_error,created_at FROM deliveries WHERE merchant_id=$1 AND status='dead' ORDER BY created_at DESC,id LIMIT 100`, merchant)
 		if err != nil {
 			http.Error(w, "query failed", 500)
@@ -67,16 +67,16 @@ func RegisterAPI(mux *http.ServeMux, databaseURL string) {
 		}
 		conn, err := pgx.Connect(r.Context(), databaseURL)
 		if err != nil {
-			http.Error(w, "database unavailable", 503)
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer conn.Close(context.Background())
+		defer func() { _ = conn.Close(context.Background()) }()
 		tx, err := conn.Begin(r.Context())
 		if err != nil {
 			http.Error(w, "update failed", 500)
 			return
 		}
-		defer tx.Rollback(context.Background())
+		defer func() { _ = tx.Rollback(context.Background()) }()
 		if err = database.LockDeliveryQueue(r.Context(), tx); err != nil {
 			http.Error(w, "update failed", 500)
 			return

@@ -26,12 +26,12 @@ func TestClaimPlanWithHundredThousandBlockedDeliveries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	ident := pgx.Identifier{fmt.Sprintf("claim_plan_%d", time.Now().UnixNano())}.Sanitize()
 	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE")
+	defer func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE") }()
 	u, err := url.Parse(base)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestClaimPlanWithHundredThousandBlockedDeliveries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close(context.Background())
+	defer func() { _ = c.Close(context.Background()) }()
 	_, err = c.Exec(ctx, `INSERT INTO subscriptions (merchant_id,url,secret) VALUES (1,'http://slow','s'),(2,'http://fast','s'),(3,'http://slow','s');
 	INSERT INTO deliveries (id,payment_id,merchant_id,type,body,status,lease_until) VALUES ('busy',md5('busy')::uuid,3,'payment.captured','x','in_flight',now()+interval '10 minutes');
 	INSERT INTO deliveries (id,payment_id,merchant_id,type,body,status,next_attempt_at)
@@ -65,7 +65,7 @@ func TestClaimPlanWithHundredThousandBlockedDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	var raw []byte
-	if err = tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+claimSQL, []string{"http://slow", "http://fast"}, false).Scan(&raw); err != nil {
+	if err = tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+claimSQL, 1, int64(30000000)).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Rollback(ctx); err != nil {
@@ -106,7 +106,7 @@ func TestClaimPlanWithHundredThousandBlockedDeliveries(t *testing.T) {
 		t.Fatalf("claim scanned too much: rows=%.0f index=%v nodes=%v", visited, usedIndex, nodes)
 	}
 	t.Logf("EXPLAIN ANALYZE: 100000 blocked pending, delivery rows visited %.0f, execution %.3f ms", visited, plan[0].ExecutionTime)
-	r := Runner{DatabaseURL: db, AllowedURLs: []string{"http://slow", "http://fast"}}
+	r := Runner{DatabaseURL: db}
 	got, err := r.claim(ctx)
 	if err != nil || got == nil || got.id != "fast" {
 		t.Fatalf("wrong eligible delivery: %+v error %v", got, err)
@@ -127,7 +127,7 @@ func TestClaimPlanWithHundredThousandBlockedDeliveries(t *testing.T) {
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(727065310605)"); err != nil {
 		t.Fatal(err)
 	}
-	if err = tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+claimSQL, []string{"http://slow", "http://fast"}, false).Scan(&raw); err != nil {
+	if err = tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+claimSQL, 1, int64(30000000)).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Rollback(ctx); err != nil {

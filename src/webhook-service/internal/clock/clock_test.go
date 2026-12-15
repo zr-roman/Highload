@@ -9,7 +9,7 @@ import (
 func Test_Fake_Clock_Stands_Still_Until_Advanced(t *testing.T) {
 	start := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 	c := NewFake(start)
-	if !c.Now().Equal(start) || !c.Now().Equal(start) {
+	if !c.Now().Equal(start) {
 		t.Fatal("a fake clock must not move by itself")
 	}
 	c.Advance(90 * time.Minute)

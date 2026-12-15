@@ -39,7 +39,7 @@ func TestSchemaOnPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	random := make([]byte, 8)
 	if _, err := rand.Read(random); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestSchemaOnPostgres(t *testing.T) {
 			t.Errorf("connect for cleanup: %v", err)
 			return
 		}
-		defer c.Close(context.Background())
+		defer func() { _ = c.Close(context.Background()) }()
 		if _, err := c.Exec(context.Background(), "DROP SCHEMA "+quoted+" CASCADE"); err != nil {
 			t.Errorf("cleanup: %v", err)
 		}
@@ -94,7 +94,7 @@ func TestSchemaOnPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close(context.Background())
+	defer func() { _ = c.Close(context.Background()) }()
 	var count int
 	if err := c.QueryRow(ctx, "SELECT count(*) FROM webhook_schema_migrations WHERE version = 1").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("migration count=%d, err=%v", count, err)

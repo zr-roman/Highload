@@ -57,24 +57,24 @@ func (r *Registry) Handler(databaseURL string) http.Handler {
 		r.mu.Lock()
 		success, failure, writeErrors, invalidEvents, counts, count, sum := r.success, r.failure, r.writeErrors, r.invalidEvents, r.counts, r.count, r.sum
 		r.mu.Unlock()
-		fmt.Fprintln(w, "# HELP webhook_delivery_attempts_total HTTP delivery attempts by outcome.\n# TYPE webhook_delivery_attempts_total counter")
-		fmt.Fprintf(w, "webhook_delivery_attempts_total{result=\"success\"} %d\nwebhook_delivery_attempts_total{result=\"error\"} %d\n", success, failure)
-		fmt.Fprintln(w, "# HELP webhook_delivery_result_write_errors_total Failed attempts to persist a delivery result.\n# TYPE webhook_delivery_result_write_errors_total counter")
-		fmt.Fprintf(w, "webhook_delivery_result_write_errors_total %d\n", writeErrors)
-		fmt.Fprintln(w, "# HELP webhook_inbox_invalid_events_total Invalid Kafka event handling attempts; may repeat if offset commit fails.\n# TYPE webhook_inbox_invalid_events_total counter")
-		fmt.Fprintf(w, "webhook_inbox_invalid_events_total %d\n", invalidEvents)
-		fmt.Fprintln(w, "# HELP webhook_delivery_duration_seconds Time spent sending an HTTP attempt.\n# TYPE webhook_delivery_duration_seconds histogram")
+		_, _ = fmt.Fprintln(w, "# HELP webhook_delivery_attempts_total HTTP delivery attempts by outcome.\n# TYPE webhook_delivery_attempts_total counter")
+		_, _ = fmt.Fprintf(w, "webhook_delivery_attempts_total{result=\"success\"} %d\nwebhook_delivery_attempts_total{result=\"error\"} %d\n", success, failure)
+		_, _ = fmt.Fprintln(w, "# HELP webhook_delivery_result_write_errors_total Failed attempts to persist a delivery result.\n# TYPE webhook_delivery_result_write_errors_total counter")
+		_, _ = fmt.Fprintf(w, "webhook_delivery_result_write_errors_total %d\n", writeErrors)
+		_, _ = fmt.Fprintln(w, "# HELP webhook_inbox_invalid_events_total Invalid Kafka event handling attempts; may repeat if offset commit fails.\n# TYPE webhook_inbox_invalid_events_total counter")
+		_, _ = fmt.Fprintf(w, "webhook_inbox_invalid_events_total %d\n", invalidEvents)
+		_, _ = fmt.Fprintln(w, "# HELP webhook_delivery_duration_seconds Time spent sending an HTTP attempt.\n# TYPE webhook_delivery_duration_seconds histogram")
 		for i, b := range bounds {
-			fmt.Fprintf(w, "webhook_delivery_duration_seconds_bucket{le=\"%g\"} %d\n", b, counts[i])
+			_, _ = fmt.Fprintf(w, "webhook_delivery_duration_seconds_bucket{le=\"%g\"} %d\n", b, counts[i])
 		}
-		fmt.Fprintf(w, "webhook_delivery_duration_seconds_bucket{le=\"+Inf\"} %d\nwebhook_delivery_duration_seconds_sum %g\nwebhook_delivery_duration_seconds_count %d\n", count, sum, count)
+		_, _ = fmt.Fprintf(w, "webhook_delivery_duration_seconds_bucket{le=\"+Inf\"} %d\nwebhook_delivery_duration_seconds_sum %g\nwebhook_delivery_duration_seconds_count %d\n", count, sum, count)
 		ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
 		defer cancel()
 		conn, err := pgx.Connect(ctx, databaseURL)
 		var pending, inflight, dead, disabled int64
 		var oldest float64
 		if err == nil {
-			defer conn.Close(context.Background())
+			defer func() { _ = conn.Close(context.Background()) }()
 			err = conn.QueryRow(ctx, `SELECT
 		 count(*) FILTER (WHERE d.status='pending' AND s.enabled),
 		 count(*) FILTER (WHERE d.status='in_flight' AND s.enabled),
@@ -86,15 +86,15 @@ func (r *Registry) Handler(databaseURL string) http.Handler {
 		 END))),0)::float8
 		 FROM deliveries d LEFT JOIN subscriptions s ON s.merchant_id=d.merchant_id`).Scan(&pending, &inflight, &dead, &disabled, &oldest)
 		}
-		fmt.Fprintln(w, "# HELP webhook_queue_scrape_success Whether PostgreSQL queue metrics were read.\n# TYPE webhook_queue_scrape_success gauge")
+		_, _ = fmt.Fprintln(w, "# HELP webhook_queue_scrape_success Whether PostgreSQL queue metrics were read.\n# TYPE webhook_queue_scrape_success gauge")
 		if err != nil {
-			fmt.Fprintln(w, "webhook_queue_scrape_success 0")
+			_, _ = fmt.Fprintln(w, "webhook_queue_scrape_success 0")
 			return
 		}
-		fmt.Fprintln(w, "webhook_queue_scrape_success 1")
-		fmt.Fprintln(w, "# HELP webhook_queue_deliveries Number of deliveries by queue status.\n# TYPE webhook_queue_deliveries gauge")
-		fmt.Fprintf(w, "webhook_queue_deliveries{status=\"pending\"} %d\nwebhook_queue_deliveries{status=\"in_flight\"} %d\nwebhook_queue_deliveries{status=\"dead\"} %d\nwebhook_queue_deliveries{status=\"disabled\"} %d\n", pending, inflight, dead, disabled)
-		fmt.Fprintln(w, "# HELP webhook_queue_oldest_overdue_seconds Seconds since the earliest due pending delivery or expired lease for an enabled subscription.\n# TYPE webhook_queue_oldest_overdue_seconds gauge")
-		fmt.Fprintf(w, "webhook_queue_oldest_overdue_seconds %g\n", oldest)
+		_, _ = fmt.Fprintln(w, "webhook_queue_scrape_success 1")
+		_, _ = fmt.Fprintln(w, "# HELP webhook_queue_deliveries Number of deliveries by queue status.\n# TYPE webhook_queue_deliveries gauge")
+		_, _ = fmt.Fprintf(w, "webhook_queue_deliveries{status=\"pending\"} %d\nwebhook_queue_deliveries{status=\"in_flight\"} %d\nwebhook_queue_deliveries{status=\"dead\"} %d\nwebhook_queue_deliveries{status=\"disabled\"} %d\n", pending, inflight, dead, disabled)
+		_, _ = fmt.Fprintln(w, "# HELP webhook_queue_oldest_overdue_seconds Seconds since the earliest due pending delivery or expired lease for an enabled subscription.\n# TYPE webhook_queue_oldest_overdue_seconds gauge")
+		_, _ = fmt.Fprintf(w, "webhook_queue_oldest_overdue_seconds %g\n", oldest)
 	})
 }

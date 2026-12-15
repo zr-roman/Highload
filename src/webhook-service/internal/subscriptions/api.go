@@ -58,10 +58,10 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 		secret := "whsec_" + base64.StdEncoding.EncodeToString(secretBytes)
 		conn, err := pgx.Connect(ctx, db)
 		if err != nil {
-			http.Error(w, "database unavailable", 503)
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer conn.Close(context.Background())
+		defer func() { _ = conn.Close(context.Background()) }()
 		var inserted int64
 		err = conn.QueryRow(ctx, `INSERT INTO subscriptions (merchant_id,url,secret) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING merchant_id`, id, body.URL, secret).Scan(&inserted)
 		created := err == nil
@@ -96,10 +96,10 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 		}
 		conn, err := pgx.Connect(r.Context(), db)
 		if err != nil {
-			http.Error(w, "database unavailable", 503)
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer conn.Close(context.Background())
+		defer func() { _ = conn.Close(context.Background()) }()
 		var result struct {
 			MerchantID int64     `json:"merchantId"`
 			URL        string    `json:"url"`
@@ -127,16 +127,16 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 		}
 		conn, err := pgx.Connect(r.Context(), db)
 		if err != nil {
-			http.Error(w, "database unavailable", 503)
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer conn.Close(context.Background())
+		defer func() { _ = conn.Close(context.Background()) }()
 		tx, err := conn.Begin(r.Context())
 		if err != nil {
 			http.Error(w, "update failed", 500)
 			return
 		}
-		defer tx.Rollback(context.Background())
+		defer func() { _ = tx.Rollback(context.Background()) }()
 		if err = database.LockDeliveryQueue(r.Context(), tx); err != nil {
 			http.Error(w, "update failed", 500)
 			return

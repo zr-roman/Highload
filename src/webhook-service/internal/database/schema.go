@@ -46,12 +46,12 @@ func applyMigrations(ctx context.Context, connectionString string, steps []migra
 	if err != nil {
 		return fmt.Errorf("connect to webhook database: %w", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin webhook migration: %w", err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(727065310604)"); err != nil {
 		return fmt.Errorf("lock webhook migration: %w", err)
 	}

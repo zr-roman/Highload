@@ -159,6 +159,11 @@ jobs:
         with:
           go-version-file: src/webhook-service/go.mod
           cache-dependency-path: src/webhook-service/go.sum
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.5.0
+          working-directory: src/webhook-service
       - run: go vet ./...
       - run: go test -race ./...
 

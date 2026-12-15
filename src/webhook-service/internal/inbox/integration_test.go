@@ -31,13 +31,17 @@ func TestInvalidKafkaEventsDoNotBlockValidEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	merchant := time.Now().UnixNano() % 1000000000000
 	if _, err = conn.Exec(ctx, "INSERT INTO subscriptions (merchant_id,url,secret,created_at) VALUES ($1,'http://sink','test',now()-interval '1 minute')", merchant); err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Exec(context.Background(), "DELETE FROM deliveries WHERE merchant_id=$1", merchant)
-	defer conn.Exec(context.Background(), "DELETE FROM subscriptions WHERE merchant_id=$1", merchant)
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "DELETE FROM deliveries WHERE merchant_id=$1", merchant)
+	}()
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "DELETE FROM subscriptions WHERE merchant_id=$1", merchant)
+	}()
 	producer, err := kgo.NewClient(kgo.SeedBrokers(broker), kgo.AllowAutoTopicCreation(), kgo.RecordPartitioner(kgo.ManualPartitioner()))
 	if err != nil {
 		t.Fatal(err)
@@ -132,13 +136,17 @@ func TestKafkaPostgresRedelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	merchant := time.Now().UnixNano() % 1000000000000
 	if _, err := conn.Exec(ctx, "INSERT INTO subscriptions (merchant_id,url,secret,created_at) VALUES ($1,'http://sink','test',now()-interval '1 minute')", merchant); err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Exec(context.Background(), "DELETE FROM deliveries WHERE merchant_id=$1", merchant)
-	defer conn.Exec(context.Background(), "DELETE FROM subscriptions WHERE merchant_id=$1", merchant)
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "DELETE FROM deliveries WHERE merchant_id=$1", merchant)
+	}()
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "DELETE FROM subscriptions WHERE merchant_id=$1", merchant)
+	}()
 	group := fmt.Sprintf("webhook-test-%d", time.Now().UnixNano())
 	paymentID := fmt.Sprintf("00000000-0000-4000-8000-%012d", merchant)
 	body := []byte(fmt.Sprintf(`{"paymentId":%q,"merchantId":%d,"amount":100,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, paymentID, merchant, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)))

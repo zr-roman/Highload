@@ -22,13 +22,13 @@ func TestMigrationRepairsDisabledSubscriptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	name := fmt.Sprintf("disabled_migration_%d", time.Now().UnixNano())
 	ident := pgx.Identifier{name}.Sanitize()
 	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE")
+	defer func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE") }()
 	u, err := url.Parse(base)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestMigrationRepairsDisabledSubscriptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close(context.Background())
+	defer func() { _ = c.Close(context.Background()) }()
 	_, err = c.Exec(ctx, `INSERT INTO subscriptions (merchant_id,url,secret,enabled) VALUES (1,'http://one','s',false),(2,'http://two','s',true);
 	 INSERT INTO deliveries (id,payment_id,merchant_id,type,body,status,lease_until) VALUES
 	 ('old-pending','00000000-0000-4000-8000-000000000001',1,'payment.captured','x','pending',NULL),

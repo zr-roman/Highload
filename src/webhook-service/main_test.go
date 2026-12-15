@@ -87,6 +87,29 @@ func TestConfigRequiresDatabase(t *testing.T) {
 	}
 }
 
+func Test_Delivery_Settings_Are_Validated(t *testing.T) {
+	t.Setenv("WEBHOOK_DATABASE_URL", "postgres://localhost:5433/webhooks")
+	for _, tc := range []struct{ key, value string }{
+		{"WEBHOOK_DELIVERY_WORKERS", "0"}, {"WEBHOOK_DELIVERY_WORKERS", "129"},
+		{"WEBHOOK_DELIVERY_PER_URL", "-1"}, {"WEBHOOK_DELIVERY_PER_URL", "abc"},
+		{"WEBHOOK_DELIVERY_LEASE", "14s"}, {"WEBHOOK_DELIVERY_LEASE", "invalid"},
+	} {
+		t.Run(tc.key+tc.value, func(t *testing.T) {
+			t.Setenv(tc.key, tc.value)
+			if _, err := configFromEnv(); err == nil {
+				t.Fatal("invalid setting accepted")
+			}
+		})
+	}
+	t.Setenv("WEBHOOK_DELIVERY_WORKERS", "8")
+	t.Setenv("WEBHOOK_DELIVERY_PER_URL", "2")
+	t.Setenv("WEBHOOK_DELIVERY_LEASE", "45s")
+	cfg, err := configFromEnv()
+	if err != nil || cfg.DeliveryWorkers != 8 || cfg.DeliveryPerURL != 2 || cfg.DeliveryLease != 45*time.Second {
+		t.Fatalf("configuration: %+v %v", cfg, err)
+	}
+}
+
 func TestConfigDeliveryURLs(t *testing.T) {
 	t.Setenv("WEBHOOK_DATABASE_URL", "postgres://localhost:5433/webhooks")
 	for _, tc := range []struct {

@@ -7,18 +7,22 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"webhook-service/internal/delivery"
 )
 
 type config struct {
-	Addr           string
-	MetricsAddr    string
-	DatabaseURL    string
-	KafkaBrokers   []string
-	DeliveryURLs   []string
-	DeliveryPolicy delivery.Policy
+	Addr            string
+	MetricsAddr     string
+	DatabaseURL     string
+	KafkaBrokers    []string
+	DeliveryURLs    []string
+	DeliveryPolicy  delivery.Policy
+	DeliveryWorkers int
+	DeliveryLease   time.Duration
+	DeliveryPerURL  int
 }
 
 // configFromEnv validates the listener before the service starts.
@@ -81,5 +85,32 @@ func configFromEnv() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
-	return config{Addr: addr, MetricsAddr: metricsAddr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy}, nil
+	workers, err := positiveEnv("WEBHOOK_DELIVERY_WORKERS", 4, 128)
+	if err != nil {
+		return config{}, err
+	}
+	perURL, err := positiveEnv("WEBHOOK_DELIVERY_PER_URL", 1, 128)
+	if err != nil {
+		return config{}, err
+	}
+	lease := 30 * time.Second
+	if raw, ok := os.LookupEnv("WEBHOOK_DELIVERY_LEASE"); ok {
+		lease, err = time.ParseDuration(raw)
+		if err != nil || lease < 15*time.Second || lease > 24*time.Hour {
+			return config{}, fmt.Errorf("WEBHOOK_DELIVERY_LEASE must be between 15s and 24h")
+		}
+	}
+	return config{Addr: addr, MetricsAddr: metricsAddr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy, DeliveryWorkers: workers, DeliveryLease: lease, DeliveryPerURL: perURL}, nil
+}
+
+func positiveEnv(name string, fallback, max int) (int, error) {
+	raw, ok := os.LookupEnv(name)
+	if !ok {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > max {
+		return 0, fmt.Errorf("%s must be between 1 and %d", name, max)
+	}
+	return n, nil
 }

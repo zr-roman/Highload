@@ -34,7 +34,7 @@ func TestSendSignsAndRejectsRedirects(t *testing.T) {
 		http.Redirect(w, req, target.URL, http.StatusFound)
 	}))
 	defer server.Close()
-	r := Runner{AllowedURLs: []string{server.URL}, Clock: clock.NewFake(now), Client: NewClient()}
+	r := Runner{AddressPolicy: address.New([]string{server.URL}), Clock: clock.NewFake(now), Client: NewClient()}
 	code, _, err := r.send(context.Background(), &task{id: "evt_test", url: server.URL, secret: "secret", body: []byte(`{"ok":true}`)})
 	if err == nil || code != 302 || forwarded.Load() {
 		t.Fatalf("code=%d error=%v followed=%v", code, err, forwarded.Load())
@@ -45,7 +45,7 @@ func TestSecureClientAllowsOnlyExplicitTestReceiver(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	defer server.Close()
 	policy := address.New([]string{server.URL})
-	r := Runner{AllowedURLs: []string{server.URL}, AddressPolicy: policy, Clock: clock.System{}, Client: NewSecureClient(policy)}
+	r := Runner{AddressPolicy: policy, Clock: clock.System{}, Client: NewSecureClient(policy)}
 	code, _, err := r.send(context.Background(), &task{id: "evt_test", url: server.URL, secret: "secret", body: []byte(`{}`)})
 	if err != nil || code != 204 {
 		t.Fatalf("allowed receiver: status %d error %v", code, err)
@@ -56,7 +56,7 @@ func TestSecureClientAllowsOnlyExplicitTestReceiver(t *testing.T) {
 	}
 }
 
-func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
+func Test_A_Hanging_Receiver_Does_Not_Delay_Others(t *testing.T) {
 	base := os.Getenv("WEBHOOK_TEST_DATABASE_URL")
 	if base == "" {
 		t.Fatal("WEBHOOK_TEST_DATABASE_URL is required")
@@ -67,12 +67,14 @@ func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	schema := fmt.Sprintf("delivery_test_%d", time.Now().UnixNano())
 	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Exec(context.Background(), "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+	defer func() {
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+	}()
 	u, err := url.Parse(base)
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +90,7 @@ func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +125,7 @@ func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r := Runner{DatabaseURL: db, AllowedURLs: []string{hang.URL, fast.URL}, Clock: clock.System{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Client: NewClient()}
+	r := Runner{DatabaseURL: db, AddressPolicy: address.New([]string{hang.URL, fast.URL}), Clock: clock.System{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Client: NewClient()}
 	workCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { r.Run(workCtx); close(done) }()
@@ -158,10 +160,29 @@ func TestHangingReceiverDoesNotDelayOthers(t *testing.T) {
 	if err = conn.QueryRow(ctx, "SELECT count(*) FROM deliveries WHERE merchant_id=1 AND status='in_flight'").Scan(&inflight); err != nil || inflight != 1 {
 		t.Fatalf("in flight=%d err=%v", inflight, err)
 	}
+	two := &Runner{DatabaseURL: db, PerURL: 2, Lease: 45 * time.Second}
+	extra, err := two.claim(ctx)
+	if err != nil || extra == nil || extra.url != hang.URL || time.Until(extra.lease) < 35*time.Second {
+		t.Fatalf("configured URL limit or lease not applied: %+v %v", extra, err)
+	}
+	if _, err = conn.Exec(ctx, "UPDATE deliveries SET status='pending',lease_until=NULL WHERE id=$1", extra.id); err != nil {
+		t.Fatal(err)
+	}
+	two.pool.Close()
 	stop()
 	close(release)
 	<-done
 	stop = nil
+	var stoppedStatus string
+	if err = conn.QueryRow(ctx, "SELECT status FROM deliveries WHERE id='evt_1'").Scan(&stoppedStatus); err != nil || stoppedStatus != "delivered" {
+		t.Fatalf("in-flight result was not saved on shutdown: %s %v", stoppedStatus, err)
+	}
+	r = Runner{DatabaseURL: db, AddressPolicy: address.New([]string{hang.URL, fast.URL}), Clock: clock.System{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Client: NewClient()}
+	defer func() {
+		if r.pool != nil {
+			r.pool.Close()
+		}
+	}()
 	if _, err = conn.Exec(ctx, "UPDATE deliveries SET status='delivered' WHERE merchant_id=1 AND id<>'evt_1'; UPDATE deliveries SET status='in_flight',lease_until=now()-interval '1 second' WHERE id='evt_1'"); err != nil {
 		t.Fatal(err)
 	}

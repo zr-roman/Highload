@@ -1,4 +1,4 @@
-// Package delivery sends leased webhook deliveries to an explicitly allowed test receiver.
+// Package delivery sends leased webhook deliveries to validated receiver addresses.
 package delivery
 
 import (
@@ -11,9 +11,11 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"webhook-service/internal/address"
 	"webhook-service/internal/clock"
 	"webhook-service/internal/database"
@@ -28,10 +30,15 @@ type task struct {
 	attempts        int
 }
 
-// Runner owns a small worker pool. Only the explicitly configured receiver URL is eligible.
+// Runner owns the delivery workers and their PostgreSQL connection pool.
 type Runner struct {
 	DatabaseURL   string
-	AllowedURLs   []string
+	Workers       int
+	Lease         time.Duration
+	PerURL        int
+	poolOnce      sync.Once
+	pool          *pgxpool.Pool
+	poolErr       error
 	Clock         clock.Clock
 	Logger        *slog.Logger
 	Client        *http.Client
@@ -51,10 +58,10 @@ func NewSecureClient(policy *address.Policy) *http.Client {
 // The materialized boundary prevents a blocked URL's pending backlog from being scanned.
 const claimSQL = `WITH eligible AS MATERIALIZED (
  SELECT s.merchant_id FROM subscriptions s
- WHERE s.enabled AND (s.url=ANY($1::text[]) OR $2::boolean)
+ WHERE s.enabled
  AND NOT EXISTS (SELECT 1 FROM webhook_breakers b WHERE b.url=s.url AND b.open_until>now())
- AND NOT EXISTS (SELECT 1 FROM subscriptions owner JOIN deliveries active ON active.merchant_id=owner.merchant_id
-   WHERE owner.url=s.url AND active.status='in_flight' AND active.lease_until>now())
+ AND (SELECT count(*) FROM subscriptions owner JOIN deliveries active ON active.merchant_id=owner.merchant_id
+   WHERE owner.url=s.url AND active.status='in_flight' AND active.lease_until>now()) < $1
  ), candidate AS (
  SELECT d.id FROM eligible e
  CROSS JOIN LATERAL (
@@ -65,28 +72,27 @@ const claimSQL = `WITH eligible AS MATERIALIZED (
  ) next_delivery JOIN deliveries d ON d.id=next_delivery.id
  ORDER BY next_delivery.due,next_delivery.id FOR UPDATE OF d SKIP LOCKED LIMIT 1
  ), claimed AS (
- UPDATE deliveries d SET status='in_flight',lease_until=now()+interval '30 seconds',updated_at=now()
+ UPDATE deliveries d SET status='in_flight',lease_until=now()+($2::bigint * interval '1 microsecond'),updated_at=now()
  FROM candidate c WHERE d.id=c.id RETURNING d.id,d.merchant_id,d.body,d.lease_until,d.attempts
  ) SELECT c.id,s.url,s.secret,c.body,c.lease_until,c.attempts FROM claimed c JOIN subscriptions s ON s.merchant_id=c.merchant_id`
 
 // claim serializes selection briefly across instances; no transaction remains open during HTTP.
-// One in-flight delivery per URL preserves worker capacity for other receivers.
+// The per-URL limit preserves worker capacity for other receivers.
 func (r *Runner) claim(ctx context.Context) (*task, error) {
-	conn, err := pgx.Connect(ctx, r.DatabaseURL)
+	pool, err := r.databasePool(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close(context.Background())
 	var t task
-	tx, err := conn.Begin(ctx)
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 		return nil, err
 	}
-	err = tx.QueryRow(ctx, claimSQL, r.AllowedURLs, r.AddressPolicy != nil).Scan(&t.id, &t.url, &t.secret, &t.body, &t.lease, &t.attempts)
+	err = tx.QueryRow(ctx, claimSQL, r.urlLimit(), r.leaseDuration().Microseconds()).Scan(&t.id, &t.url, &t.secret, &t.body, &t.lease, &t.attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -100,26 +106,16 @@ func (r *Runner) claim(ctx context.Context) (*task, error) {
 }
 
 func (r *Runner) send(ctx context.Context, t *task) (int, string, error) {
-	allowed := false
-	for _, u := range r.AllowedURLs {
-		if t.url == u {
-			allowed = true
-			break
-		}
-	}
-	if r.AddressPolicy != nil {
-		validationCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		err := r.AddressPolicy.Validate(validationCtx, t.url)
-		cancel()
-		if err != nil {
-			return 0, "", err
-		}
-		allowed = true
-		ctx = address.WithURL(ctx, t.url)
-	}
-	if !allowed {
+	if r.AddressPolicy == nil {
 		return 0, "", address.ErrBlockedAddress
 	}
+	validationCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	err := r.AddressPolicy.Validate(validationCtx, t.url)
+	cancel()
+	if err != nil {
+		return 0, "", err
+	}
+	ctx = address.WithURL(ctx, t.url)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(t.body))
 	if err != nil {
 		return 0, "", err
@@ -134,7 +130,7 @@ func (r *Runner) send(ctx context.Context, t *task) (int, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.StatusCode, resp.Header.Get("Retry-After"), fmt.Errorf("receiver returned HTTP %d", resp.StatusCode)
@@ -147,11 +143,10 @@ func (r *Runner) finish(ctx context.Context, t *task, code int, sendErr error) e
 }
 
 func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAfter string, sendErr error) error {
-	conn, err := pgx.Connect(ctx, r.DatabaseURL)
+	pool, err := r.databasePool(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Close(context.Background())
 	p := r.Policy
 	if len(p.Schedule) == 0 {
 		p = DefaultPolicy()
@@ -181,11 +176,11 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 		httpStatus = code
 	}
 	// The lease value fences out a worker whose claim expired and was taken over.
-	tx, err := conn.Begin(ctx)
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 		return err
 	}
@@ -224,13 +219,16 @@ func (r *Runner) worker(ctx context.Context) {
 			r.Logger.Error("webhook claim failed", "error", err)
 		}
 		if t != nil {
+			// Complete a claimed request on shutdown, bounded by the grace period.
+			flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			started := time.Now()
-			code, retryAfter, sendErr := r.send(ctx, t)
+			code, retryAfter, sendErr := r.send(flightCtx, t)
 			metrics.Default.Observe(time.Since(started), sendErr == nil)
-			if err := r.finishWithRetry(ctx, t, code, retryAfter, sendErr); err != nil && ctx.Err() == nil {
+			if err := r.finishWithRetry(flightCtx, t, code, retryAfter, sendErr); err != nil {
 				metrics.Default.WriteError()
 				r.Logger.Error("webhook result failed", "error", err)
 			}
+			cancel()
 			continue
 		}
 		select {
@@ -243,11 +241,37 @@ func (r *Runner) worker(ctx context.Context) {
 
 // Run stops all workers before returning. Interrupted leases become available after expiration.
 func (r *Runner) Run(ctx context.Context) {
-	done := make(chan struct{}, 4)
-	for i := 0; i < 4; i++ {
+	workers := r.Workers
+	if workers == 0 {
+		workers = 4
+	}
+	done := make(chan struct{}, workers)
+	for i := 0; i < workers; i++ {
 		go func() { r.worker(ctx); done <- struct{}{} }()
 	}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < workers; i++ {
 		<-done
 	}
+	if r.pool != nil {
+		r.pool.Close()
+	}
+}
+
+func (r *Runner) databasePool(ctx context.Context) (*pgxpool.Pool, error) {
+	r.poolOnce.Do(func() { r.pool, r.poolErr = pgxpool.New(ctx, r.DatabaseURL) })
+	return r.pool, r.poolErr
+}
+
+func (r *Runner) urlLimit() int {
+	if r.PerURL == 0 {
+		return 1
+	}
+	return r.PerURL
+}
+
+func (r *Runner) leaseDuration() time.Duration {
+	if r.Lease == 0 {
+		return 30 * time.Second
+	}
+	return r.Lease
 }

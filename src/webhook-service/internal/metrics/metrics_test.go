@@ -47,13 +47,13 @@ func TestQueueMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	schema := fmt.Sprintf("metrics_test_%d", time.Now().UnixNano())
 	ident := pgx.Identifier{schema}.Sanitize()
 	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE")
+	defer func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE") }()
 	u, err := url.Parse(base)
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestQueueMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close(context.Background())
+	defer func() { _ = c.Close(context.Background()) }()
 	_, err = c.Exec(ctx, `INSERT INTO subscriptions (merchant_id,url,secret,enabled) VALUES (1,'http://one','s',true),(2,'http://two','s',false);
 	INSERT INTO deliveries (id,payment_id,merchant_id,type,body,status,created_at) VALUES
 	('a','00000000-0000-4000-8000-000000000001',1,'payment.captured','x','pending',now()-interval '10 minutes'),
