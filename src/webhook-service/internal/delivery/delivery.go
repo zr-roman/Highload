@@ -34,6 +34,7 @@ type task struct {
 type Runner struct {
 	DatabaseURL   string
 	Workers       int
+	PoolMaxConns  int
 	Lease         time.Duration
 	PerURL        int
 	poolOnce      sync.Once
@@ -260,10 +261,7 @@ func (r *Runner) worker(ctx context.Context) {
 
 // Run stops all workers before returning. Interrupted leases become available after expiration.
 func (r *Runner) Run(ctx context.Context) {
-	workers := r.Workers
-	if workers == 0 {
-		workers = 4
-	}
+	workers := r.workerCount()
 	done := make(chan struct{}, workers)
 	for i := 0; i < workers; i++ {
 		go func() { r.worker(ctx); done <- struct{}{} }()
@@ -277,8 +275,48 @@ func (r *Runner) Run(ctx context.Context) {
 }
 
 func (r *Runner) databasePool(ctx context.Context) (*pgxpool.Pool, error) {
-	r.poolOnce.Do(func() { r.pool, r.poolErr = pgxpool.New(ctx, r.DatabaseURL) })
+	r.poolOnce.Do(func() {
+		var cfg *pgxpool.Config
+		cfg, r.poolErr = poolConfig(r.DatabaseURL, r.workerCount(), r.PoolMaxConns)
+		if r.poolErr == nil {
+			r.pool, r.poolErr = pgxpool.NewWithConfig(ctx, cfg)
+		}
+	})
 	return r.pool, r.poolErr
+}
+
+func (r *Runner) workerCount() int {
+	if r.Workers == 0 {
+		return 4
+	}
+	return r.Workers
+}
+
+func poolConfig(databaseURL string, workers, maxConns int) (*pgxpool.Config, error) {
+	if workers < 1 || workers > 128 {
+		return nil, fmt.Errorf("delivery workers must be between 1 and 128")
+	}
+	if maxConns == 0 {
+		maxConns = min(workers, 16)
+	}
+	if maxConns < 1 || maxConns > workers {
+		return nil, fmt.Errorf("delivery pool size must be between 1 and the number of workers")
+	}
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = int32(maxConns)
+	if cfg.MinConns > cfg.MaxConns || cfg.MinIdleConns > cfg.MaxConns {
+		return nil, fmt.Errorf("delivery pool minimum cannot exceed its maximum")
+	}
+	return cfg, nil
+}
+
+// ValidatePoolConfig checks pool limits before starting workers.
+func ValidatePoolConfig(databaseURL string, workers, maxConns int) error {
+	_, err := poolConfig(databaseURL, workers, maxConns)
+	return err
 }
 
 func (r *Runner) urlLimit() int {

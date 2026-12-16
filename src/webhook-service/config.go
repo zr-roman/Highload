@@ -21,6 +21,7 @@ type config struct {
 	DeliveryURLs    []string
 	DeliveryPolicy  delivery.Policy
 	DeliveryWorkers int
+	DeliveryPoolMax int
 	DeliveryLease   time.Duration
 	DeliveryPerURL  int
 	Retention       time.Duration
@@ -92,6 +93,13 @@ func configFromEnv() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	poolMax, err := positiveEnv("WEBHOOK_DELIVERY_DB_MAX_CONNS", min(workers, 16), workers)
+	if err != nil {
+		return config{}, err
+	}
+	if err := delivery.ValidatePoolConfig(databaseURL, workers, poolMax); err != nil {
+		return config{}, fmt.Errorf("invalid webhook delivery pool configuration")
+	}
 	perURL, err := positiveEnv("WEBHOOK_DELIVERY_PER_URL", 1, 128)
 	if err != nil {
 		return config{}, err
@@ -115,7 +123,7 @@ func configFromEnv() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
-	return config{Addr: addr, MetricsAddr: metricsAddr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy, DeliveryWorkers: workers, DeliveryLease: lease, DeliveryPerURL: perURL, Retention: retention, CleanupInterval: interval, CleanupBatch: batch}, nil
+	return config{Addr: addr, MetricsAddr: metricsAddr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy, DeliveryWorkers: workers, DeliveryPoolMax: poolMax, DeliveryLease: lease, DeliveryPerURL: perURL, Retention: retention, CleanupInterval: interval, CleanupBatch: batch}, nil
 }
 
 func durationEnv(name string, fallback, minimum time.Duration) (time.Duration, error) {

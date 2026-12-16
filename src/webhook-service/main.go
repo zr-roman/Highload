@@ -85,7 +85,7 @@ func main() {
 	var deliveryDone chan struct{}
 	{
 		deliveryDone = make(chan struct{})
-		runner := &delivery.Runner{DatabaseURL: cfg.DatabaseURL, Workers: cfg.DeliveryWorkers, Lease: cfg.DeliveryLease, PerURL: cfg.DeliveryPerURL, Clock: app.clock, Logger: logger, Client: delivery.NewSecureClient(addressPolicy), Policy: cfg.DeliveryPolicy, AddressPolicy: addressPolicy}
+		runner := &delivery.Runner{DatabaseURL: cfg.DatabaseURL, Workers: cfg.DeliveryWorkers, PoolMaxConns: cfg.DeliveryPoolMax, Lease: cfg.DeliveryLease, PerURL: cfg.DeliveryPerURL, Clock: app.clock, Logger: logger, Client: delivery.NewSecureClient(addressPolicy), Policy: cfg.DeliveryPolicy, AddressPolicy: addressPolicy}
 		go func() { runner.Run(workCtx); close(deliveryDone) }()
 	}
 	if err := app.run(workCtx, cfg, logger); err != nil {
