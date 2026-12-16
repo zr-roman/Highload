@@ -184,6 +184,22 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 		return err
 	}
+	if code == http.StatusGone {
+		var currentURL string
+		var enabled bool
+		err = tx.QueryRow(ctx, `SELECT s.url,s.enabled FROM deliveries d JOIN subscriptions s USING (merchant_id)
+		 WHERE d.id=$1 AND d.status='in_flight' AND d.lease_until=$2 FOR UPDATE OF d,s`, t.id, t.lease).Scan(&currentURL, &enabled)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if enabled && currentURL != t.url {
+			// A 410 applies to the old receiver; the replacement gets an immediate attempt.
+			status, next = "pending", now
+		}
+	}
 	var merchant int64
 	err = tx.QueryRow(ctx, `UPDATE deliveries SET status=$3,attempts=attempts+1,lease_until=NULL,
 	 next_attempt_at=COALESCE($6::timestamptz,next_attempt_at),last_http_status=$4,
@@ -195,10 +211,12 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 	if err != nil {
 		return err
 	}
-	if code == http.StatusGone {
+	if code == http.StatusGone && status != "pending" {
 		if _, err = database.DisableSubscription(ctx, tx, merchant, &t.url); err != nil {
 			return err
 		}
+	} else if code == http.StatusGone {
+		// Do not let an obsolete response open a breaker for the replacement.
 	} else if sendErr == nil {
 		if _, err = tx.Exec(ctx, "DELETE FROM webhook_breakers WHERE url=$1", t.url); err != nil {
 			return err

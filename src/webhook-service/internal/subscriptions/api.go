@@ -62,13 +62,27 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 			return
 		}
 		defer func() { _ = conn.Close(context.Background()) }()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			http.Error(w, "cannot save subscription", 500)
+			return
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if err = database.LockDeliveryQueue(ctx, tx); err != nil {
+			http.Error(w, "cannot save subscription", 500)
+			return
+		}
 		var inserted int64
-		err = conn.QueryRow(ctx, `INSERT INTO subscriptions (merchant_id,url,secret) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING merchant_id`, id, body.URL, secret).Scan(&inserted)
+		err = tx.QueryRow(ctx, `INSERT INTO subscriptions (merchant_id,url,secret) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING merchant_id`, id, body.URL, secret).Scan(&inserted)
 		created := err == nil
 		if errors.Is(err, pgx.ErrNoRows) {
-			_, err = conn.Exec(ctx, `UPDATE subscriptions SET url=$2,enabled=true,updated_at=now() WHERE merchant_id=$1`, id, body.URL)
+			_, err = tx.Exec(ctx, `UPDATE subscriptions SET url=$2,enabled=true,updated_at=now() WHERE merchant_id=$1`, id, body.URL)
 		}
 		if err != nil {
+			http.Error(w, "cannot save subscription", 500)
+			return
+		}
+		if err = tx.Commit(ctx); err != nil {
 			http.Error(w, "cannot save subscription", 500)
 			return
 		}
