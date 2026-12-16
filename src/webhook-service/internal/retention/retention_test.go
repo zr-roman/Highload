@@ -25,7 +25,7 @@ func Test_Cleanup_Preserves_Deduplication_And_Other_States(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	schema := pgx.Identifier{fmt.Sprintf("retention_test_%d", time.Now().UnixNano())}.Sanitize()
 	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
