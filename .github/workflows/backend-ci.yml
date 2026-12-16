@@ -165,7 +165,25 @@ jobs:
           version: v2.5.0
           working-directory: src/webhook-service
       - run: go vet ./...
-      - run: go test -race ./...
+      - name: Run webhook tests without skips
+        shell: bash
+        run: |
+          set -o pipefail
+          if [[ -z "${WEBHOOK_TEST_DATABASE_URL//[[:space:]]/}" || -z "${WEBHOOK_TEST_KAFKA_BROKER//[[:space:]]/}" ]]; then
+            echo "Both webhook test database and Kafka broker must be configured."
+            exit 1
+          fi
+          go test -race -v -count=1 ./... 2>&1 | tee "$RUNNER_TEMP/webhook-tests.log"
+          if grep -E '^[[:space:]]*--- SKIP:' "$RUNNER_TEMP/webhook-tests.log"; then
+            echo "Required webhook tests were skipped."
+            exit 1
+          fi
+          for test in TestStoreBatchAtomicAndIdempotent TestInvalidKafkaEventsDoNotBlockValidEvent TestKafkaPostgresRedelivery Test_Subscription_Receives_Signed_Final_Events Test_Readiness_With_Postgres_And_Kafka; do
+            if ! grep -F -- "--- PASS: $test " "$RUNNER_TEMP/webhook-tests.log" >/dev/null; then
+              echo "Required webhook test did not pass: $test"
+              exit 1
+            fi
+          done
       - name: Test webhook smoke flow
         shell: pwsh
         working-directory: .

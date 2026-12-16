@@ -15,13 +15,12 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"webhook-service/internal/database"
 	"webhook-service/internal/metrics"
+	"webhook-service/internal/testenv"
 )
 
 func TestInvalidKafkaEventsDoNotBlockValidEvent(t *testing.T) {
 	db, broker := os.Getenv("WEBHOOK_TEST_DATABASE_URL"), os.Getenv("WEBHOOK_TEST_KAFKA_BROKER")
-	if db == "" || broker == "" {
-		t.Skip("set WEBHOOK_TEST_DATABASE_URL and WEBHOOK_TEST_KAFKA_BROKER for isolated integration test")
-	}
+	testenv.Require(t, "WEBHOOK_TEST_DATABASE_URL", "WEBHOOK_TEST_KAFKA_BROKER")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := database.Apply(ctx, db); err != nil {
@@ -148,9 +147,7 @@ func TestInvalidKafkaEventsDoNotBlockValidEvent(t *testing.T) {
 func TestKafkaPostgresRedelivery(t *testing.T) {
 	db := os.Getenv("WEBHOOK_TEST_DATABASE_URL")
 	broker := os.Getenv("WEBHOOK_TEST_KAFKA_BROKER")
-	if db == "" || broker == "" {
-		t.Skip("set WEBHOOK_TEST_DATABASE_URL and WEBHOOK_TEST_KAFKA_BROKER for isolated integration test")
-	}
+	testenv.Require(t, "WEBHOOK_TEST_DATABASE_URL", "WEBHOOK_TEST_KAFKA_BROKER")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := database.Apply(ctx, db); err != nil {

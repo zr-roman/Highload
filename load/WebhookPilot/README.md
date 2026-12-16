@@ -27,7 +27,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File load/WebhookPilot/hot.ps1
 ```powershell
 cd E:\Projects\Highload\src\webhook-service
 $env:WEBHOOK_LOAD_DATABASE_URL = '<строка подключения к одноразовой базе>'
-go test ./internal/delivery -run '^Test_Queue_Storage_Experiment$' -count=1 -v -timeout=6m
+go test -tags=webhook_load ./internal/delivery -run '^Test_Queue_Storage_Experiment$' -count=1 -v -timeout=6m
 Remove-Item Env:WEBHOOK_LOAD_DATABASE_URL
 ```
 

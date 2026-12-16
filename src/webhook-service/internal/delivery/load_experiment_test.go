@@ -1,3 +1,5 @@
+//go:build webhook_load
+
 package delivery
 
 import (

@@ -9,13 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"webhook-service/internal/database"
+	"webhook-service/internal/testenv"
 )
 
 func TestStoreBatchAtomicAndIdempotent(t *testing.T) {
 	dsn := os.Getenv("WEBHOOK_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("set WEBHOOK_TEST_DATABASE_URL to an isolated database")
-	}
+	testenv.Require(t, "WEBHOOK_TEST_DATABASE_URL")
 	ctx := context.Background()
 	if err := database.Apply(ctx, dsn); err != nil {
 		t.Fatal(err)

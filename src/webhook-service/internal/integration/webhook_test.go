@@ -28,14 +28,13 @@ import (
 	"webhook-service/internal/delivery"
 	"webhook-service/internal/inbox"
 	"webhook-service/internal/subscriptions"
+	"webhook-service/internal/testenv"
 )
 
 // This test publishes representative payment events; it does not start Payments.Api or Ledger.
 func Test_Subscription_Receives_Signed_Final_Events(t *testing.T) {
 	dsn, broker := os.Getenv("WEBHOOK_TEST_DATABASE_URL"), os.Getenv("WEBHOOK_TEST_KAFKA_BROKER")
-	if dsn == "" || broker == "" {
-		t.Skip("set WEBHOOK_TEST_DATABASE_URL and WEBHOOK_TEST_KAFKA_BROKER to isolated services")
-	}
+	testenv.Require(t, "WEBHOOK_TEST_DATABASE_URL", "WEBHOOK_TEST_KAFKA_BROKER")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	admin, err := pgx.Connect(ctx, dsn)

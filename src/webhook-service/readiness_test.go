@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"webhook-service/internal/testenv"
 )
 
 func Test_Readiness_Checks_Consumer_Database_And_Kafka(t *testing.T) {
@@ -54,9 +55,7 @@ func Test_Readiness_Checks_Consumer_Database_And_Kafka(t *testing.T) {
 
 func Test_Readiness_With_Postgres_And_Kafka(t *testing.T) {
 	db, broker := os.Getenv("WEBHOOK_TEST_DATABASE_URL"), os.Getenv("WEBHOOK_TEST_KAFKA_BROKER")
-	if db == "" || broker == "" {
-		t.Skip("isolated PostgreSQL and Kafka required")
-	}
+	testenv.Require(t, "WEBHOOK_TEST_DATABASE_URL", "WEBHOOK_TEST_KAFKA_BROKER")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(ctx, db)
