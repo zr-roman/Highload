@@ -24,13 +24,17 @@ var schemaV4 string
 //go:embed schema_v5.sql
 var schemaV5 string
 
+//go:embed schema_v6.sql
+var schemaV6 string
+
 type migration struct {
-	version int
-	sql     string
+	version              int
+	sql                  string
+	minCompatibleVersion int
 }
 
 // Add future migrations in strictly increasing order; never change an already applied migration.
-var migrations = []migration{{version: 1, sql: schema}, {version: 2, sql: schemaV2}, {version: 3, sql: schemaV3}, {version: 4, sql: schemaV4}, {version: 5, sql: schemaV5}}
+var migrations = []migration{{version: 1, sql: schema}, {version: 2, sql: schemaV2}, {version: 3, sql: schemaV3}, {version: 4, sql: schemaV4}, {version: 5, sql: schemaV5}, {version: 6, sql: schemaV6, minCompatibleVersion: 6}}
 
 // Apply runs pending migrations atomically. The transaction lock serializes replicas starting together.
 func Apply(ctx context.Context, connectionString string) error {
@@ -40,8 +44,11 @@ func Apply(ctx context.Context, connectionString string) error {
 func applyMigrations(ctx context.Context, connectionString string, steps []migration) error {
 	previous := 0
 	for _, step := range steps {
-		if step.version <= previous || step.sql == "" {
+		if step.version != previous+1 || step.sql == "" {
 			return fmt.Errorf("webhook migrations must contain nonempty SQL in strictly increasing versions")
+		}
+		if step.version >= 6 && (step.minCompatibleVersion < 6 || step.minCompatibleVersion > step.version) {
+			return fmt.Errorf("migration %d must declare a valid minimum compatible version", step.version)
 		}
 		previous = step.version
 	}
@@ -68,29 +75,54 @@ func applyMigrations(ctx context.Context, connectionString string, steps []migra
 		return fmt.Errorf("read migration history: %w", err)
 	}
 	applied := 0
+	var newer []int
+	lastVersion := 0
 	for rows.Next() {
 		var version int
 		if err := rows.Scan(&version); err != nil {
 			rows.Close()
 			return fmt.Errorf("read migration version: %w", err)
 		}
-		if applied >= len(steps) || version != steps[applied].version {
+		if version != lastVersion+1 {
 			rows.Close()
 			return fmt.Errorf("unexpected webhook migration version %d", version)
 		}
-		applied++
+		lastVersion = version
+		if applied < len(steps) {
+			if version != steps[applied].version {
+				rows.Close()
+				return fmt.Errorf("unexpected webhook migration version %d", version)
+			}
+			applied++
+		} else {
+			newer = append(newer, version)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		return fmt.Errorf("read migration history: %w", err)
 	}
 	rows.Close()
+	for _, version := range newer {
+		var minimum int
+		if err := tx.QueryRow(ctx, "SELECT min_compatible_version FROM webhook_migration_compatibility WHERE version=$1", version).Scan(&minimum); err != nil {
+			return fmt.Errorf("migration %d has no compatibility declaration: %w", version, err)
+		}
+		if minimum < 6 || minimum > version || minimum > len(steps) {
+			return fmt.Errorf("migration %d requires application schema version %d, current version is %d", version, minimum, len(steps))
+		}
+	}
 	for _, step := range steps[applied:] {
 		if _, err := tx.Exec(ctx, step.sql); err != nil {
 			return fmt.Errorf("apply webhook migration %d: %w", step.version, err)
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO webhook_schema_migrations (version) VALUES ($1)", step.version); err != nil {
 			return fmt.Errorf("record webhook migration %d: %w", step.version, err)
+		}
+		if step.version >= 6 {
+			if _, err := tx.Exec(ctx, "INSERT INTO webhook_migration_compatibility (version, min_compatible_version) VALUES ($1,$2)", step.version, step.minCompatibleVersion); err != nil {
+				return fmt.Errorf("record migration %d compatibility: %w", step.version, err)
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
