@@ -137,4 +137,30 @@ func TestQueueMetrics(t *testing.T) {
 	if age := readOverdue(); age != 0 {
 		t.Fatalf("all enabled deliveries are scheduled for future, got %g", age)
 	}
+	// Verify the real scrape query avoids scanning a large delivered history.
+	if _, err = c.Exec(ctx, `INSERT INTO deliveries(id,payment_id,merchant_id,type,body,status)
+	 SELECT 'delivered-'||n, md5('metric-'||n)::uuid, 1, 'payment.captured', 'x', 'delivered'
+	 FROM generate_series(1,10000) n; ANALYZE deliveries`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.Query(ctx, "EXPLAIN (ANALYZE, FORMAT TEXT) "+queueQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(line)
+		plan.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plan.String(), "Seq Scan on deliveries") || !strings.Contains(plan.String(), "Index") {
+		t.Fatalf("queue query did not use partial indexes:\n%s", plan.String())
+	}
 }

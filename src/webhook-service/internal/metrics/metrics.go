@@ -75,16 +75,7 @@ func (r *Registry) Handler(databaseURL string) http.Handler {
 		var oldest float64
 		if err == nil {
 			defer func() { _ = conn.Close(context.Background()) }()
-			err = conn.QueryRow(ctx, `SELECT
-		 count(*) FILTER (WHERE d.status='pending' AND s.enabled),
-		 count(*) FILTER (WHERE d.status='in_flight' AND s.enabled),
-		 count(*) FILTER (WHERE d.status='dead'),
-		 count(*) FILTER (WHERE d.status IN ('pending','in_flight') AND NOT coalesce(s.enabled,false)),
-		 coalesce(extract(epoch from (now()-min(CASE
-		   WHEN s.enabled AND d.status='pending' AND d.next_attempt_at<=now() THEN d.next_attempt_at
-		   WHEN s.enabled AND d.status='in_flight' AND d.lease_until<=now() THEN d.lease_until
-		 END))),0)::float8
-		 FROM deliveries d LEFT JOIN subscriptions s ON s.merchant_id=d.merchant_id`).Scan(&pending, &inflight, &dead, &disabled, &oldest)
+			err = conn.QueryRow(ctx, queueQuery).Scan(&pending, &inflight, &dead, &disabled, &oldest)
 		}
 		_, _ = fmt.Fprintln(w, "# HELP webhook_queue_scrape_success Whether PostgreSQL queue metrics were read.\n# TYPE webhook_queue_scrape_success gauge")
 		if err != nil {
@@ -98,3 +89,15 @@ func (r *Registry) Handler(databaseURL string) http.Handler {
 		_, _ = fmt.Fprintf(w, "webhook_queue_oldest_overdue_seconds %g\n", oldest)
 	})
 }
+
+// Separate status predicates allow PostgreSQL to use partial queue indexes without scanning delivered rows.
+const queueQuery = `SELECT
+ (SELECT count(*) FROM deliveries d JOIN subscriptions s USING (merchant_id) WHERE d.status='pending' AND s.enabled),
+ (SELECT count(*) FROM deliveries d JOIN subscriptions s USING (merchant_id) WHERE d.status='in_flight' AND s.enabled),
+ (SELECT count(*) FROM deliveries WHERE status='dead'),
+ (SELECT count(*) FROM deliveries d LEFT JOIN subscriptions s USING (merchant_id) WHERE d.status='pending' AND NOT coalesce(s.enabled,false)) +
+ (SELECT count(*) FROM deliveries d LEFT JOIN subscriptions s USING (merchant_id) WHERE d.status='in_flight' AND NOT coalesce(s.enabled,false)),
+ coalesce(extract(epoch from (now()-least(
+   (SELECT min(d.next_attempt_at) FROM deliveries d JOIN subscriptions s USING (merchant_id) WHERE d.status='pending' AND s.enabled AND d.next_attempt_at<=now()),
+   (SELECT min(d.lease_until) FROM deliveries d JOIN subscriptions s USING (merchant_id) WHERE d.status='in_flight' AND s.enabled AND d.lease_until<=now())
+ ))),0)::float8`

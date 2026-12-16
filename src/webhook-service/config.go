@@ -23,6 +23,9 @@ type config struct {
 	DeliveryWorkers int
 	DeliveryLease   time.Duration
 	DeliveryPerURL  int
+	Retention       time.Duration
+	CleanupInterval time.Duration
+	CleanupBatch    int
 }
 
 // configFromEnv validates the listener before the service starts.
@@ -100,7 +103,31 @@ func configFromEnv() (config, error) {
 			return config{}, fmt.Errorf("WEBHOOK_DELIVERY_LEASE must be between 15s and 24h")
 		}
 	}
-	return config{Addr: addr, MetricsAddr: metricsAddr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy, DeliveryWorkers: workers, DeliveryLease: lease, DeliveryPerURL: perURL}, nil
+	retention, err := durationEnv("WEBHOOK_DELIVERED_RETENTION", 30*24*time.Hour, 24*time.Hour)
+	if err != nil {
+		return config{}, err
+	}
+	interval, err := durationEnv("WEBHOOK_CLEANUP_INTERVAL", time.Hour, time.Minute)
+	if err != nil {
+		return config{}, err
+	}
+	batch, err := positiveEnv("WEBHOOK_CLEANUP_BATCH_SIZE", 500, 10000)
+	if err != nil {
+		return config{}, err
+	}
+	return config{Addr: addr, MetricsAddr: metricsAddr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy, DeliveryWorkers: workers, DeliveryLease: lease, DeliveryPerURL: perURL, Retention: retention, CleanupInterval: interval, CleanupBatch: batch}, nil
+}
+
+func durationEnv(name string, fallback, minimum time.Duration) (time.Duration, error) {
+	raw, ok := os.LookupEnv(name)
+	if !ok {
+		return fallback, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value < minimum || value > 10*365*24*time.Hour {
+		return 0, fmt.Errorf("%s must be between %s and 87600h", name, minimum)
+	}
+	return value, nil
 }
 
 func positiveEnv(name string, fallback, max int) (int, error) {

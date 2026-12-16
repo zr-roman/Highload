@@ -93,6 +93,7 @@ func Test_Delivery_Settings_Are_Validated(t *testing.T) {
 		{"WEBHOOK_DELIVERY_WORKERS", "0"}, {"WEBHOOK_DELIVERY_WORKERS", "129"},
 		{"WEBHOOK_DELIVERY_PER_URL", "-1"}, {"WEBHOOK_DELIVERY_PER_URL", "abc"},
 		{"WEBHOOK_DELIVERY_LEASE", "14s"}, {"WEBHOOK_DELIVERY_LEASE", "invalid"},
+		{"WEBHOOK_DELIVERED_RETENTION", "23h"}, {"WEBHOOK_CLEANUP_INTERVAL", "1s"}, {"WEBHOOK_CLEANUP_BATCH_SIZE", "0"},
 	} {
 		t.Run(tc.key+tc.value, func(t *testing.T) {
 			t.Setenv(tc.key, tc.value)

@@ -141,6 +141,8 @@ func storeBatch(ctx context.Context, db transactionStarter, entries []entry) err
 	INSERT INTO deliveries (id,payment_id,merchant_id,type,body)
 	SELECT i.id,i.payment_id,i.merchant_id,i.type,decode(i.body,'base64')
 	FROM input i JOIN eligible s ON s.merchant_id=i.merchant_id AND s.created_at<=i.final_at
+	WHERE NOT EXISTS (SELECT 1 FROM webhook_delivery_tombstones t WHERE t.id=i.id)
+	  AND NOT EXISTS (SELECT 1 FROM webhook_delivery_tombstones t WHERE t.payment_id=i.payment_id AND t.type=i.type)
 	ON CONFLICT DO NOTHING`, data)
 	if err != nil {
 		return fmt.Errorf("insert inbox batch: %w", err)

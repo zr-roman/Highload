@@ -19,6 +19,7 @@ import (
 	"webhook-service/internal/delivery"
 	"webhook-service/internal/inbox"
 	"webhook-service/internal/metrics"
+	"webhook-service/internal/retention"
 	"webhook-service/internal/subscriptions"
 )
 
@@ -53,6 +54,11 @@ func main() {
 	defer client.Close()
 	workCtx, cancelWork := context.WithCancel(ctx)
 	defer cancelWork()
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		retention.Run(workCtx, cfg.DatabaseURL, cfg.Retention, cfg.CleanupInterval, cfg.CleanupBatch, logger)
+	}()
 	metricsListener, err := net.Listen("tcp", cfg.MetricsAddr)
 	if err != nil {
 		logger.Error("metrics listener failed", "error", err)
@@ -87,6 +93,7 @@ func main() {
 		os.Exit(1)
 	}
 	cancelWork()
+	<-cleanupDone
 	if deliveryDone != nil {
 		<-deliveryDone
 	}
