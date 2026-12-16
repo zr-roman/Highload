@@ -1,4 +1,4 @@
-// Command webhook-service is the foundation of the webhook delivery service.
+// Command webhook-service consumes payment events and delivers webhooks.
 package main
 
 import (
@@ -25,7 +25,6 @@ import (
 	"webhook-service/internal/subscriptions"
 )
 
-// application owns dependencies for future delivery and retry logic.
 type application struct {
 	clock         clock.Clock
 	addressPolicy *address.Policy
@@ -104,21 +103,16 @@ func main() {
 	}()
 	addressPolicy := address.New(cfg.DeliveryURLs)
 	app := &application{clock: clock.System{}, addressPolicy: addressPolicy, apiPool: apiPool, readiness: &readiness{consumer: consumerState, databasePing: apiPool.Ping, kafkaPing: client.Ping, work: workCtx}}
-	var deliveryDone chan struct{}
-	{
-		deliveryDone = make(chan struct{})
-		runner := &delivery.Runner{DatabaseURL: cfg.DatabaseURL, Workers: cfg.DeliveryWorkers, PoolMaxConns: cfg.DeliveryPoolMax, Lease: cfg.DeliveryLease, PerURL: cfg.DeliveryPerURL, Clock: app.clock, Logger: logger, Client: delivery.NewSecureClient(addressPolicy), Policy: cfg.DeliveryPolicy, AddressPolicy: addressPolicy}
-		go func() { runner.Run(workCtx); close(deliveryDone) }()
-	}
+	deliveryDone := make(chan struct{})
+	runner := &delivery.Runner{DatabaseURL: cfg.DatabaseURL, Workers: cfg.DeliveryWorkers, PoolMaxConns: cfg.DeliveryPoolMax, Lease: cfg.DeliveryLease, PerURL: cfg.DeliveryPerURL, Clock: app.clock, Logger: logger, Client: delivery.NewSecureClient(addressPolicy), Policy: cfg.DeliveryPolicy, AddressPolicy: addressPolicy}
+	go func() { runner.Run(workCtx); close(deliveryDone) }()
 	if err := app.run(workCtx, cfg, logger); err != nil {
 		logger.Error("webhook service failed", "error", err)
 		os.Exit(1)
 	}
 	cancelWork()
 	<-cleanupDone
-	if deliveryDone != nil {
-		<-deliveryDone
-	}
+	<-deliveryDone
 	if err := <-metricsDone; err != nil {
 		logger.Error("metrics server failed", "error", err)
 		os.Exit(1)
