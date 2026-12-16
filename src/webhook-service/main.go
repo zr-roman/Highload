@@ -30,6 +30,7 @@ type application struct {
 	clock         clock.Clock
 	addressPolicy *address.Policy
 	apiPool       *pgxpool.Pool
+	readiness     *readiness
 }
 
 func main() {
@@ -92,15 +93,17 @@ func main() {
 		}
 	}()
 	consumerDone := make(chan error, 1)
+	consumerState := &consumerHealth{}
 	go func() {
-		err := inbox.Run(workCtx, client, cfg.DatabaseURL)
+		defer consumerState.stop()
+		err := inbox.RunWithHeartbeat(workCtx, client, cfg.DatabaseURL, consumerState.heartbeat)
 		consumerDone <- err
 		if err != nil {
 			cancelWork()
 		}
 	}()
 	addressPolicy := address.New(cfg.DeliveryURLs)
-	app := &application{clock: clock.System{}, addressPolicy: addressPolicy, apiPool: apiPool}
+	app := &application{clock: clock.System{}, addressPolicy: addressPolicy, apiPool: apiPool, readiness: &readiness{consumer: consumerState, databasePing: apiPool.Ping, kafkaPing: client.Ping, work: workCtx}}
 	var deliveryDone chan struct{}
 	{
 		deliveryDone = make(chan struct{})
@@ -130,12 +133,17 @@ func handler() http.Handler {
 	return handlerWithPolicy(nil, address.New(nil))
 }
 
-func handlerWithPolicy(pool *pgxpool.Pool, policy *address.Policy) http.Handler {
+func handlerWithPolicy(pool *pgxpool.Pool, policy *address.Policy, checks ...*readiness) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok"))
 	})
+	var ready *readiness
+	if len(checks) > 0 {
+		ready = checks[0]
+	}
+	mux.HandleFunc("GET /readyz", ready.serveHTTP)
 	delivery.RegisterAPI(mux, pool)
 	subscriptions.Register(mux, pool, policy)
 	return apiresponse.Routes(mux)
@@ -146,7 +154,7 @@ func (app *application) run(ctx context.Context, cfg config, logger *slog.Logger
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: handlerWithPolicy(app.apiPool, app.addressPolicy), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: handlerWithPolicy(app.apiPool, app.addressPolicy, app.readiness), ReadHeaderTimeout: 5 * time.Second}
 	return serve(ctx, server, listener, logger)
 }
 

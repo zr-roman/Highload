@@ -207,6 +207,11 @@ func process(ctx context.Context, record *kgo.Record, store func(context.Context
 
 // Run keeps the assignment until the entire batch is stored and its offsets are committed.
 func Run(ctx context.Context, client *kgo.Client, databaseURL string) error {
+	return RunWithHeartbeat(ctx, client, databaseURL, nil)
+}
+
+// RunWithHeartbeat reports completed poll cycles and processed batches, including idle polls.
+func RunWithHeartbeat(ctx context.Context, client *kgo.Client, databaseURL string, heartbeat func()) error {
 	poolConfig, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return fmt.Errorf("parse inbox pool: %w", err)
@@ -218,14 +223,25 @@ func Run(ctx context.Context, client *kgo.Client, databaseURL string) error {
 	}
 	defer pool.Close()
 	for ctx.Err() == nil {
-		fetches := client.PollRecords(ctx, maxBatchRecords)
+		if heartbeat != nil {
+			heartbeat()
+		}
+		pollCtx, cancelPoll := context.WithTimeout(ctx, 3*time.Second)
+		fetches := client.PollRecords(pollCtx, maxBatchRecords)
+		pollTimedOut := errors.Is(pollCtx.Err(), context.DeadlineExceeded)
+		cancelPoll()
 		if ctx.Err() != nil {
 			client.AllowRebalance()
 			break
 		}
 		if errs := fetches.Errors(); len(errs) > 0 {
-			client.AllowRebalance()
-			return fmt.Errorf("kafka fetch: %w", errs[0].Err)
+			for _, fetchErr := range errs {
+				if pollTimedOut && errors.Is(fetchErr.Err, context.DeadlineExceeded) {
+					continue
+				}
+				client.AllowRebalance()
+				return fmt.Errorf("kafka fetch: %w", fetchErr.Err)
+			}
 		}
 		iter := fetches.RecordIter()
 		if iter.Done() {

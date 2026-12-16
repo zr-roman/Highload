@@ -74,12 +74,35 @@ func TestInvalidKafkaEventsDoNotBlockValidEvent(t *testing.T) {
 	}
 	workerCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- Run(workerCtx, worker, db) }()
+	heartbeats := make(chan struct{}, 1)
+	go func() {
+		done <- RunWithHeartbeat(workerCtx, worker, db, func() {
+			select {
+			case heartbeats <- struct{}{}:
+			default:
+			}
+		})
+	}()
 	defer func() { stop(); <-done; worker.Close() }()
 	select {
 	case <-assigned:
 	case <-ctx.Done():
 		t.Fatal("consumer was not assigned")
+	}
+	// Once the backlog drains, idle polls must still report progress without stopping the consumer.
+	select {
+	case <-time.After(4 * time.Second):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case <-heartbeats:
+	default:
+	}
+	select {
+	case <-heartbeats:
+	case <-time.After(8 * time.Second):
+		t.Fatal("idle consumer heartbeat timed out")
 	}
 	metricsPool := testPool(t, db)
 	metric := func() uint64 {
