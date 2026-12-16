@@ -163,5 +163,6 @@ stateDiagram-v2
 | [docs/postgres-experiments.md](docs/postgres-experiments.md) | Пять экспериментов на PostgreSQL |
 | [docs/antifraud-grpc-plan.md](docs/antifraud-grpc-plan.md) | Сравнение HTTP и gRPC в антифроде |
 | [docs/stage-1.md](docs/stage-1.md) … [stage-5.md](docs/stage-5.md), [stage-6.md](docs/stage-6.md) | Что сделано и измерено на каждом этапе; для этапа 6 — план |
+| [docs/stage-6-exercises.md](docs/stage-6-exercises.md) | Результаты стендовых учений и команды сверки вебхуков |
 
 Новый этап: одна строка в таблицу «Этапы» и ссылка на документ этапа. Остальное — в `docs/`.
