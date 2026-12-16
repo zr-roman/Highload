@@ -289,8 +289,13 @@ func Test_A_Hanging_Receiver_Does_Not_Delay_Others(t *testing.T) {
 	if err = r.finishWithRetry(ctx, other, 0, "", fmt.Errorf("private URL and secret: %w", address.ErrBlockedAddress)); err != nil {
 		t.Fatal(err)
 	}
-	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_6'").Scan(&status, &lastError); err != nil || status != "pending" || lastError == nil || *lastError != "blocked_address" {
+	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_6'").Scan(&status, &lastError); err != nil || status != "dead" || lastError == nil || *lastError != "blocked_address" {
 		t.Fatalf("error classification status=%s last_error=%v db=%v", status, lastError, err)
+	}
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/merchants/2/webhook-deliveries/evt_6/replay", nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("blocked address replay: %d %s", w.Code, w.Body.String())
 	}
 	if err = conn.QueryRow(ctx, "UPDATE deliveries SET status='in_flight',lease_until=now()+interval '30 seconds' WHERE id='evt_6' RETURNING lease_until").Scan(&other.lease); err != nil {
 		t.Fatal(err)
@@ -298,7 +303,25 @@ func Test_A_Hanging_Receiver_Does_Not_Delay_Others(t *testing.T) {
 	if err = r.finish(ctx, other, 204, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_6'").Scan(&status, &lastError); err != nil || status != "delivered" || lastError == nil || *lastError != "blocked_address" {
-		t.Fatalf("success must retain last failure class: status=%s last_error=%v db=%v", status, lastError, err)
+	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_6'").Scan(&status, &lastError); err != nil || status != "delivered" || lastError != nil {
+		t.Fatalf("replayed delivery status=%s last_error=%v db=%v", status, lastError, err)
+	}
+	if err = conn.QueryRow(ctx, "UPDATE deliveries SET status='in_flight',lease_until=now()+interval '30 seconds' WHERE id='evt_6' RETURNING lease_until").Scan(&other.lease); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.finish(ctx, other, 0, fmt.Errorf("wrapped: %w", address.ErrInvalidAddress)); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_6'").Scan(&status, &lastError); err != nil || status != "dead" || lastError == nil || *lastError != "invalid_address" {
+		t.Fatalf("invalid address status=%s error=%v db=%v", status, lastError, err)
+	}
+	if err = conn.QueryRow(ctx, "UPDATE deliveries SET status='in_flight',lease_until=now()+interval '30 seconds' WHERE id='evt_6' RETURNING lease_until").Scan(&other.lease); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.finish(ctx, other, 0, address.ErrDNS); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_6'").Scan(&status, &lastError); err != nil || status != "pending" || lastError == nil || *lastError != "dns" {
+		t.Fatalf("DNS failure status=%s error=%v db=%v", status, lastError, err)
 	}
 }

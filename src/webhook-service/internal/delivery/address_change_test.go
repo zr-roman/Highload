@@ -138,4 +138,23 @@ func Test_Changed_Address_Retries_Stale_410(t *testing.T) {
 	if err = conn.QueryRow(ctx, "SELECT status FROM deliveries WHERE id='evt_test'").Scan(&status); err != nil || status != "delivered" {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
+	// A policy rejection of the previous URL must not strand work after an address change either.
+	if _, err = conn.Exec(ctx, "UPDATE deliveries SET status='pending',next_attempt_at=now() WHERE id='evt_test'"); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := runner.claim(ctx)
+	if err != nil || stale == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/merchants/1/webhook", strings.NewReader(fmt.Sprintf(`{"url":%q}`, old.URL))))
+	if w.Code != http.StatusOK {
+		t.Fatalf("change address: %d", w.Code)
+	}
+	if err = runner.finish(ctx, stale, 0, address.ErrBlockedAddress); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow(ctx, `SELECT d.status,s.enabled FROM deliveries d JOIN subscriptions s USING(merchant_id) WHERE d.id='evt_test'`).Scan(&status, &enabled); err != nil || status != "pending" || !enabled {
+		t.Fatalf("stale address status=%s enabled=%v err=%v", status, enabled, err)
+	}
 }

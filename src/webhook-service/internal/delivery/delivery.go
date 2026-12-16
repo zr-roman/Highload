@@ -156,12 +156,13 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 	}
 	status := "delivered"
 	message := ""
+	invalidAddress := errors.Is(sendErr, address.ErrBlockedAddress) || errors.Is(sendErr, address.ErrInvalidAddress)
 	now := r.Clock.Now()
 	var next any
 	if sendErr != nil {
 		status = "dead"
 		message = errorClass(code, sendErr)
-		if code != http.StatusGone {
+		if code != http.StatusGone && !invalidAddress {
 			if code != http.StatusTooManyRequests && code != http.StatusServiceUnavailable {
 				retryAfter = ""
 			}
@@ -184,7 +185,7 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 	if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 		return err
 	}
-	if code == http.StatusGone {
+	if code == http.StatusGone || invalidAddress {
 		var currentURL string
 		var enabled bool
 		err = tx.QueryRow(ctx, `SELECT s.url,s.enabled FROM deliveries d JOIN subscriptions s USING (merchant_id)
@@ -196,7 +197,7 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 			return err
 		}
 		if enabled && currentURL != t.url {
-			// A 410 applies to the old receiver; the replacement gets an immediate attempt.
+			// The failure applies to the old receiver; the replacement gets an immediate attempt.
 			status, next = "pending", now
 		}
 	}
@@ -215,8 +216,8 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 		if _, err = database.DisableSubscription(ctx, tx, merchant, &t.url); err != nil {
 			return err
 		}
-	} else if code == http.StatusGone {
-		// Do not let an obsolete response open a breaker for the replacement.
+	} else if code == http.StatusGone || invalidAddress {
+		// Address policy failures and obsolete 410s do not indicate receiver availability.
 	} else if sendErr == nil {
 		if _, err = tx.Exec(ctx, "DELETE FROM webhook_breakers WHERE url=$1", t.url); err != nil {
 			return err
