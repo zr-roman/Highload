@@ -2,17 +2,54 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"webhook-service/internal/address"
 	"webhook-service/internal/clock"
 )
+
+func Test_API_Errors_Are_JSON(t *testing.T) {
+	pool, err := pgxpool.New(context.Background(), "postgres://127.0.0.1:1/no?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	h := handlerWithPolicy(pool, address.New(nil))
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{"GET", "/missing", "", 404},
+		{"POST", "/merchants/1/webhook", "", 405},
+		{"GET", "/merchants/no/webhook", "", 400},
+		{"PUT", "/merchants/1/webhook", "{", 400},
+		{"GET", "/merchants/1/webhook-deliveries?status=wrong", "", 400},
+		{"GET", "/merchants/1/webhook", "", 503},
+		{"GET", "/merchants/1/webhook-deliveries?status=dead", "", 503},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+		var body struct {
+			Error string `json:"error"`
+		}
+		if w.Code != tc.status || w.Header().Get("Content-Type") != "application/json" || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error == "" {
+			t.Errorf("%s %s: status=%d type=%q body=%q", tc.method, tc.path, w.Code, w.Header().Get("Content-Type"), w.Body.String())
+		}
+		if tc.status == 405 && w.Header().Get("Allow") == "" {
+			t.Errorf("405 missing Allow header")
+		}
+	}
+}
 
 func TestDefaultAddress(t *testing.T) {
 	t.Setenv("WEBHOOK_DATABASE_URL", "postgres://localhost:5433/webhooks")

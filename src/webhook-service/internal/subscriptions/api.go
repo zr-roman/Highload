@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"webhook-service/internal/address"
+	"webhook-service/internal/apiresponse"
 	"webhook-service/internal/database"
 )
 
@@ -29,7 +30,7 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 	mux.HandleFunc("PUT /merchants/{merchantId}/webhook", func(w http.ResponseWriter, r *http.Request) {
 		id, err := merchantID(r)
 		if err != nil {
-			http.Error(w, "invalid merchant", 400)
+			apiresponse.Error(w, "invalid merchant", 400)
 			return
 		}
 		var body struct {
@@ -38,39 +39,39 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		dec.DisallowUnknownFields()
 		if err = dec.Decode(&body); err != nil {
-			http.Error(w, "invalid request", 400)
+			apiresponse.Error(w, "invalid request", 400)
 			return
 		}
 		if err = dec.Decode(&struct{}{}); err != io.EOF {
-			http.Error(w, "invalid request", 400)
+			apiresponse.Error(w, "invalid request", 400)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		if err = policy.Validate(ctx, body.URL); err != nil {
-			http.Error(w, "invalid receiver URL", 400)
+			apiresponse.Error(w, "invalid receiver URL", 400)
 			return
 		}
 		secretBytes := make([]byte, 32)
 		if _, err = rand.Read(secretBytes); err != nil {
-			http.Error(w, "cannot create subscription", 500)
+			apiresponse.Error(w, "cannot create subscription", 500)
 			return
 		}
 		secret := "whsec_" + base64.StdEncoding.EncodeToString(secretBytes)
 		conn, err := db.Acquire(ctx)
 		if err != nil {
-			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			apiresponse.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		defer conn.Release()
 		tx, err := conn.Begin(ctx)
 		if err != nil {
-			http.Error(w, "cannot save subscription", 500)
+			apiresponse.Error(w, "cannot save subscription", 500)
 			return
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		if err = database.LockDeliveryQueue(ctx, tx); err != nil {
-			http.Error(w, "cannot save subscription", 500)
+			apiresponse.Error(w, "cannot save subscription", 500)
 			return
 		}
 		var inserted int64
@@ -80,11 +81,11 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 			_, err = tx.Exec(ctx, `UPDATE subscriptions SET url=$2,enabled=true,updated_at=now() WHERE merchant_id=$1`, id, body.URL)
 		}
 		if err != nil {
-			http.Error(w, "cannot save subscription", 500)
+			apiresponse.Error(w, "cannot save subscription", 500)
 			return
 		}
 		if err = tx.Commit(ctx); err != nil {
-			http.Error(w, "cannot save subscription", 500)
+			apiresponse.Error(w, "cannot save subscription", 500)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -106,14 +107,14 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 	mux.HandleFunc("GET /merchants/{merchantId}/webhook", func(w http.ResponseWriter, r *http.Request) {
 		id, err := merchantID(r)
 		if err != nil {
-			http.Error(w, "invalid merchant", 400)
+			apiresponse.Error(w, "invalid merchant", 400)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		conn, err := db.Acquire(ctx)
 		if err != nil {
-			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			apiresponse.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		defer conn.Release()
@@ -126,11 +127,11 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 		}
 		err = conn.QueryRow(ctx, "SELECT merchant_id,url,enabled,created_at,updated_at FROM subscriptions WHERE merchant_id=$1", id).Scan(&result.MerchantID, &result.URL, &result.Enabled, &result.CreatedAt, &result.UpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
-			http.NotFound(w, r)
+			apiresponse.Error(w, "subscription not found", http.StatusNotFound)
 			return
 		}
 		if err != nil {
-			http.Error(w, "query failed", 500)
+			apiresponse.Error(w, "query failed", 500)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -139,38 +140,38 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 	mux.HandleFunc("DELETE /merchants/{merchantId}/webhook", func(w http.ResponseWriter, r *http.Request) {
 		id, err := merchantID(r)
 		if err != nil {
-			http.Error(w, "invalid merchant", 400)
+			apiresponse.Error(w, "invalid merchant", 400)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		conn, err := db.Acquire(ctx)
 		if err != nil {
-			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			apiresponse.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		defer conn.Release()
 		tx, err := conn.Begin(ctx)
 		if err != nil {
-			http.Error(w, "update failed", 500)
+			apiresponse.Error(w, "update failed", 500)
 			return
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		if err = database.LockDeliveryQueue(ctx, tx); err != nil {
-			http.Error(w, "update failed", 500)
+			apiresponse.Error(w, "update failed", 500)
 			return
 		}
 		found, err := database.DisableSubscription(ctx, tx, id, nil)
 		if err != nil {
-			http.Error(w, "update failed", 500)
+			apiresponse.Error(w, "update failed", 500)
 			return
 		}
 		if !found {
-			http.NotFound(w, r)
+			apiresponse.Error(w, "subscription not found", http.StatusNotFound)
 			return
 		}
 		if err = tx.Commit(ctx); err != nil {
-			http.Error(w, "update failed", 500)
+			apiresponse.Error(w, "update failed", 500)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

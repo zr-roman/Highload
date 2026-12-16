@@ -2,6 +2,7 @@ package subscriptions
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -55,6 +56,13 @@ func TestSubscriptionAPI(t *testing.T) {
 		mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
 		return w
 	}
+	notFound := call("GET", "/merchants/999/webhook", "")
+	var missing struct {
+		Error string `json:"error"`
+	}
+	if notFound.Code != 404 || notFound.Header().Get("Content-Type") != "application/json" || json.Unmarshal(notFound.Body.Bytes(), &missing) != nil || missing.Error != "subscription not found" {
+		t.Fatalf("missing subscription: %d %s", notFound.Code, notFound.Body.String())
+	}
 	w := call("PUT", "/merchants/42/webhook", `{"url":"http://169.254.169.254/"}`)
 	if w.Code != 400 {
 		t.Fatalf("metadata IP accepted: %d", w.Code)
@@ -102,6 +110,12 @@ func TestSubscriptionAPI(t *testing.T) {
 	w = call("POST", "/merchants/42/webhook-deliveries/pending/replay", "")
 	if w.Code != 409 {
 		t.Fatalf("disabled replay: %d %s", w.Code, w.Body.String())
+	}
+	var conflict struct {
+		Error string `json:"error"`
+	}
+	if w.Header().Get("Content-Type") != "application/json" || json.Unmarshal(w.Body.Bytes(), &conflict) != nil || conflict.Error != "subscription is disabled" {
+		t.Fatalf("unexpected conflict body: %s", w.Body.String())
 	}
 	// An event consumed while disabled is skipped and is not recreated on re-enable.
 	body := fmt.Sprintf(`{"paymentId":"00000000-0000-4000-8000-000000000006","merchantId":42,"amount":100,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))

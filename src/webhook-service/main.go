@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"webhook-service/internal/address"
+	"webhook-service/internal/apiresponse"
 	"webhook-service/internal/clock"
 	"webhook-service/internal/database"
 	"webhook-service/internal/delivery"
@@ -137,7 +138,7 @@ func handlerWithPolicy(pool *pgxpool.Pool, policy *address.Policy) http.Handler 
 	})
 	delivery.RegisterAPI(mux, pool)
 	subscriptions.Register(mux, pool, policy)
-	return mux
+	return apiresponse.Routes(mux)
 }
 
 func (app *application) run(ctx context.Context, cfg config, logger *slog.Logger) error {

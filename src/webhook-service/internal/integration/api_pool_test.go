@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -100,5 +101,16 @@ func Test_API_And_Metrics_Share_Bounded_Pool(t *testing.T) {
 	wg.Wait()
 	if n := pool.Stat().TotalConns(); n > 1 {
 		t.Fatalf("pool opened %d connections", n)
+	}
+	if _, err = pool.Exec(ctx, "DROP TABLE deliveries"); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/merchants/1/webhook-deliveries?status=dead", nil))
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if w.Code != 500 || w.Header().Get("Content-Type") != "application/json" || json.Unmarshal(w.Body.Bytes(), &failure) != nil || failure.Error != "query failed" {
+		t.Fatalf("query failure: %d %s", w.Code, w.Body.String())
 	}
 }
