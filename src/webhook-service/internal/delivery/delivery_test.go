@@ -2,6 +2,9 @@ package delivery
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -53,6 +56,27 @@ func TestSecureClientAllowsOnlyExplicitTestReceiver(t *testing.T) {
 	_, _, err = r.send(context.Background(), &task{id: "evt_test", url: server.URL + "/other", secret: "secret", body: []byte(`{}`)})
 	if err == nil {
 		t.Fatal("unlisted private receiver path accepted")
+	}
+}
+
+func Test_HTTPS_Validation_And_Receiver_Certificate(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer server.Close()
+	policy := address.New([]string{server.URL})
+	r := Runner{AddressPolicy: policy, Clock: clock.System{}, Client: NewSecureClient(policy)}
+	task := &task{id: "evt_tls", url: server.URL, secret: "secret", body: []byte(`{}`)}
+	if _, _, err := r.send(context.Background(), task); err == nil {
+		t.Fatal("untrusted TLS certificate accepted")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	r.Client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	if status, _, err := r.send(context.Background(), task); err != nil || status != http.StatusNoContent {
+		t.Fatalf("trusted TLS status=%d err=%v", status, err)
+	}
+	task.url = "http://8.8.8.8/webhook"
+	if _, _, err := r.send(context.Background(), task); !errors.Is(err, address.ErrInvalidAddress) {
+		t.Fatalf("public HTTP accepted: %v", err)
 	}
 }
 

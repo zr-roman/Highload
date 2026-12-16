@@ -75,6 +75,9 @@ func (p *Policy) Validate(ctx context.Context, raw string) error {
 	if p.Exceptions[raw] {
 		return nil
 	}
+	if u.Scheme != "https" {
+		return ErrInvalidAddress
+	}
 	_, err = p.resolve(ctx, u.Hostname())
 	return err
 }

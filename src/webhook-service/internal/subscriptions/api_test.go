@@ -67,6 +67,10 @@ func TestSubscriptionAPI(t *testing.T) {
 	if w.Code != 400 {
 		t.Fatalf("metadata IP accepted: %d", w.Code)
 	}
+	w = call("PUT", "/merchants/42/webhook", `{"url":"http://8.8.8.8/webhook"}`)
+	if w.Code != 400 {
+		t.Fatalf("public HTTP accepted: %d %s", w.Code, w.Body.String())
+	}
 	w = call("PUT", "/merchants/42/webhook", `{"url":"http://webhook-sink:5600/webhook"}`)
 	if w.Code != 201 || !strings.Contains(w.Body.String(), "whsec_") {
 		t.Fatalf("create %d %s", w.Code, w.Body.String())
