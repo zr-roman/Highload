@@ -90,7 +90,7 @@ func Test_Subscription_Receives_Signed_Final_Events(t *testing.T) {
 	defer receiver.Close()
 	policy := address.New([]string{receiver.URL})
 	mux := http.NewServeMux()
-	subscriptions.Register(mux, db, policy)
+	subscriptions.Register(mux, testPool(t, db), policy)
 	api := httptest.NewServer(mux)
 	defer api.Close()
 	merchant := time.Now().UnixNano() % 1000000000000

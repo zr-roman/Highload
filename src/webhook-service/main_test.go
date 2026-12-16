@@ -92,6 +92,7 @@ func Test_Delivery_Settings_Are_Validated(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
 		{"WEBHOOK_DELIVERY_WORKERS", "0"}, {"WEBHOOK_DELIVERY_WORKERS", "129"},
 		{"WEBHOOK_DELIVERY_DB_MAX_CONNS", "0"}, {"WEBHOOK_DELIVERY_DB_MAX_CONNS", "5"},
+		{"WEBHOOK_API_DB_MAX_CONNS", "0"}, {"WEBHOOK_API_DB_MAX_CONNS", "33"},
 		{"WEBHOOK_DELIVERY_PER_URL", "-1"}, {"WEBHOOK_DELIVERY_PER_URL", "abc"},
 		{"WEBHOOK_DELIVERY_LEASE", "14s"}, {"WEBHOOK_DELIVERY_LEASE", "invalid"},
 		{"WEBHOOK_DELIVERED_RETENTION", "23h"}, {"WEBHOOK_CLEANUP_INTERVAL", "1s"}, {"WEBHOOK_CLEANUP_BATCH_SIZE", "0"},

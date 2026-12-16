@@ -81,9 +81,10 @@ func TestInvalidKafkaEventsDoNotBlockValidEvent(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("consumer was not assigned")
 	}
+	metricsPool := testPool(t, db)
 	metric := func() uint64 {
 		w := httptest.NewRecorder()
-		metrics.Default.Handler(db).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		metrics.Default.Handler(metricsPool).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 		for _, line := range strings.Split(w.Body.String(), "\n") {
 			if strings.HasPrefix(line, "webhook_inbox_invalid_events_total ") {
 				n, err := strconv.ParseUint(strings.TrimPrefix(line, "webhook_inbox_invalid_events_total "), 10, 64)

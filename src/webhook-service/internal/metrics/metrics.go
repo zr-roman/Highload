@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var bounds = []float64{0.1, 0.5, 1, 2.5, 5, 10}
@@ -47,7 +47,7 @@ func (r *Registry) WriteError() { r.mu.Lock(); r.writeErrors++; r.mu.Unlock() }
 func (r *Registry) InvalidEvent() { r.mu.Lock(); r.invalidEvents++; r.mu.Unlock() }
 
 // Handler emits no queue gauges when PostgreSQL cannot be queried; zero is never substituted for unknown.
-func (r *Registry) Handler(databaseURL string) http.Handler {
+func (r *Registry) Handler(pool *pgxpool.Pool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/metrics" {
 			http.NotFound(w, req)
@@ -70,11 +70,11 @@ func (r *Registry) Handler(databaseURL string) http.Handler {
 		_, _ = fmt.Fprintf(w, "webhook_delivery_duration_seconds_bucket{le=\"+Inf\"} %d\nwebhook_delivery_duration_seconds_sum %g\nwebhook_delivery_duration_seconds_count %d\n", count, sum, count)
 		ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
 		defer cancel()
-		conn, err := pgx.Connect(ctx, databaseURL)
+		conn, err := pool.Acquire(ctx)
 		var pending, inflight, dead, disabled int64
 		var oldest float64
 		if err == nil {
-			defer func() { _ = conn.Close(context.Background()) }()
+			defer conn.Release()
 			err = conn.QueryRow(ctx, queueQuery).Scan(&pending, &inflight, &dead, &disabled, &oldest)
 		}
 		_, _ = fmt.Fprintln(w, "# HELP webhook_queue_scrape_success Whether PostgreSQL queue metrics were read.\n# TYPE webhook_queue_scrape_success gauge")

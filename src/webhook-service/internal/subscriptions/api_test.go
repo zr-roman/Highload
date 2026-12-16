@@ -48,7 +48,8 @@ func TestSubscriptionAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	Register(mux, db, address.New([]string{"http://webhook-sink:5600/webhook"}))
+	pool := testPool(t, db)
+	Register(mux, pool, address.New([]string{"http://webhook-sink:5600/webhook"}))
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
@@ -97,7 +98,7 @@ func TestSubscriptionAPI(t *testing.T) {
 	if err = conn.QueryRow(ctx, `SELECT count(*) FILTER (WHERE id IN ('pending','flight') AND status='dead' AND last_error='subscription_disabled' AND lease_until IS NULL),count(*) FILTER (WHERE id='sent' AND status='delivered'),count(*) FILTER (WHERE id='other' AND status='pending') FROM deliveries`).Scan(&dead, &valid, &unchanged); err != nil || dead != 2 || valid != 1 || unchanged != 1 {
 		t.Fatalf("disable results dead=%d delivered=%d other=%d err=%v", dead, valid, unchanged, err)
 	}
-	delivery.RegisterAPI(mux, db)
+	delivery.RegisterAPI(mux, pool)
 	w = call("POST", "/merchants/42/webhook-deliveries/pending/replay", "")
 	if w.Code != 409 {
 		t.Fatalf("disabled replay: %d %s", w.Code, w.Body.String())

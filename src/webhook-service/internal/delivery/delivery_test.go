@@ -233,7 +233,7 @@ func Test_A_Hanging_Receiver_Does_Not_Delay_Others(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	RegisterAPI(mux, db)
+	RegisterAPI(mux, testPool(t, db))
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest("GET", "/merchants/1/webhook-deliveries?status=dead", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "evt_1") {

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"webhook-service/internal/address"
 	"webhook-service/internal/clock"
@@ -27,6 +28,7 @@ import (
 type application struct {
 	clock         clock.Clock
 	addressPolicy *address.Policy
+	apiPool       *pgxpool.Pool
 }
 
 func main() {
@@ -46,6 +48,22 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("webhook database schema is ready")
+	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		logger.Error("invalid API database pool configuration")
+		os.Exit(1)
+	}
+	poolCfg.MaxConns = int32(cfg.APIPoolMax)
+	if poolCfg.MinConns > poolCfg.MaxConns || poolCfg.MinIdleConns > poolCfg.MaxConns {
+		logger.Error("invalid API database pool limits")
+		os.Exit(1)
+	}
+	apiPool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		logger.Error("API database pool failed", "error", err)
+		os.Exit(1)
+	}
+	defer apiPool.Close()
 	client, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...), kgo.ConsumerGroup("webhooks"), kgo.ConsumeTopics("payments.captured", "payments.finalized"), kgo.DisableAutoCommit(), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.BlockRebalanceOnPoll())
 	if err != nil {
 		logger.Error("invalid Kafka configuration", "error", err)
@@ -66,7 +84,7 @@ func main() {
 	}
 	metricsDone := make(chan error, 1)
 	go func() {
-		err := serve(workCtx, &http.Server{Handler: metrics.Default.Handler(cfg.DatabaseURL), ReadHeaderTimeout: 5 * time.Second}, metricsListener, logger)
+		err := serve(workCtx, &http.Server{Handler: metrics.Default.Handler(apiPool), ReadHeaderTimeout: 5 * time.Second}, metricsListener, logger)
 		metricsDone <- err
 		if err != nil {
 			cancelWork()
@@ -81,7 +99,7 @@ func main() {
 		}
 	}()
 	addressPolicy := address.New(cfg.DeliveryURLs)
-	app := &application{clock: clock.System{}, addressPolicy: addressPolicy}
+	app := &application{clock: clock.System{}, addressPolicy: addressPolicy, apiPool: apiPool}
 	var deliveryDone chan struct{}
 	{
 		deliveryDone = make(chan struct{})
@@ -108,21 +126,17 @@ func main() {
 }
 
 func handler() http.Handler {
-	return handlerWithDatabase("")
+	return handlerWithPolicy(nil, address.New(nil))
 }
 
-func handlerWithDatabase(databaseURL string) http.Handler {
-	return handlerWithPolicy(databaseURL, address.New(nil))
-}
-
-func handlerWithPolicy(databaseURL string, policy *address.Policy) http.Handler {
+func handlerWithPolicy(pool *pgxpool.Pool, policy *address.Policy) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok"))
 	})
-	delivery.RegisterAPI(mux, databaseURL)
-	subscriptions.Register(mux, databaseURL, policy)
+	delivery.RegisterAPI(mux, pool)
+	subscriptions.Register(mux, pool, policy)
 	return mux
 }
 
@@ -131,7 +145,7 @@ func (app *application) run(ctx context.Context, cfg config, logger *slog.Logger
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: handlerWithPolicy(cfg.DatabaseURL, app.addressPolicy), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: handlerWithPolicy(app.apiPool, app.addressPolicy), ReadHeaderTimeout: 5 * time.Second}
 	return serve(ctx, server, listener, logger)
 }
 

@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"webhook-service/internal/address"
 	"webhook-service/internal/database"
 )
 
-func Register(mux *http.ServeMux, db string, policy *address.Policy) {
+func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 	merchantID := func(r *http.Request) (int64, error) {
 		id, err := strconv.ParseInt(r.PathValue("merchantId"), 10, 64)
 		if err != nil || id <= 0 {
@@ -56,12 +57,12 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 			return
 		}
 		secret := "whsec_" + base64.StdEncoding.EncodeToString(secretBytes)
-		conn, err := pgx.Connect(ctx, db)
+		conn, err := db.Acquire(ctx)
 		if err != nil {
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer func() { _ = conn.Close(context.Background()) }()
+		defer conn.Release()
 		tx, err := conn.Begin(ctx)
 		if err != nil {
 			http.Error(w, "cannot save subscription", 500)
@@ -108,12 +109,14 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 			http.Error(w, "invalid merchant", 400)
 			return
 		}
-		conn, err := pgx.Connect(r.Context(), db)
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		conn, err := db.Acquire(ctx)
 		if err != nil {
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer func() { _ = conn.Close(context.Background()) }()
+		defer conn.Release()
 		var result struct {
 			MerchantID int64     `json:"merchantId"`
 			URL        string    `json:"url"`
@@ -121,7 +124,7 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 			CreatedAt  time.Time `json:"createdAt"`
 			UpdatedAt  time.Time `json:"updatedAt"`
 		}
-		err = conn.QueryRow(r.Context(), "SELECT merchant_id,url,enabled,created_at,updated_at FROM subscriptions WHERE merchant_id=$1", id).Scan(&result.MerchantID, &result.URL, &result.Enabled, &result.CreatedAt, &result.UpdatedAt)
+		err = conn.QueryRow(ctx, "SELECT merchant_id,url,enabled,created_at,updated_at FROM subscriptions WHERE merchant_id=$1", id).Scan(&result.MerchantID, &result.URL, &result.Enabled, &result.CreatedAt, &result.UpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.NotFound(w, r)
 			return
@@ -139,23 +142,25 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 			http.Error(w, "invalid merchant", 400)
 			return
 		}
-		conn, err := pgx.Connect(r.Context(), db)
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		conn, err := db.Acquire(ctx)
 		if err != nil {
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer func() { _ = conn.Close(context.Background()) }()
-		tx, err := conn.Begin(r.Context())
+		defer conn.Release()
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			http.Error(w, "update failed", 500)
 			return
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		if err = database.LockDeliveryQueue(r.Context(), tx); err != nil {
+		if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 			http.Error(w, "update failed", 500)
 			return
 		}
-		found, err := database.DisableSubscription(r.Context(), tx, id, nil)
+		found, err := database.DisableSubscription(ctx, tx, id, nil)
 		if err != nil {
 			http.Error(w, "update failed", 500)
 			return
@@ -164,7 +169,7 @@ func Register(mux *http.ServeMux, db string, policy *address.Policy) {
 			http.NotFound(w, r)
 			return
 		}
-		if err = tx.Commit(r.Context()); err != nil {
+		if err = tx.Commit(ctx); err != nil {
 			http.Error(w, "update failed", 500)
 			return
 		}

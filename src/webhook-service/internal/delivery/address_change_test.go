@@ -104,7 +104,7 @@ func Test_Changed_Address_Retries_Stale_410(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	mux := http.NewServeMux()
-	subscriptions.Register(mux, db, policy)
+	subscriptions.Register(mux, testPool(t, db), policy)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/merchants/1/webhook", strings.NewReader(fmt.Sprintf(`{"url":%q}`, newReceiver.URL))))
 	close(release)

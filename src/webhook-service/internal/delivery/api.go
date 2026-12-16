@@ -9,24 +9,27 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"webhook-service/internal/database"
 )
 
 // RegisterAPI exposes a limited, unauthenticated administrative API for the closed test stand.
-func RegisterAPI(mux *http.ServeMux, databaseURL string) {
+func RegisterAPI(mux *http.ServeMux, pool *pgxpool.Pool) {
 	mux.HandleFunc("GET /merchants/{merchantId}/webhook-deliveries", func(w http.ResponseWriter, r *http.Request) {
 		merchant, err := strconv.ParseInt(r.PathValue("merchantId"), 10, 64)
 		if err != nil || merchant <= 0 || r.URL.Query().Get("status") != "dead" {
 			http.Error(w, "invalid merchant or status", http.StatusBadRequest)
 			return
 		}
-		conn, err := pgx.Connect(r.Context(), databaseURL)
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		conn, err := pool.Acquire(ctx)
 		if err != nil {
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer func() { _ = conn.Close(r.Context()) }()
-		rows, err := conn.Query(r.Context(), `SELECT id,payment_id::text,type,attempts,last_http_status,last_error,created_at FROM deliveries WHERE merchant_id=$1 AND status='dead' ORDER BY created_at DESC,id LIMIT 100`, merchant)
+		defer conn.Release()
+		rows, err := conn.Query(ctx, `SELECT id,payment_id::text,type,attempts,last_http_status,last_error,created_at FROM deliveries WHERE merchant_id=$1 AND status='dead' ORDER BY created_at DESC,id LIMIT 100`, merchant)
 		if err != nil {
 			http.Error(w, "query failed", 500)
 			return
@@ -65,24 +68,26 @@ func RegisterAPI(mux *http.ServeMux, databaseURL string) {
 			http.Error(w, "invalid merchant", 400)
 			return
 		}
-		conn, err := pgx.Connect(r.Context(), databaseURL)
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		conn, err := pool.Acquire(ctx)
 		if err != nil {
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer func() { _ = conn.Close(context.Background()) }()
-		tx, err := conn.Begin(r.Context())
+		defer conn.Release()
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			http.Error(w, "update failed", 500)
 			return
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		if err = database.LockDeliveryQueue(r.Context(), tx); err != nil {
+		if err = database.LockDeliveryQueue(ctx, tx); err != nil {
 			http.Error(w, "update failed", 500)
 			return
 		}
 		var enabled bool
-		err = tx.QueryRow(r.Context(), `SELECT coalesce(s.enabled,false) FROM deliveries d LEFT JOIN subscriptions s ON s.merchant_id=d.merchant_id WHERE d.id=$1 AND d.merchant_id=$2 AND d.status='dead'`, r.PathValue("deliveryId"), merchant).Scan(&enabled)
+		err = tx.QueryRow(ctx, `SELECT coalesce(s.enabled,false) FROM deliveries d LEFT JOIN subscriptions s ON s.merchant_id=d.merchant_id WHERE d.id=$1 AND d.merchant_id=$2 AND d.status='dead'`, r.PathValue("deliveryId"), merchant).Scan(&enabled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "delivery not found or not dead", 404)
 			return
@@ -95,7 +100,7 @@ func RegisterAPI(mux *http.ServeMux, databaseURL string) {
 			http.Error(w, "subscription is disabled", http.StatusConflict)
 			return
 		}
-		result, err := tx.Exec(r.Context(), `UPDATE deliveries SET status='pending',attempts=0,next_attempt_at=now(),lease_until=NULL,last_http_status=NULL,last_error=NULL,updated_at=now() WHERE id=$1 AND merchant_id=$2 AND status='dead'`, r.PathValue("deliveryId"), merchant)
+		result, err := tx.Exec(ctx, `UPDATE deliveries SET status='pending',attempts=0,next_attempt_at=now(),lease_until=NULL,last_http_status=NULL,last_error=NULL,updated_at=now() WHERE id=$1 AND merchant_id=$2 AND status='dead'`, r.PathValue("deliveryId"), merchant)
 		if err != nil {
 			http.Error(w, "update failed", 500)
 			return
@@ -104,7 +109,7 @@ func RegisterAPI(mux *http.ServeMux, databaseURL string) {
 			http.Error(w, "delivery not found or not dead", 404)
 			return
 		}
-		if err = tx.Commit(r.Context()); err != nil {
+		if err = tx.Commit(ctx); err != nil {
 			http.Error(w, "update failed", 500)
 			return
 		}
