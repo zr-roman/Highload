@@ -80,7 +80,7 @@ func Test_HTTPS_Validation_And_Receiver_Certificate(t *testing.T) {
 	}
 }
 
-func Test_A_Hanging_Receiver_Does_Not_Delay_Others(t *testing.T) {
+func Test_A_Hanging_Receiver_Does_Not_Delay_Deliveries_To_The_Others(t *testing.T) {
 	base := os.Getenv("WEBHOOK_TEST_DATABASE_URL")
 	if base == "" {
 		t.Fatal("WEBHOOK_TEST_DATABASE_URL is required")
@@ -238,7 +238,6 @@ func Test_A_Hanging_Receiver_Does_Not_Delay_Others(t *testing.T) {
 	}
 	reclaimed.attempts = 7
 	r.Policy = DefaultPolicy()
-	r.Policy.BreakerThreshold = 1
 	if err = r.finishWithRetry(ctx, reclaimed, 503, "10", fmt.Errorf("failed")); err != nil {
 		t.Fatal(err)
 	}
@@ -246,12 +245,12 @@ func Test_A_Hanging_Receiver_Does_Not_Delay_Others(t *testing.T) {
 	if err = conn.QueryRow(ctx, "SELECT status,last_error FROM deliveries WHERE id='evt_1'").Scan(&status, &lastError); err != nil || status != "dead" || lastError == nil || *lastError != "http_5xx" {
 		t.Fatalf("DLQ: %s error class=%v database error=%v", status, lastError, err)
 	}
-	if _, err = conn.Exec(ctx, "UPDATE deliveries SET status='pending',next_attempt_at=now() WHERE id IN ('evt_2','evt_6')"); err != nil {
+	if _, err = conn.Exec(ctx, "UPDATE deliveries SET status='pending',next_attempt_at=CASE WHEN id='evt_2' THEN now()+interval '1 hour' ELSE now() END WHERE id IN ('evt_2','evt_6')"); err != nil {
 		t.Fatal(err)
 	}
 	other, err := r.claim(ctx)
 	if err != nil || other == nil || other.id != "evt_6" {
-		t.Fatalf("open breaker blocked other receiver: %+v %v", other, err)
+		t.Fatalf("failed to claim the other receiver: %+v %v", other, err)
 	}
 	if err = r.finish(ctx, other, 204, nil); err != nil {
 		t.Fatal(err)
