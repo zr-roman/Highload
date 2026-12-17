@@ -43,9 +43,29 @@ func Batch(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time, limit int)
 	return count, nil
 }
 
+// MaxConns is enough because cleanup runs one batch at a time; the pool exists only for the hourly job.
+const MaxConns = 1
+
+func poolConfig(databaseURL string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = MaxConns
+	// A connection string may ask for a larger minimum; the limit above must still hold.
+	cfg.MinConns = 0
+	cfg.MinIdleConns = 0
+	return cfg, nil
+}
+
 // Run retries failed cleanups on the next interval and yields between bounded batches.
 func Run(ctx context.Context, databaseURL string, age, interval time.Duration, batch int, logger *slog.Logger) {
-	pool, err := pgxpool.New(ctx, databaseURL)
+	cfg, err := poolConfig(databaseURL)
+	if err != nil {
+		logger.Error("cleanup pool configuration is invalid")
+		return
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		logger.Error("cleanup pool failed", "error", err)
 		return
