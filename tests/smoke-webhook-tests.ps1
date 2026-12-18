@@ -305,6 +305,8 @@ try {
         try { & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Webhook -WebhookApiUrl $url -WebhookSinkUrl $url -BankUrl $url -WebhookPreflight { } -LedgerSeconds 0 }
         catch { $failed = $true }
         if (-not $failed) { throw "Smoke accepted Kafka/DB scenario $scenario" }
+        # The mocked failed kubectl is expected; do not leak its native exit code into the CI shell.
+        if ($scenario -eq 'command-error') { $global:LASTEXITCODE = 0 }
     }
     $global:smokeKafkaScenario = 'ok'
     Invoke-RestMethod "$url/test-reset" | Out-Null
