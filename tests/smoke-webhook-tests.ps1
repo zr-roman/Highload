@@ -10,7 +10,6 @@ function global:kubectl {
     }
     if ($args -contains 'cluster') { return 'pg-test' }
     if ($args -contains 'psql') {
-        if (($args -join ' ') -match 'FROM outbox' -and $global:smokeKafkaScenario -eq 'outbox') { return '1' }
         return '0'
     }
     $global:LASTEXITCODE = 1
@@ -160,7 +159,7 @@ try {
     if ($state.activeSubscriptions -ne 0 -or $state.activeSecrets -ne 0 -or $state.totalSubscriptions -ne 3) {
         throw "Smoke did not clean up all test subscriptions and secrets: $($state | ConvertTo-Json -Compress)"
     }
-    foreach ($scenario in @('outbox','missing-partition')) {
+    foreach ($scenario in @('missing-partition')) {
         Invoke-RestMethod "$url/test-reset" | Out-Null
         $global:smokeKafkaScenario = $scenario
         $failed = $false

@@ -178,10 +178,6 @@ function Check-LedgerFinalPayments([string]$declinedId, [string]$voidedId) {
     $sql = "SELECT (SELECT count(*) FROM postings WHERE payment_id IN ('$declinedId'::uuid,'$voidedId'::uuid)) + (SELECT count(*) FROM processed_payments WHERE payment_id IN ('$declinedId'::uuid,'$voidedId'::uuid));"
     $count = @(kubectl -n $Namespace exec $primary -c postgres -- psql -U postgres -d ledger -t -A -c $sql)
     if ($LASTEXITCODE -ne 0 -or ($count -join '').Trim() -ne '0') { throw "Smoke: Ledger has postings or processed records for declined/voided, or the query failed: $count" }
-    $sql = "SELECT count(*) FROM outbox WHERE topic='payments.captured' AND payload::jsonb->>'paymentId' IN ('$declinedId','$voidedId');"
-    $count = @(kubectl -n $Namespace exec $primary -c postgres -- psql -U postgres -d payments -t -A -c $sql)
-    if ($LASTEXITCODE -ne 0 -or ($count -join '').Trim() -ne '0') { throw "Smoke: captured events are present in outbox, or the query failed: $count" }
-    Ok 'No captured events for declined or voided are currently in outbox (published events may already be removed)'
 }
 
 function Wait-WebhookEvent([string]$paymentId, [string]$type, [string]$status) {

@@ -166,6 +166,7 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
     // The one PaymentFinalized of the payment, read back with the serializer its consumers use, says what the row says.
     private async Task AssertFinalizedEventAsync(Guid id, string key, string status)
     {
+        Assert.Equal(1L, await db.CountOutboxAsync(Ct)); // no event in any other topic
         var (eventKey, payload) = Assert.Single(await db.OutboxAsync(Topics.PaymentsFinalized, Ct));
         Assert.Equal(key, eventKey);
 
