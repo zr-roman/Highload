@@ -255,8 +255,17 @@ try {
     $warnings = @(& (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -WebhookCaptured -WebhookApiUrl $url -WebhookSinkUrl $url 3>&1)
     if (-not @($warnings | Where-Object { $_ -is [System.Management.Automation.WarningRecord] -and $_.Message -match 'not demonstrably external HTTPS' }).Count) { throw 'Missing warning for HTTP receiver.' }
     Invoke-RestMethod "$url/test-reset" | Out-Null
-    $messages = @(& (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -WebhookCaptured -WebhookApiUrl $url -WebhookSinkUrl $url -WebhookReceiverUrl 'https://receiver.example/webhook' 6>&1)
+    $global:smokeDnsAttempts = 0
+    $messages = @(& (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -WebhookCaptured -WebhookApiUrl $url -WebhookSinkUrl $url -WebhookReceiverUrl 'https://receiver.example/webhook' -WebhookDnsCheck { param($hostName) $global:smokeDnsAttempts++; @{ Local = $true; Cluster = $global:smokeDnsAttempts -gt 1 } } 6>&1)
     if (-not @($messages | Where-Object { "$_" -match 'public connectivity is confirmed only by successful delivery from the cluster' }).Count) { throw 'Missing qualified HTTPS diagnostic.' }
+    if ($global:smokeDnsAttempts -lt 2) { throw 'DNS check did not retry.' }
+    Invoke-RestMethod "$url/test-reset" | Out-Null
+    $dnsError = ''
+    try { & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -WebhookCaptured -WebhookApiUrl $url -WebhookSinkUrl $url -WebhookReceiverUrl 'https://receiver.example/webhook' -WebhookDnsSeconds 1 -WebhookDnsCheck { @{ Local = $true; Cluster = $false } } }
+    catch { $dnsError = $_.Exception.Message }
+    if ($dnsError -notmatch 'local=True, cluster=False') { throw "Missing cluster DNS failure: $dnsError" }
+    $state = Invoke-RestMethod "$url/test-state"
+    if ($state.totalSubscriptions -ne 0) { throw 'Subscription was created before DNS preflight passed.' }
     Invoke-RestMethod "$url/test-reset" | Out-Null
     Invoke-RestMethod "$url/test-retry-void" | Out-Null
     & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Webhook -WebhookApiUrl $url -WebhookSinkUrl $url -BankUrl $url -WebhookPreflight { }

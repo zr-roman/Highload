@@ -40,6 +40,8 @@ param(
     [string]$ArgoNamespace = 'argocd',
     [string]$ArgoApplication = 'highload',
     [int]$WebhookSeconds = 30,
+    [ValidateRange(1, 300)] [int]$WebhookDnsSeconds = 30,
+    [scriptblock]$WebhookDnsCheck,
     [scriptblock]$WebhookReceiverSetup,
     [scriptblock]$WebhookPreflight,
     [scriptblock]$WebhookLedgerCheck,
@@ -204,6 +206,35 @@ function Wait-WebhookEvent([string]$paymentId, [string]$type, [string]$status) {
     }
 }
 
+function Wait-WebhookDns([string]$hostname) {
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    $localReady = $false
+    $clusterReady = $false
+    do {
+        if ($WebhookDnsCheck) {
+            $result = & $WebhookDnsCheck $hostname
+            $localReady = [bool]$result.Local
+            $clusterReady = [bool]$result.Cluster
+        } else {
+            $localReady = $false
+            try {
+                $lookup = [System.Net.Dns]::GetHostAddressesAsync($hostname)
+                if ($lookup.Wait(2000)) {
+                    $localReady = @($lookup.Result | Where-Object AddressFamily -eq 'InterNetwork').Count -gt 0
+                }
+            } catch { $localReady = $false }
+            $clusterReady = $false
+            if ($localReady) {
+                $addresses = @(kubectl -n $Namespace --request-timeout=5s exec $KafkaPod -- timeout 3 getent ahostsv4 $hostname 2>$null)
+                $clusterReady = $LASTEXITCODE -eq 0 -and $addresses.Count -gt 0
+            }
+        }
+        if ($localReady -and $clusterReady) { return }
+        if ($deadline.Elapsed.TotalSeconds -lt $WebhookDnsSeconds) { Start-Sleep -Seconds 1 }
+    } while ($deadline.Elapsed.TotalSeconds -lt $WebhookDnsSeconds)
+    throw "Smoke: receiver DNS did not resolve to IPv4 within $WebhookDnsSeconds s (local=$localReady, cluster=$clusterReady). Check local DNS and DNS from the Kafka pod in namespace $Namespace."
+}
+
 $cleanupFailed = $false
 try {
 if ($Webhook) {
@@ -245,6 +276,7 @@ if ($checkWebhook) {
         Write-Warning 'Smoke: this receiver is not demonstrably external HTTPS; successful delivery does not establish external HTTPS connectivity.'
     } else {
         Write-Host 'Smoke: HTTPS URL supplied; public connectivity is confirmed only by successful delivery from the cluster.'
+        Wait-WebhookDns $receiver.DnsSafeHost
     }
     $MerchantId = Get-Random -Minimum 1000000000 -Maximum 2000000000
     $ids = @($MerchantId)

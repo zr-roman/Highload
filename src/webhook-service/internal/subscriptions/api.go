@@ -73,6 +73,10 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 		defer cancel()
 		if err = policy.Validate(ctx, body.URL); err != nil {
 			slog.Warn("webhook subscription address validation failed", "error_class", validationErrorClass(err))
+			if errors.Is(err, address.ErrDNS) {
+				apiresponse.Error(w, "receiver DNS resolution failed; retry later", http.StatusServiceUnavailable)
+				return
+			}
 			apiresponse.Error(w, "invalid receiver URL", 400)
 			return
 		}
