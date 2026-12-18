@@ -10,6 +10,7 @@ function global:kubectl {
         $global:smokeKubectlCalls.Add(($args -join ' '))
     }
     if ($args -contains 'deployment') {
+        if ($global:smokeKafkaScenario -eq 'preflight-unavailable') { $global:LASTEXITCODE = 1; return }
         $name = $args[[array]::IndexOf($args, 'deployment') + 1]
         $envs = switch ($name) {
             'bank-emulator' { @(@{name='BANK_DECLINE_MERCHANTS';value='9800000000-9899999999'}) }
@@ -219,6 +220,23 @@ try {
     }
     if (-not $ready) { throw 'HTTP stub did not start' }
     Write-Host 'HTTP stub is ready.'
+    $restoreWarnings = @(& (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Webhook -WebhookApiUrl $url -WebhookSinkUrl $url -BankUrl $url -WebhookPreflight { } -Namespace 'stand-other' -ArgoNamespace 'argo-other' -ArgoApplication 'app-other' 3>&1)
+    if (-not @($restoreWarnings | Where-Object { $_ -is [System.Management.Automation.WarningRecord] -and $_.Message -match 'restore the base manifests' -and $_.Message -match 'stand-other' -and $_.Message -match 'argo-other' -and $_.Message -match 'app-other' -and $_.Message -match 'does not verify restoration' }).Count) { throw 'Missing restoration reminder after successful full smoke.' }
+    Invoke-RestMethod "$url/test-reset" | Out-Null
+    $warningsOnError = [System.Collections.Generic.List[object]]::new()
+    $errorText = ''
+    $previousWarningPreference = $WarningPreference
+    $WarningPreference = 'Stop'
+    try { & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -Webhook -WebhookPreflight { throw 'original smoke failure' } 3>&1 | ForEach-Object { $warningsOnError.Add($_) } }
+    catch { $errorText = $_.Exception.Message }
+    finally { $WarningPreference = $previousWarningPreference }
+    if ($errorText -notmatch 'original smoke failure' -or -not @($warningsOnError | Where-Object { $_ -is [System.Management.Automation.WarningRecord] -and $_.Message -match 'restore the base manifests' }).Count) { throw "Reminder masked smoke error or was absent: $errorText" }
+    $global:smokeKafkaScenario = 'preflight-unavailable'
+    $errorText = ''
+    try { & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -Webhook 3>$null }
+    catch { $errorText = $_.Exception.Message }
+    if ($errorText -notmatch 'cannot inspect deployment') { throw "Unavailable Kubernetes did not fail preflight: $errorText" }
+    $global:smokeKafkaScenario = 'ok'
     foreach ($case in @('conflict','lost-put')) {
         Invoke-RestMethod "$url/test-reset" | Out-Null
         Invoke-RestMethod "$url/test-$case" | Out-Null

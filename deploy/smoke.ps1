@@ -37,6 +37,8 @@ param(
     [string]$KafkaBootstrap = 'kafka-kafka-bootstrap:9092',
     [string]$PostgresCluster = 'pg',
     [string]$Namespace = 'highload',
+    [string]$ArgoNamespace = 'argocd',
+    [string]$ArgoApplication = 'highload',
     [int]$WebhookSeconds = 30,
     [scriptblock]$WebhookReceiverSetup,
     [scriptblock]$WebhookPreflight,
@@ -407,6 +409,9 @@ finally {
         }
     }
     $http.Dispose()
+    if ($Webhook) {
+        Write-Warning "Smoke: restore the base manifests for namespace '$Namespace' and resume reconciliation of Argo CD application '$ArgoApplication' in '$ArgoNamespace'. Then check with deploy/release-guard.ps1 -CheckPods -Namespace '$Namespace' -ArgoNamespace '$ArgoNamespace' -ArgoApplication '$ArgoApplication'. Smoke does not verify restoration." -WarningAction Continue
+    }
 }
 if ($cleanupFailed) { throw 'Smoke: test resources were not cleaned up completely.' }
 Write-Host ("Smoke passed in {0:N1} s" -f $clock.Elapsed.TotalSeconds)

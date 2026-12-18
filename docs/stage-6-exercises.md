@@ -97,7 +97,10 @@ kubectl -n highload exec $p -c postgres -- psql -U postgres -d webhooks -c "DELE
 kubectl apply -k deploy/k8s
 kubectl -n argocd annotate application highload argocd.argoproj.io/skip-reconcile-
 kubectl -n argocd get application highload
+pwsh -NoProfile -File deploy/release-guard.ps1 -CheckPods
 ```
+
+Полный `-Webhook` в конце напоминает о восстановлении даже при ошибке и не изменяет конфигурацию сам. Для другого стенда передайте smoke и проверке после восстановления `-Namespace`, `-ArgoNamespace` и `-ArgoApplication`. Если проверка не может прочитать Kubernetes, состояние восстановления неизвестно. Напоминание не обнаруживает overlay, оставленный вне smoke.
 
 ### Внешний HTTPS-получатель
 

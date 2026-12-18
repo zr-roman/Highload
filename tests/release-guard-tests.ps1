@@ -4,6 +4,11 @@ $global:releaseGuardTestScenario = 'ok'
 
 function global:kubectl {
     $global:LASTEXITCODE = 0
+    if ($global:releaseGuardTestScenario -eq 'namespace') {
+        $expected = if ($args -contains 'application') { 'argo-other' } else { 'stand-other' }
+        if ($args[0] -ne '-n' -or $args[1] -ne $expected) { throw "Unexpected namespace $($args -join ' ')" }
+        if ($args -contains 'application' -and $args[[array]::IndexOf($args, 'application') + 1] -ne 'app-other') { throw 'Unexpected Argo application' }
+    }
     if ($global:releaseGuardTestScenario -eq 'read-error') { $global:LASTEXITCODE = 1; return }
     if ($args -contains 'application') {
         $value = if ($global:releaseGuardTestScenario -eq 'paused') { 'true' } else { 'false' }
@@ -61,6 +66,8 @@ try {
     }
     $global:releaseGuardTestScenario = 'sidecar'
     & $guard -CheckPods
+    $global:releaseGuardTestScenario = 'namespace'
+    & $guard -CheckPods -Namespace 'stand-other' -ArgoNamespace 'argo-other' -ArgoApplication 'app-other'
     $global:releaseGuardTestScenario = 'failopen'
     & $guard -CheckPods -ExpectedFailOpen '0'
     Write-Host 'Release guard scenarios passed.'

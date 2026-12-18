@@ -1,5 +1,8 @@
 param(
     [switch]$CheckPods,
+    [string]$Namespace = 'highload',
+    [string]$ArgoNamespace = 'argocd',
+    [string]$ArgoApplication = 'highload',
     # The base manifest has no environment override; an intentional override must be explicit.
     [string]$ExpectedFailOpen = 'default'
 )
@@ -29,19 +32,19 @@ function Check-Environment($container, [string]$name) {
     return [string]$entries[0].value
 }
 
-$app = Read-Kubernetes @('-n','argocd','get','application','highload','-o','json')
+$app = Read-Kubernetes @('-n',$ArgoNamespace,'get','application',$ArgoApplication,'-o','json')
 $annotation = $app.metadata.annotations.'argocd.argoproj.io/skip-reconcile'
 if ($annotation -and $annotation -ne 'false') { throw 'Argo CD reconciliation is paused or has an unrecognised skip-reconcile value.' }
 
 foreach ($name in @('bank-emulator', 'antifraud', 'payments-api')) {
-    $deployment = Read-Kubernetes @('-n','highload','get','deployment',$name,'-o','json')
+    $deployment = Read-Kubernetes @('-n',$Namespace,'get','deployment',$name,'-o','json')
     $containers = @((Get-Container $deployment.spec.template.spec $name))
     if ($CheckPods) {
         $desired = [int]$deployment.spec.replicas
         if ($desired -lt 1 -or $deployment.status.observedGeneration -lt $deployment.metadata.generation -or
             [int]$deployment.status.updatedReplicas -ne $desired -or [int]$deployment.status.availableReplicas -ne $desired -or
             [int]$deployment.status.replicas -ne $desired) { throw "Deployment $name has not fully rolled out." }
-        $pods = Read-Kubernetes @('-n','highload','get','pods','-l',"app.kubernetes.io/name=$name",'-o','json')
+        $pods = Read-Kubernetes @('-n',$Namespace,'get','pods','-l',"app.kubernetes.io/name=$name",'-o','json')
         if (@($pods.items).Count -ne $desired) { throw "Deployment $name has unexpected Pods, including possible old replicas." }
         foreach ($pod in $pods.items) {
             if ($pod.metadata.deletionTimestamp -or $pod.status.phase -ne 'Running' -or
