@@ -20,6 +20,7 @@ BACKEND_FILES = {
     "global.json",
     "payments-platform.slnx",
     "deploy/ci-release.py",
+    "deploy/smoke.ps1",
 }
 FRONTEND_PREFIXES = ("frontend/",)
 FRONTEND_FILES = {

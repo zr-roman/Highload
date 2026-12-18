@@ -45,6 +45,14 @@ class ChangeDetectionTests(unittest.TestCase):
         self.assertTrue(detect.matches(None, detect.BACKEND_PREFIXES, detect.BACKEND_FILES))
         self.assertTrue(detect.matches(None, detect.FRONTEND_PREFIXES, detect.FRONTEND_FILES))
 
+    def test_smoke_script_alone_runs_backend_and_matches_push_filter(self):
+        paths = {"deploy/smoke.ps1"}
+        self.assertTrue(detect.matches(paths, detect.BACKEND_PREFIXES, detect.BACKEND_FILES))
+        self.assertFalse(detect.matches(paths, detect.FRONTEND_PREFIXES, detect.FRONTEND_FILES))
+        workflow = (ROOT / ".github/workflows/backend-ci.yml").read_text(encoding="utf-8")
+        push_section = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+        self.assertIn('      - "deploy/smoke.ps1"', push_section.split("    paths:", 1)[1])
+
 
 class ImageReleaseTests(unittest.TestCase):
     def test_sink_initial_release_plans_its_dockerfile_and_updates_tag(self):

@@ -22,6 +22,7 @@ on:
       - "global.json"
       - "payments-platform.slnx"
       - "deploy/ci-release.py"
+      - "deploy/smoke.ps1"
       - "!**/*.[mM][dD]"
   # Run on every PR so the stable summary check exists even when backend jobs are skipped.
   pull_request:
