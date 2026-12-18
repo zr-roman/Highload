@@ -26,6 +26,12 @@ function global:kubectl {
         return @('payments.captured:0:10','payments.captured:1:20')
     }
     if ($args -contains '/opt/kafka/bin/kafka-consumer-groups.sh') {
+        if ($global:smokeKafkaScenario -in @('custom-group','custom-group-mismatch')) {
+            $groupIndex = [array]::IndexOf($args, '--group')
+            if ($groupIndex -lt 0 -or $args[$groupIndex + 1] -ne 'ledger.test-1') { throw 'Custom group was not passed to Kafka.' }
+            $groupName = if ($global:smokeKafkaScenario -eq 'custom-group') { 'ledger.test-1' } else { 'ledgerXtest-1' }
+            return @("$groupName payments.captured 0 10 10 0 member host client", "$groupName payments.captured 1 20 20 0 member host client")
+        }
         if ($global:smokeKafkaScenario -eq 'command-error') { $global:LASTEXITCODE = 1; return }
         if ($global:smokeKafkaScenario -eq 'empty-group') { return 'GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET' }
         if ($global:smokeKafkaScenario -eq 'empty-partition') { return @('ledger payments.captured 0 10 10 0 member host client', 'ledger payments.captured 1 - 0 - member host client') }
@@ -236,6 +242,16 @@ try {
     try { & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -Webhook 3>$null }
     catch { $errorText = $_.Exception.Message }
     if ($errorText -notmatch 'cannot inspect deployment') { throw "Unavailable Kubernetes did not fail preflight: $errorText" }
+    $global:smokeKafkaScenario = 'ok'
+    Invoke-RestMethod "$url/test-reset" | Out-Null
+    $global:smokeKafkaScenario = 'custom-group'
+    & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Webhook -WebhookApiUrl $url -WebhookSinkUrl $url -BankUrl $url -WebhookPreflight { } -LedgerGroup 'ledger.test-1' -LedgerSeconds 0
+    Invoke-RestMethod "$url/test-reset" | Out-Null
+    $global:smokeKafkaScenario = 'custom-group-mismatch'
+    $groupError = ''
+    try { & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Webhook -WebhookApiUrl $url -WebhookSinkUrl $url -BankUrl $url -WebhookPreflight { } -LedgerGroup 'ledger.test-1' -LedgerSeconds 0 }
+    catch { $groupError = $_.Exception.Message }
+    if ($groupError -notmatch 'Ledger did not reach the captured-topic offset snapshot') { throw "Incorrect response to mismatched group: $groupError" }
     $global:smokeKafkaScenario = 'ok'
     foreach ($case in @('conflict','lost-put')) {
         Invoke-RestMethod "$url/test-reset" | Out-Null

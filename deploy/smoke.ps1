@@ -35,6 +35,7 @@ param(
     [string]$BankUrl = "http://localhost:15300",
     [string]$KafkaPod = 'kafka-broker-0',
     [string]$KafkaBootstrap = 'kafka-kafka-bootstrap:9092',
+    [ValidatePattern('^[A-Za-z0-9._-]+$')] [string]$LedgerGroup = 'ledger',
     [string]$PostgresCluster = 'pg',
     [string]$Namespace = 'highload',
     [string]$ArgoNamespace = 'argocd',
@@ -160,11 +161,11 @@ function Check-LedgerFinalPayments([string]$declinedId, [string]$voidedId) {
     if ($targets.Count -eq 0) { throw 'Smoke: captured-topic metadata is empty.' }
     $deadline = (Get-Date).AddSeconds($LedgerSeconds)
     do {
-        $lines = @(kubectl -n $Namespace exec $KafkaPod -- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server $KafkaBootstrap --describe --group ledger 2>$null)
+        $lines = @(kubectl -n $Namespace exec $KafkaPod -- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server $KafkaBootstrap --describe --group $LedgerGroup 2>$null)
         if ($LASTEXITCODE -ne 0) { throw 'Smoke: cannot inspect Ledger Kafka offsets.' }
         $current = @{}
         foreach ($line in $lines) {
-            if ($line -match '^\s*ledger\s+payments\.captured\s+(\d+)\s+(\d+|-)\s+(\d+|-)\s+') {
+            if ($line -match ('^\s*' + [regex]::Escape($LedgerGroup) + '\s+payments\.captured\s+(\d+)\s+(\d+|-)\s+(\d+|-)\s+')) {
                 $partition = [int]$Matches[1]
                 if ($current.ContainsKey($partition)) { throw 'Smoke: duplicate Ledger Kafka partition.' }
                 $current[$partition] = if ($Matches[2] -eq '-') { $null } else { [long]$Matches[2] }
