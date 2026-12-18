@@ -150,6 +150,17 @@ async def test_zero_limit_denies_every_payment(redis: FakeAsyncRedis, settings: 
     assert result.decision is Decision.DENY
 
 
+async def test_deny_merchant_range_denies_only_that_range(redis: FakeAsyncRedis, settings: Settings) -> None:
+    with_range = dataclasses.replace(settings, deny_merchants=(981000000, 981099999))
+
+    denied = await check_payment(payment(merchant_id=981099999), redis, with_range)
+    allowed = await check_payment(payment(merchant_id=981099999 + 1), redis, with_range)
+
+    assert denied.decision is Decision.DENY
+    assert denied.reasons == ["test_merchant"]
+    assert allowed.decision is Decision.ALLOW
+
+
 async def test_counter_and_mark_expire(redis: FakeAsyncRedis, settings: Settings) -> None:
     request = payment()
 

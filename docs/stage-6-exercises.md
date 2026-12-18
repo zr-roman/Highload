@@ -34,7 +34,19 @@
 
 Отказ банка выбирается случайно с вероятностью 2%: первая серия из 100 платежей продавца `1175625874` дала только `captured`, в следующей серии отказ получен на 20-й попытке после 19 `captured`. Для `voided` счётчик velocity в Redis искусственно повышен только для тестового продавца и двух соседних окон с TTL 180 с; так антифрод отклонил авторизованный платёж, а сага вызвала void. Временные ключи Redis удалены, тестовые подписки отключены, секреты удалены из sink; тестовые платежи и записи доставок остались на стенде. Argo CD после проверки — `Synced` / `Healthy`. Это функциональная проверка, не нагрузочный замер и не проверка внешнего HTTPS-получателя.
 
-После сборки и выкатки образа sink с `SINK_ALLOW_TEST_SECRETS=true` откройте два отдельных терминала PowerShell для доступа к закрытым сервисам:
+**Автоматизация `declined` и `voided` в smoke (подготовлено 17 декабря 2026, на стенде ещё не прогонялось).** Отдельный overlay задаёт диапазоны продавцов для принудительного отказа банка и антифрода. Smoke создаёт три подписки и проверяет подписанные события, решение банка и состояние Ledger. При неоднозначном результате подписка и секрет сохраняются для ручной проверки; при успешном завершении тестовые настройки отключаются. Локальная HTTP-заглушка не заменяет стендовую проверку Kafka, PostgreSQL и внешнего HTTPS.
+
+Диапазоны включаются только отдельным overlay, а не базовыми манифестами. Он также задаёт `Antifraud__FailOpenBelowAmount=0`: несмотря на нулевое значение свойства C# по умолчанию, `appsettings.json` задаёт порог 50000 копеек. Overlay отключает fail-open, чтобы при отсутствии ответа антифрода тестовый платёж не был проведён без проверки. На учебном стенде приостановите синхронизацию Argo CD, примените overlay и дождитесь выкатки всех трёх сервисов. По завершении обязательно примените базовые манифесты и возобновите синхронизацию:
+
+```powershell
+kubectl -n argocd annotate application highload argocd.argoproj.io/skip-reconcile=true --overwrite
+kubectl apply -k deploy/overlays/webhook-smoke
+kubectl -n highload rollout status deployment/bank-emulator --timeout=180s
+kubectl -n highload rollout status deployment/antifraud --timeout=180s
+kubectl -n highload rollout status deployment/payments-api --timeout=180s
+```
+
+После сборки и выкатки образа sink с `SINK_ALLOW_TEST_SECRETS=true` откройте отдельные терминалы PowerShell для доступа к закрытым сервисам:
 
 ```powershell
 kubectl -n highload port-forward svc/webhook-service 15700:5700
@@ -44,6 +56,10 @@ kubectl -n highload port-forward svc/webhook-service 15700:5700
 kubectl -n highload port-forward svc/webhook-sink 15600:5600
 ```
 
+```powershell
+kubectl -n highload port-forward svc/bank-emulator 15300:5300
+```
+
 В третьем терминале при доступном Traefik на `localhost:8080` выполните:
 
 ```powershell
@@ -51,7 +67,51 @@ cd E:\Projects\Highload
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\deploy\smoke.ps1 -Webhook
 ```
 
-Сценарий регистрирует у тестового sink выданный API секрет только для случайного тестового продавца, затем отключает подписку и удаляет секрет из sink. Платёж и строки истории остаются на стенде. При принудительном завершении процесса проверьте и удалите тестовую настройку вручную; sink хранит её в памяти и теряет при перезапуске. Опция `-WebhookReceiverSetup` позволяет вместо этого подключить другой изолированный получатель: callback получает секрет и ID продавца и возвращает scriptblock очистки. Этот режим не проверяет внешний HTTPS-доступ.
+Smoke проверяет решение банка, затем ждёт обработки Ledger до снимка смещений всех партиций Kafka и проверяет отсутствие проводок и записей `processed_payments` у двух итоговых платежей. Он также проверяет отсутствие `payments.captured` для этих ID среди оставшихся строк outbox. Relay удаляет опубликованные строки, поэтому пустой outbox не доказывает, что событие не публиковалось; обе проверки ограничены моментом наблюдения. Для них нужны доступ к Kubernetes, Kafka и базам Ledger и Payments. Имена можно изменить параметрами `-Namespace`, `-KafkaPod`, `-KafkaBootstrap` и `-PostgresCluster`; прочие части smoke по-прежнему ориентированы на namespace `highload`. При неоднозначном ответе на создание подписки или платежа скрипт сохраняет соответствующие настройки и выводит продавца и ключ платежа для ручной проверки. При принудительном завершении настройки также проверяют вручную. Платежи и строки истории остаются на стенде.
+
+#### Очистка данных конкретного прогона
+
+Сохраните ID продавцов и платежей из вывода smoke. Успешный прогон отключает подписку и удаляет её тестовый секрет из памяти sink; запись подписки с секретом в PostgreSQL остаётся. При ошибке или прерывании сначала выясните по ID и ключу идемпотентности итог платежа и состояние его доставок. Пока результат или право владения подпиской неизвестны, настройки не удаляйте: возможна ещё не завершённая доставка.
+
+Для **конкретного подтверждённого тестового продавца**, при доступных port-forward sink и API, сначала осмотрите записи, не выводя секрет:
+
+```powershell
+$merchant = 1234567890 # замените ID из вывода этого прогона
+$p = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'
+kubectl -n highload exec $p -c postgres -- psql -U postgres -d webhooks -c "SELECT merchant_id, enabled, created_at FROM subscriptions WHERE merchant_id = $merchant; SELECT status, count(*) FROM deliveries WHERE merchant_id = $merchant GROUP BY status;"
+```
+
+После проверки завершённости платежей и отсутствия нужды в повторной доставке отключите подписку через `DELETE /merchants/$merchant/webhook` и удалите тестовый секрет sink через `DELETE /__test__/secrets/$merchant`. Отключение переводит незавершённые доставки в `dead`, поэтому не делайте этого, пока ожидаете доставку. Если подписка отключена и **у неё нет никаких записей deliveries**, можно удалить только её строку и секрет PostgreSQL:
+
+```powershell
+Invoke-WebRequest "http://localhost:15700/merchants/$merchant/webhook" -Method Delete
+Invoke-WebRequest "http://localhost:15600/__test__/secrets/$merchant" -Method Delete
+kubectl -n highload exec $p -c postgres -- psql -U postgres -d webhooks -c "DELETE FROM subscriptions s WHERE s.merchant_id = $merchant AND NOT s.enabled AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.merchant_id = s.merchant_id);"
+```
+
+Если запрос удалил 0 строк, сначала отдельно разберите оставшиеся доставки: `dead` и записи для повтора нельзя бездумно удалять. `delivered` удаляются по сроку хранения, но ключи дедупликации сохраняются. Платежи, проводки и историю вручную не удаляйте: это нарушит согласованность между сервисами. Массовую очистку по диапазону продавцов не выполняйте.
+
+После проверки верните обычный стенд:
+
+```powershell
+kubectl apply -k deploy/k8s
+kubectl -n argocd annotate application highload argocd.argoproj.io/skip-reconcile-
+kubectl -n argocd get application highload
+```
+
+### Внешний HTTPS-получатель
+
+Подготовленная процедура для задачи 8; на стенде ещё не выполнялась. Она проверяет сетевой выход из k3d по HTTPS: DNS, проверку публичного адреса, TLS-сертификат и доставку подписанного события через внешний туннель к контролируемому локальному `webhook-sink`.
+
+1. Откройте port-forward для `webhook-service` на `15700` и `webhook-sink` на `15600`, как показано выше. Для этого режима overlay, изменение Argo CD и port-forward банка не нужны. Traefik должен быть доступен на `localhost:8080`.
+2. В отдельном терминале запустите локальный фильтрующий прокси: `cd src/webhook-service; go run ./cmd/webhook-tunnel-proxy -listen 127.0.0.1:15601 -upstream http://127.0.0.1:15600`. Порты можно изменить флагами; оба адреса должны использовать числовой loopback IP и явный порт. Прокси пропускает только `POST /webhook`. Поднимите временный HTTPS-туннель к нему: `cloudflared tunnel --url http://localhost:15601`. Туннель предназначен только для тестовых данных. Не направляйте его прямо на порт sink: служебные API sink не защищены для публичного доступа. Нужен адрес с публичным IPv4 и валидным сертификатом; получится `https://<внешний-хост>/webhook`.
+3. Запустите smoke с этим адресом:
+   ```powershell
+   pwsh -NoProfile -ExecutionPolicy Bypass -File .\deploy\smoke.ps1 -WebhookCaptured -WebhookReceiverUrl "https://<внешний-хост>/webhook"
+   ```
+4. Smoke создаёт одну подписку, регистрирует её секрет в sink и проверяет подписанное событие `captured`, баланс, инварианты Ledger и историю. Проверка HTTPS не подтверждает сценарии `declined` и `voided`: для них запускайте полный `-Webhook` с подготовкой overlay выше. При случайном отказе банка smoke проверяет webhook отказа и повторяет платёж до трёх раз. При успешном завершении он отключает подписку и удаляет секрет; при неоднозначном результате сохраняет их для ручной проверки. Закройте туннель и port-forward после прогона. Если соединение не проходит, проверьте публичный IPv4 и сетевую политику стенда.
+
+При первом прогоне сохраните `status`, `attempts`, `last_error` и `last_http_status` созданной доставки и посмотрите метрики webhook-service в Prometheus. Успешный smoke подтверждает доставку конкретного события; при ошибке классы `dns`, `connect` и `timeout` помогут сузить причину. Секрет и URL в отчёт не записывайте.
 
 ## Задача 12. Учения на отказах и предварительная нагрузка
 

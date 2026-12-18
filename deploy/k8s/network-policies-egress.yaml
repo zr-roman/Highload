@@ -81,6 +81,7 @@ spec:
               - 240.0.0.0/4
       ports:
         - protocol: TCP
+          port: 443
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

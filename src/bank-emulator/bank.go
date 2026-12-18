@@ -86,7 +86,7 @@ func (b *Bank) Authorize(req AuthorizationRequest) (Authorization, error) {
 
 	// Новый платёж: решить, запомнить, ответить.
 	auth := Authorization{DecidedAt: time.Now().UTC(), Status: StatusApproved, PaymentID: req.PaymentID}
-	if b.chance(b.cfg.DeclinePercent) {
+	if b.cfg.DeclineMerchants.Contains(req.MerchantID) || b.chance(b.cfg.DeclinePercent) {
 		auth.Status = StatusDeclined
 	} else {
 		auth.AuthorizationCode = fmt.Sprintf("%06d", rand.IntN(1_000_000))

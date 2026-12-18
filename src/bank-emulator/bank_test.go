@@ -47,6 +47,31 @@ func TestAuthorizeDeclines(t *testing.T) {
 	}
 }
 
+func TestDeclineMerchantsAlwaysDeclinesOnlyTheRange(t *testing.T) {
+	b := NewBank(Config{DeclineMerchants: MerchantRange{From: 9800000000, To: 9899999999}})
+	b.random = func() float64 { return 0 } // the random rule would approve every payment
+
+	declined := testRequest("p-inside")
+	declined.MerchantID = 9850000000
+	a, err := b.Authorize(declined)
+	if err != nil {
+		t.Fatalf("Authorize returned an error: %v", err)
+	}
+	if a.Status != StatusDeclined || a.AuthorizationCode != "" {
+		t.Fatalf("a merchant in the decline range must always be declined without a code, got %+v", a)
+	}
+
+	approved := testRequest("p-outside")
+	approved.MerchantID = 9899999999 + 1
+	a, err = b.Authorize(approved)
+	if err != nil {
+		t.Fatalf("Authorize returned an error: %v", err)
+	}
+	if a.Status != StatusApproved {
+		t.Fatalf("a merchant outside the decline range must be approved, got %+v", a)
+	}
+}
+
 func TestAuthorizeRepeatGetsTheStoredDecision(t *testing.T) {
 	b := NewBank(Config{DeclinePercent: 0})
 	first, err := b.Authorize(testRequest("p-1"))

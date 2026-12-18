@@ -59,6 +59,17 @@ def record_decision(decision: CheckResponse) -> CheckResponse:
 async def evaluate_rules(
     request: CheckRequest, redis: Redis, settings: Settings, *, transport: str = "unknown"
 ) -> CheckResponse:
+    low, high = settings.deny_merchants
+    if low > 0 and low <= request.merchant_id <= high:
+        # Test-only range for smoke: the bank approves, so the saga has an authorization to void.
+        return CheckResponse(
+            payment_id=request.payment_id,
+            decision=Decision.DENY,
+            score=1.0,
+            reasons=["test_merchant"],
+            model_version=RULES_VERSION,
+        )
+
     with (
         telemetry.current.redis_operation("velocity", transport),
         telemetry.current.tracer.start_as_current_span("redis.velocity"),

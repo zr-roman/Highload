@@ -51,6 +51,7 @@ var (
 type Policy struct {
 	Exceptions map[string]bool
 	Resolver   Resolver
+	dial       func(context.Context, string, string) (net.Conn, error)
 }
 
 func New(exceptions []string) *Policy {
@@ -75,7 +76,7 @@ func (p *Policy) Validate(ctx context.Context, raw string) error {
 	if p.Exceptions[raw] {
 		return nil
 	}
-	if u.Scheme != "https" {
+	if u.Scheme != "https" || effectivePort(u) != "443" {
 		return ErrInvalidAddress
 	}
 	_, err = p.resolve(ctx, u.Hostname())
@@ -121,9 +122,31 @@ func (p *Policy) Dial(ctx context.Context, network, addr string) (net.Conn, erro
 	if err != nil {
 		return nil, err
 	}
-	var last error
+	if port != "443" {
+		return nil, ErrInvalidAddress
+	}
+	// Keep resolver order within each family while preferring IPv4 on IPv4-only stands.
+	ordered := make([]netip.Addr, 0, len(addresses))
 	for _, ip := range addresses {
-		c, e := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if ip.Unmap().Is4() {
+			ordered = append(ordered, ip.Unmap())
+		}
+	}
+	for _, ip := range addresses {
+		if !ip.Unmap().Is4() {
+			ordered = append(ordered, ip)
+		}
+	}
+	dial := p.dial
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 2 * time.Second}).DialContext
+	}
+	var last error
+	for _, ip := range ordered {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c, e := dial(ctx, network, net.JoinHostPort(ip.String(), port))
 		if e == nil {
 			return c, nil
 		}

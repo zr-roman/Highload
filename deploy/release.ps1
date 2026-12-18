@@ -18,7 +18,8 @@ param(
     [ValidateSet("payments-api", "ledger-service", "history-service", "bank-emulator", "antifraud", "frontend")]
     [string[]]$Services = @("payments-api", "ledger-service", "history-service", "bank-emulator", "antifraud", "frontend"),
     [string]$Cluster = "highload",
-    [switch]$NoPush
+    [switch]$NoPush,
+    [string]$ExpectedFailOpen = 'default'
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,6 +44,8 @@ function Invoke-Checked([string]$what, [scriptblock]$command) {
     & $command
     if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)" }
 }
+
+& (Join-Path $PSScriptRoot 'release-guard.ps1') -ExpectedFailOpen $ExpectedFailOpen
 
 # 1. Committed sources only.
 foreach ($service in $Services) {
@@ -108,6 +111,7 @@ foreach ($service in $Services) {
     # A new pod that does not get ready fails the rollout here, not five minutes later in someone's browser.
     Invoke-Checked "rollout of $service" { kubectl -n highload rollout status deployment/$service --timeout=180s }
 }
+& (Join-Path $PSScriptRoot 'release-guard.ps1') -ExpectedFailOpen $ExpectedFailOpen -CheckPods
 # 7. One payment through the whole path, as a client sees it (deploy/smoke.ps1): Ready pods mean only that the
 # health check answers, and a broken variable or NetworkPolicy shows here, not under the next load.
 & (Join-Path $PSScriptRoot "smoke.ps1")

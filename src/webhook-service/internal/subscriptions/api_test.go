@@ -75,6 +75,13 @@ func TestSubscriptionAPI(t *testing.T) {
 	if w.Code != 201 || !strings.Contains(w.Body.String(), "whsec_") {
 		t.Fatalf("create %d %s", w.Code, w.Body.String())
 	}
+	conditional := httptest.NewRequest("PUT", "/merchants/42/webhook", strings.NewReader(`{"url":"http://webhook-sink:5600/webhook"}`))
+	conditional.Header.Set("If-None-Match", "*")
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, conditional)
+	if w.Code != http.StatusPreconditionFailed {
+		t.Fatalf("conditional creation overwrote an existing subscription: %d %s", w.Code, w.Body.String())
+	}
 	w = call("GET", "/merchants/42/webhook", "")
 	if w.Code != 200 || strings.Contains(w.Body.String(), "secret") || strings.Contains(w.Body.String(), "whsec_") {
 		t.Fatalf("get leaked secret: %d %s", w.Code, w.Body.String())

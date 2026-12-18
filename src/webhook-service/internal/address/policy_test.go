@@ -3,14 +3,92 @@ package address
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
+	"reflect"
 	"testing"
+	"time"
 )
 
 type errorResolver struct{ err error }
 
 func (r errorResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
 	return nil, r.err
+}
+
+func Test_Dial_Prefers_IPv4_And_Tries_Next_Address(t *testing.T) {
+	p := New(nil)
+	p.Resolver = &fakeResolver{answers: [][]netip.Addr{{netip.MustParseAddr("2606:4700:4700::1111"), netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}}}
+	var calls []string
+	p.dial = func(_ context.Context, _, addr string) (net.Conn, error) {
+		calls = append(calls, addr)
+		if len(calls) == 1 {
+			return nil, errors.New("unreachable")
+		}
+		client, server := net.Pipe()
+		_ = server.Close()
+		return client, nil
+	}
+	c, err := p.Dial(context.Background(), "tcp", "receiver.example:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	if !reflect.DeepEqual(calls, []string{"8.8.8.8:443", "1.1.1.1:443"}) {
+		t.Fatalf("unexpected attempts: %v", calls)
+	}
+}
+
+func Test_Dial_Respects_Overall_Deadline(t *testing.T) {
+	p := New(nil)
+	p.Resolver = &fakeResolver{answers: [][]netip.Addr{{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}}}
+	calls := 0
+	p.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		calls++
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := p.Dial(ctx, "tcp", "receiver.example:443")
+	if !errors.Is(err, context.DeadlineExceeded) || calls != 1 {
+		t.Fatalf("deadline: err=%v calls=%d", err, calls)
+	}
+}
+
+func Test_Dial_Falls_Back_To_IPv6(t *testing.T) {
+	p := New(nil)
+	p.Resolver = &fakeResolver{answers: [][]netip.Addr{{netip.MustParseAddr("2606:4700:4700::1111"), netip.MustParseAddr("8.8.8.8")}}}
+	var calls []string
+	p.dial = func(_ context.Context, _, addr string) (net.Conn, error) {
+		calls = append(calls, addr)
+		if len(calls) == 1 {
+			return nil, errors.New("IPv4 unreachable")
+		}
+		client, server := net.Pipe()
+		_ = server.Close()
+		return client, nil
+	}
+	c, err := p.Dial(context.Background(), "tcp", "receiver.example:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	if !reflect.DeepEqual(calls, []string{"8.8.8.8:443", "[2606:4700:4700::1111]:443"}) {
+		t.Fatalf("unexpected attempts: %v", calls)
+	}
+}
+
+func Test_Dial_Rejects_Mixed_Public_And_Private_Answers(t *testing.T) {
+	p := New(nil)
+	p.Resolver = &fakeResolver{answers: [][]netip.Addr{{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("::1")}}}
+	p.dial = func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("unexpected connection")
+		return nil, nil
+	}
+	if _, err := p.Dial(context.Background(), "tcp", "receiver.example:443"); !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("got %v", err)
+	}
 }
 
 func TestAddressErrorCategories(t *testing.T) {
@@ -71,12 +149,12 @@ func Test_HTTPS_Required_Except_Exact_Trusted_URL(t *testing.T) {
 	ctx := context.Background()
 	p := New([]string{"http://webhook-sink:5600/webhook"})
 	p.Resolver = &fakeResolver{answers: [][]netip.Addr{{netip.MustParseAddr("8.8.8.8")}}}
-	for _, raw := range []string{"http://8.8.8.8/webhook", "http://receiver.example/webhook", "http://webhook-sink:5600/other", "http://webhook-sink:5600/webhook?different=1"} {
+	for _, raw := range []string{"http://8.8.8.8/webhook", "https://8.8.8.8:8443/webhook", "http://receiver.example/webhook", "http://webhook-sink:5600/other", "http://webhook-sink:5600/webhook?different=1"} {
 		if err := p.Validate(ctx, raw); !errors.Is(err, ErrInvalidAddress) {
 			t.Errorf("expected HTTPS requirement for %s: %v", raw, err)
 		}
 	}
-	for _, raw := range []string{"https://8.8.8.8/webhook", "https://receiver.example/webhook", "http://webhook-sink:5600/webhook"} {
+	for _, raw := range []string{"https://8.8.8.8/webhook", "https://receiver.example:443/webhook", "http://webhook-sink:5600/webhook"} {
 		if err := p.Validate(ctx, raw); err != nil {
 			t.Errorf("expected accepted %s: %v", raw, err)
 		}

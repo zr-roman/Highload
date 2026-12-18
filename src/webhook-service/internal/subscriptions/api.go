@@ -77,6 +77,10 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 		var inserted int64
 		err = tx.QueryRow(ctx, `INSERT INTO subscriptions (merchant_id,url,secret) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING merchant_id`, id, body.URL, secret).Scan(&inserted)
 		created := err == nil
+		if errors.Is(err, pgx.ErrNoRows) && r.Header.Get("If-None-Match") == "*" {
+			apiresponse.Error(w, "subscription already exists", http.StatusPreconditionFailed)
+			return
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			_, err = tx.Exec(ctx, `UPDATE subscriptions SET url=$2,enabled=true,updated_at=now() WHERE merchant_id=$1`, id, body.URL)
 		}

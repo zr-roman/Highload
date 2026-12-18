@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../k8s
+patches:
+  - target:
+      kind: Deployment
+      name: bank-emulator
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: BANK_DECLINE_MERCHANTS
+          value: "9800000000-9899999999"
+  - target:
+      kind: Deployment
+      name: antifraud
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: ANTIFRAUD_DENY_MERCHANTS
+          value: "9900000000-9999999999"
+  - target:
+      kind: Deployment
+      name: payments-api
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: Antifraud__FailOpenBelowAmount
+          value: "0"
+

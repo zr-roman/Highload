@@ -11,10 +11,12 @@ on:
     branches: [main]
     paths:
       - "deploy/**"
+      - "tests/release-guard-tests.ps1"
       - ".github/workflows/manifests.yml"
   pull_request:
     paths:
       - "deploy/**"
+      - "tests/release-guard-tests.ps1"
       - ".github/workflows/manifests.yml"
 
 permissions:
@@ -35,6 +37,15 @@ env:
   KUBERNETES_VERSION: "1.35.0"
 
 jobs:
+  release-guard-tests:
+    name: Release guard tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test release guard without a cluster
+        shell: pwsh
+        run: ./tests/release-guard-tests.ps1
+
   kubeconform:
     name: kubeconform
     runs-on: ubuntu-latest

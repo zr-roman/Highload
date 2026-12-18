@@ -16,6 +16,8 @@ class Settings:
     redis_sentinels: tuple[tuple[str, int], ...] = ()  # if set, Redis is found through these Sentinels, not redis_url
     redis_master: str = "mymaster"  # the name the Sentinels know the master by
     grpc_bind: str = ""  # Empty on HTTP-only stands. Use an explicit interface when exposing the second listener.
+    # Inclusive range always denied for smoke; (0, 0) means none. Test-only, like BANK_DECLINE_MERCHANTS.
+    deny_merchants: tuple[int, int] = (0, 0)
 
     def __post_init__(self) -> None:
         # 0 is allowed on purpose: every payment is denied, which is how the saga's compensation is tested.
@@ -29,6 +31,9 @@ class Settings:
             raise ValueError(f"ANTIFRAUD_REDIS_TIMEOUT_MS must be 1 or more, got {self.redis_timeout_ms}")
         if self.max_in_flight < 0:
             raise ValueError(f"ANTIFRAUD_MAX_IN_FLIGHT must be 0 or more, got {self.max_in_flight}")
+        low, high = self.deny_merchants
+        if low < 0 or high < 0 or (low == 0) != (high == 0) or high < low:
+            raise ValueError(f"ANTIFRAUD_DENY_MERCHANTS must be empty or FROM-TO with 0 < FROM <= TO, got {low}-{high}")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -42,7 +47,21 @@ class Settings:
             decision_ttl_seconds=int(os.environ.get("ANTIFRAUD_DECISION_TTL_SECONDS", "86400")),
             redis_timeout_ms=int(os.environ.get("ANTIFRAUD_REDIS_TIMEOUT_MS", "20")),
             max_in_flight=int(os.environ.get("ANTIFRAUD_MAX_IN_FLIGHT", "8")),
+            deny_merchants=parse_merchant_range(os.environ.get("ANTIFRAUD_DENY_MERCHANTS", "")),
         )
+
+
+def parse_merchant_range(value: str) -> tuple[int, int]:
+    """Parse "FROM-TO" into an inclusive tuple; an empty value gives (0, 0), no merchant."""
+    if not value:
+        return (0, 0)
+    from_raw, separator, to_raw = value.partition("-")
+    if not separator or not from_raw.isdigit() or not to_raw.isdigit():
+        raise ValueError(f"ANTIFRAUD_DENY_MERCHANTS must be FROM-TO with positive merchant ids, got {value!r}")
+    low, high = int(from_raw), int(to_raw)
+    if low <= 0 or high < low:
+        raise ValueError(f"ANTIFRAUD_DENY_MERCHANTS must be FROM-TO with 0 < FROM <= TO, got {value!r}")
+    return (low, high)
 
 
 def parse_sentinels(value: str) -> tuple[tuple[str, int], ...]:
