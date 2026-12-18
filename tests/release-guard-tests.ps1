@@ -15,22 +15,52 @@ function global:kubectl {
     if ($name -eq 'antifraud' -and $global:releaseGuardTestScenario -eq 'antifraud') { $envs += @{name='ANTIFRAUD_DENY_MERCHANTS';value='1-2'} }
     if ($name -eq 'payments-api' -and $global:releaseGuardTestScenario -eq 'failopen') { $envs += @{name='Antifraud__FailOpenBelowAmount';value='0'} }
     if ($name -eq 'bank-emulator' -and $global:releaseGuardTestScenario -eq 'valuefrom') { $envs += @{name='BANK_DECLINE_MERCHANTS';valueFrom=@{secretKeyRef=@{name='secret';key='key'}}} }
+    if ($name -eq 'bank-emulator' -and $global:releaseGuardTestScenario -eq 'duplicate-env') { $envs += @{name='BANK_DECLINE_MERCHANTS';value=''}, @{name='BANK_DECLINE_MERCHANTS';value=''} }
     $container = @{name=$name;env=$envs}
+    if ($name -eq 'bank-emulator' -and $global:releaseGuardTestScenario -eq 'envfrom') { $container.envFrom = @(@{configMapRef=@{name='test'}}) }
+    $containers = @($container)
+    if ($name -eq 'bank-emulator' -and $global:releaseGuardTestScenario -eq 'sidecar') { $containers += @{name='sidecar';env=@()} }
+    if ($name -eq 'bank-emulator' -and $global:releaseGuardTestScenario -eq 'missing-container') { $containers = @(@{name='sidecar';env=@()}) }
+    if ($name -eq 'bank-emulator' -and $global:releaseGuardTestScenario -eq 'duplicate-container') { $containers += $container }
     if ($args -contains 'deployment') {
-        return @{metadata=@{generation=1};spec=@{replicas=1;template=@{spec=@{containers=@($container)}}};status=@{observedGeneration=1;replicas=1;updatedReplicas=1;availableReplicas=1}} | ConvertTo-Json -Depth 12
+        $deployment = @{metadata=@{generation=1};spec=@{replicas=1;template=@{spec=@{containers=$containers}}};status=@{observedGeneration=1;replicas=1;updatedReplicas=1;availableReplicas=1}}
+        if ($name -eq 'bank-emulator' -and $global:releaseGuardTestScenario -eq 'rollout') { $deployment.status.updatedReplicas = 0 }
+        return $deployment | ConvertTo-Json -Depth 12
     }
     if ($global:releaseGuardTestScenario -eq 'old-pod' -and $name -eq 'bank-emulator') { $container.env += @{name='BANK_DECLINE_MERCHANTS';value='1-2'} }
-    return @{items=@(@{metadata=@{name="$name-pod"};spec=@{containers=@($container)};status=@{phase='Running';conditions=@(@{type='Ready';status='True'})}})} | ConvertTo-Json -Depth 12
+    $pod = @{metadata=@{name="$name-pod"};spec=@{containers=$containers};status=@{phase='Running';conditions=@(@{type='Ready';status='True'})}}
+    if ($name -eq 'bank-emulator' -and $global:releaseGuardTestScenario -eq 'terminating-pod') { $pod.metadata.deletionTimestamp = '2026-01-01T00:00:00Z' }
+    $items = @($pod)
+    if ($name -eq 'bank-emulator' -and $global:releaseGuardTestScenario -eq 'extra-pod') { $items += $pod }
+    return @{items=$items} | ConvertTo-Json -Depth 12
 }
 
 try {
     & $guard -CheckPods
-    foreach ($scenario in @('read-error','paused','bank','antifraud','failopen','old-pod','valuefrom')) {
-        $global:releaseGuardTestScenario = $scenario
-        $failed = $false
-        try { & $guard -CheckPods } catch { $failed = $true }
-        if (-not $failed) { throw "Guard accepted $scenario" }
+    $failures = [ordered]@{
+        'read-error' = 'Cannot read Kubernetes state'
+        'paused' = 'Argo CD reconciliation is paused'
+        'bank' = 'BANK_DECLINE_MERCHANTS is enabled'
+        'antifraud' = 'ANTIFRAUD_DENY_MERCHANTS is enabled'
+        'failopen' = 'Unexpected fail-open override'
+        'old-pod' = 'BANK_DECLINE_MERCHANTS is enabled'
+        'valuefrom' = 'Cannot verify BANK_DECLINE_MERCHANTS'
+        'envfrom' = 'Cannot verify environment of bank-emulator while envFrom is configured'
+        'duplicate-env' = 'Duplicate environment variable BANK_DECLINE_MERCHANTS'
+        'rollout' = 'Deployment bank-emulator has not fully rolled out'
+        'extra-pod' = 'Deployment bank-emulator has unexpected Pods'
+        'terminating-pod' = 'Pod bank-emulator-pod is not ready'
+        'missing-container' = 'Expected exactly one container named bank-emulator'
+        'duplicate-container' = 'Expected exactly one container named bank-emulator'
     }
+    foreach ($scenario in $failures.Keys) {
+        $global:releaseGuardTestScenario = $scenario
+        $errorText = ''
+        try { & $guard -CheckPods } catch { $errorText = $_.Exception.Message }
+        if (-not $errorText.Contains($failures[$scenario])) { throw "Guard scenario ${scenario}: expected '$($failures[$scenario])', got '$errorText'" }
+    }
+    $global:releaseGuardTestScenario = 'sidecar'
+    & $guard -CheckPods
     $global:releaseGuardTestScenario = 'failopen'
     & $guard -CheckPods -ExpectedFailOpen '0'
     Write-Host 'Release guard scenarios passed.'
