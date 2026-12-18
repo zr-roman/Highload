@@ -124,6 +124,7 @@ public sealed class HistoryVerification(NpgsqlDataSource postgres, HistoryStore 
                     missing++;
                     if (missingSample.Count < SampleSize)
                         missingSample.Add(id.ToString());
+
                     continue;
                 }
 
@@ -183,6 +184,7 @@ public sealed class HistoryVerification(NpgsqlDataSource postgres, HistoryStore 
                 }
 
                 orphans++;
+
                 if (orphanSample.Count < SampleSize)
                     orphanSample.Add(id.ToString());
             }

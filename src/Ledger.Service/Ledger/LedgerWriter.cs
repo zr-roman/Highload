@@ -43,13 +43,13 @@ public sealed class LedgerWriter(NpgsqlDataSource dataSource)
         SELECT count(*) FROM fresh
         """;
 
-    public async Task<int> WriteBatchAsync(
-        int partition, IReadOnlyList<PaymentCaptured> payments, CancellationToken cancellationToken)
+    public async Task<int> WriteBatchAsync(int partition, IReadOnlyList<PaymentCaptured> payments, CancellationToken cancellationToken)
     {
         var ids = new Guid[payments.Count];
         var merchants = new long[payments.Count];
         var amounts = new long[payments.Count];
         var fees = new long[payments.Count];
+
         for (var i = 0; i < payments.Count; i++)
         {
             ids[i] = payments[i].PaymentId;

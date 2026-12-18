@@ -59,6 +59,7 @@ public sealed class HistoryMetrics
         var outcome = new KeyValuePair<string, object?>("outcome", pageSize.HasValue ? "success" : "error");
         _readRequests.Add(1, outcome);
         _readDuration.Record(duration.TotalMilliseconds, outcome);
+
         if (pageSize is { } count)
             _readPageSize.Record(count);
     }

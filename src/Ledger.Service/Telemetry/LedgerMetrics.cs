@@ -68,6 +68,7 @@ public sealed class LedgerMetrics
     public void PaymentsWritten(int partition, IReadOnlyList<PaymentCaptured> payments, DateTimeOffset writtenAt)
     {
         var tag = new KeyValuePair<string, object?>("partition", partition); // boxed once per batch, not per payment
+
         foreach (var payment in payments)
             _paymentDelay.Record((writtenAt - payment.CapturedAt).TotalMilliseconds, tag);
     }

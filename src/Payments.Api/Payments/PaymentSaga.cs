@@ -116,6 +116,7 @@ public sealed class PaymentSaga(
     {
         var check = await antifraud.CheckAsync(authorized, cancellationToken);
         metrics.AntifraudDecision(check.Outcome, path);
+
         if (BenchDiagnostics.Enabled)
         {
             BenchDiagnostics.Record($"{path}{check.Outcome}");
