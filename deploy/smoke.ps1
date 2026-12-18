@@ -160,15 +160,21 @@ function Check-LedgerFinalPayments([string]$declinedId, [string]$voidedId) {
         if ($LASTEXITCODE -ne 0) { throw 'Smoke: cannot inspect Ledger Kafka offsets.' }
         $current = @{}
         foreach ($line in $lines) {
-            if ($line -match '^\s*\S+\s+payments\.captured\s+(\d+)\s+(\d+)\s+(\d+)\s+') {
+            if ($line -match '^\s*ledger\s+payments\.captured\s+(\d+)\s+(\d+|-)\s+(\d+|-)\s+') {
                 $partition = [int]$Matches[1]
-                $current[$partition] = [long]$Matches[2]
+                if ($current.ContainsKey($partition)) { throw 'Smoke: duplicate Ledger Kafka partition.' }
+                $current[$partition] = if ($Matches[2] -eq '-') { $null } else { [long]$Matches[2] }
             }
         }
-        $ready = $current.Count -eq $targets.Count
+        # A successful command with no group rows is not evidence of a healthy group.
+        $ready = $true
+        $observedTarget = $false
         foreach ($partition in $targets.Keys) {
-            if (-not $current.ContainsKey($partition) -or $current[$partition] -lt $targets[$partition]) { $ready = $false }
+            if ($current.ContainsKey($partition)) { $observedTarget = $true }
+            if ($targets[$partition] -gt 0 -and (-not $current.ContainsKey($partition) -or
+                $null -eq $current[$partition] -or $current[$partition] -lt $targets[$partition])) { $ready = $false }
         }
+        if (-not $observedTarget) { $ready = $false }
         if ($ready) { break }
         Start-Sleep -Seconds 1
     } while ((Get-Date) -lt $deadline)

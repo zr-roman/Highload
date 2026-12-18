@@ -3,8 +3,16 @@ $ErrorActionPreference = 'Stop'
 $global:smokeKafkaScenario = 'ok'
 function global:kubectl {
     $global:LASTEXITCODE = 0
-    if ($args -contains '/opt/kafka/bin/kafka-get-offsets.sh') { return @('payments.captured:0:10','payments.captured:1:20') }
+    if ($args -contains '/opt/kafka/bin/kafka-get-offsets.sh') {
+        if ($global:smokeKafkaScenario -in @('empty-partition','empty-missing','empty-group')) { return @('payments.captured:0:10','payments.captured:1:0') }
+        return @('payments.captured:0:10','payments.captured:1:20')
+    }
     if ($args -contains '/opt/kafka/bin/kafka-consumer-groups.sh') {
+        if ($global:smokeKafkaScenario -eq 'command-error') { $global:LASTEXITCODE = 1; return }
+        if ($global:smokeKafkaScenario -eq 'empty-group') { return 'GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET' }
+        if ($global:smokeKafkaScenario -eq 'empty-partition') { return @('ledger payments.captured 0 10 10 0 member host client', 'ledger payments.captured 1 - 0 - member host client') }
+        if ($global:smokeKafkaScenario -eq 'empty-missing') { return 'ledger payments.captured 0 10 10 0 member host client' }
+        if ($global:smokeKafkaScenario -eq 'nonempty-uncommitted') { return @('ledger payments.captured 0 10 10 0 member host client', 'ledger payments.captured 1 - 20 - member host client') }
         if ($global:smokeKafkaScenario -eq 'missing-partition') { return 'ledger payments.captured 0 10 10 0 member host client' }
         return @('ledger payments.captured 0 10 10 0 member host client', 'ledger payments.captured 1 20 20 0 member host client')
     }
@@ -159,7 +167,12 @@ try {
     if ($state.activeSubscriptions -ne 0 -or $state.activeSecrets -ne 0 -or $state.totalSubscriptions -ne 3) {
         throw "Smoke did not clean up all test subscriptions and secrets: $($state | ConvertTo-Json -Compress)"
     }
-    foreach ($scenario in @('missing-partition')) {
+    foreach ($scenario in @('empty-partition','empty-missing')) {
+        Invoke-RestMethod "$url/test-reset" | Out-Null
+        $global:smokeKafkaScenario = $scenario
+        & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Webhook -WebhookApiUrl $url -WebhookSinkUrl $url -BankUrl $url -WebhookPreflight { } -LedgerSeconds 0
+    }
+    foreach ($scenario in @('missing-partition','nonempty-uncommitted','empty-group','command-error')) {
         Invoke-RestMethod "$url/test-reset" | Out-Null
         $global:smokeKafkaScenario = $scenario
         $failed = $false
