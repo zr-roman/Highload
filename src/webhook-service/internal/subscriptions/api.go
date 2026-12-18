@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -18,6 +20,27 @@ import (
 	"webhook-service/internal/apiresponse"
 	"webhook-service/internal/database"
 )
+
+// Validation diagnostics use fixed categories: resolver errors may contain sensitive hostnames.
+func validationErrorClass(err error) string {
+	var networkError net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &networkError) && networkError.Timeout():
+		return "timeout"
+	case errors.Is(err, address.ErrBlockedAddress):
+		return "blocked_address"
+	case errors.Is(err, address.ErrInvalidAddress):
+		return "invalid_address"
+	case errors.Is(err, address.ErrDNS):
+		return "dns"
+	default:
+		return "unknown"
+	}
+}
 
 func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 	merchantID := func(r *http.Request) (int64, error) {
@@ -49,6 +72,7 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		if err = policy.Validate(ctx, body.URL); err != nil {
+			slog.Warn("webhook subscription address validation failed", "error_class", validationErrorClass(err))
 			apiresponse.Error(w, "invalid receiver URL", 400)
 			return
 		}
