@@ -216,11 +216,11 @@ if ($Webhook) {
             @('antifraud', 'ANTIFRAUD_DENY_MERCHANTS', '9900000000-9999999999'),
             @('payments-api', 'Antifraud__FailOpenBelowAmount', '0')
         )) {
-            $deployment = kubectl -n highload get deployment $item[0] -o json | ConvertFrom-Json
+            $deployment = kubectl -n $Namespace get deployment $item[0] -o json | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0) { throw "Smoke: cannot inspect deployment $($item[0])." }
             $setting = @($deployment.spec.template.spec.containers[0].env | Where-Object name -eq $item[1])
             if ($setting.Count -ne 1 -or $setting[0].value -ne $item[2]) { throw "Smoke: apply the webhook-smoke overlay and wait for rollout; $($item[1]) is not configured." }
-            kubectl -n highload rollout status "deployment/$($item[0])" --timeout=120s | Out-Null
+            kubectl -n $Namespace rollout status "deployment/$($item[0])" --timeout=120s | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Smoke: rollout of $($item[0]) is incomplete." }
         }
     }
@@ -275,7 +275,7 @@ foreach ($attempt in 1..3) {
 }
 if ($payment.Status -eq 202) {
     throw "Smoke: the payment is still $($payment.Json.status) (202): the bank or the antifraud did not answer in time. " +
-        "kubectl -n highload logs deploy/payments-api --since=2m"
+        "kubectl -n $Namespace logs deploy/payments-api --since=2m"
 }
 if ($payment.Status -ne 201 -or $payment.Json.status -ne "captured") {
     throw "Smoke: POST /payments answered $($payment.Status), want 201 captured: $($payment.Text)"
@@ -297,7 +297,7 @@ $deadline = (Get-Date).AddSeconds($LedgerSeconds)
 while (($now = Balance $MerchantId) -ne $want) {
     if ((Get-Date) -gt $deadline) {
         throw "Smoke: after $LedgerSeconds s the balance of merchant $MerchantId is $now, want $want ($before + $Amount - $fee): " +
-            "is the outbox relay or the Ledger stuck? kubectl -n highload logs deploy/ledger-service --since=2m"
+            "is the outbox relay or the Ledger stuck? kubectl -n $Namespace logs deploy/ledger-service --since=2m"
     }
     Start-Sleep -Milliseconds 500
 }
@@ -323,7 +323,7 @@ do {
 } while ((Get-Date) -lt $historyDeadline)
 if (-not $seen) {
     throw "Smoke: after $HistorySeconds s payment $id is not in the history of merchant $MerchantId (last answer $($page.Status)). " +
-        "Is History.Service behind? kubectl -n highload logs deploy/history-service --since=2m"
+        "Is History.Service behind? kubectl -n $Namespace logs deploy/history-service --since=2m"
 }
 Ok ("the history has it, {0:N1} s after the Ledger step" -f ($clock.Elapsed - $historyStarted).TotalSeconds)
 
@@ -356,7 +356,7 @@ if ($Webhook) {
     }
     if ($voided.Status -eq 202) {
         throw "Smoke: the voided test payment is still $($voided.Json.status) (202): the bank or the antifraud did not answer in time. " +
-            "kubectl -n highload logs deploy/payments-api --since=2m"
+            "kubectl -n $Namespace logs deploy/payments-api --since=2m"
     }
     if ($voided.Status -ne 201 -or $voided.Json.status -ne "voided") {
         throw "Smoke: the voided test payment answered $($voided.Status) $($voided.Json.status), want 201 voided: $($voided.Text)"

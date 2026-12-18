@@ -1,8 +1,25 @@
 # Exercise the webhook smoke flow with an isolated local HTTP stub; no cluster or real payment is used.
 $ErrorActionPreference = 'Stop'
 $global:smokeKafkaScenario = 'ok'
+$global:smokeExpectedNamespace = $null
+$global:smokeKubectlCalls = [System.Collections.Generic.List[string]]::new()
 function global:kubectl {
     $global:LASTEXITCODE = 0
+    if ($global:smokeExpectedNamespace) {
+        if ($args[0] -ne '-n' -or $args[1] -ne $global:smokeExpectedNamespace) { throw "Unexpected kubectl namespace: $($args -join ' ')" }
+        $global:smokeKubectlCalls.Add(($args -join ' '))
+    }
+    if ($args -contains 'deployment') {
+        $name = $args[[array]::IndexOf($args, 'deployment') + 1]
+        $envs = switch ($name) {
+            'bank-emulator' { @(@{name='BANK_DECLINE_MERCHANTS';value='9800000000-9899999999'}) }
+            'antifraud' { @(@{name='ANTIFRAUD_DENY_MERCHANTS';value='9900000000-9999999999'}) }
+            'payments-api' { @(@{name='Antifraud__FailOpenBelowAmount';value='0'}) }
+            default { $global:LASTEXITCODE = 1; return }
+        }
+        return @{spec=@{template=@{spec=@{containers=@(@{env=@($envs)})}}}} | ConvertTo-Json -Depth 10 -Compress
+    }
+    if ($args -contains 'rollout') { return }
     if ($args -contains '/opt/kafka/bin/kafka-get-offsets.sh') {
         if ($global:smokeKafkaScenario -in @('empty-partition','empty-missing','empty-group')) { return @('payments.captured:0:10','payments.captured:1:0') }
         return @('payments.captured:0:10','payments.captured:1:20')
@@ -34,6 +51,7 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
     Write-Output 'ready'
     $paid = $false
     $failPayments = $false
+    $pendingPayments = $false
     $failBankVoid = $false
     $capturedId = '00000000-0000-4000-8000-000000000001'
     $declinedId = '00000000-0000-4000-8000-000000000002'
@@ -65,6 +83,7 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
         elseif ($path -eq '/test-reset') {
             $paid = $false
             $failPayments = $false
+            $pendingPayments = $false
             $failBankVoid = $false
             $capturedMerchant = 0
             $subscriptions.Clear()
@@ -75,6 +94,7 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
         elseif ($path -eq '/test-fail') {
             $failPayments = $true
         }
+        elseif ($path -eq '/test-pending') { $pendingPayments = $true }
         elseif ($path -eq '/test-fail-bank-void') { $failBankVoid = $true }
         elseif ($path -match '^/merchants/(\d+)/webhook$' -and $method -eq 'GET') { $status = 404 }
         elseif ($path -match '^/merchants/(\d+)/webhook$' -and $method -eq 'PUT') {
@@ -105,6 +125,7 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
                 $status = 500
                 $body = '{"error":"injected failure"}'
             }
+            elseif ($pendingPayments) { $status = 202; $body = '{"status":"created"}' }
             elseif ($merchant -ge 9800000000 -and $merchant -le 9899999999) {
                 $status = 201
                 $body = @{ id=$declinedId; status='declined' } | ConvertTo-Json -Compress
@@ -162,6 +183,20 @@ try {
     $rejected = $false
     try { & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -Webhook -WebhookCaptured } catch { $rejected = $true }
     if (-not $rejected) { throw 'Smoke accepted both webhook modes.' }
+    $global:smokeExpectedNamespace = 'alternate-test'
+    $global:smokeKubectlCalls.Clear()
+    & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Webhook -WebhookApiUrl $url -WebhookSinkUrl $url -BankUrl $url -Namespace $global:smokeExpectedNamespace
+    foreach ($expected in @('get deployment bank-emulator', 'get deployment antifraud', 'get deployment payments-api', 'rollout status deployment/bank-emulator', 'rollout status deployment/antifraud', 'rollout status deployment/payments-api', 'kafka-get-offsets.sh', 'kafka-consumer-groups.sh', 'get cluster', 'psql')) {
+        if (-not @($global:smokeKubectlCalls | Where-Object { $_.Contains($expected) }).Count) { throw "Missing kubectl call: $expected" }
+    }
+    $global:smokeExpectedNamespace = $null
+    Invoke-RestMethod "$url/test-reset" | Out-Null
+    Invoke-RestMethod "$url/test-pending" | Out-Null
+    $errorText = ''
+    try { & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Namespace 'alternate-test' }
+    catch { $errorText = $_.Exception.Message }
+    if ($errorText -notmatch 'kubectl -n alternate-test logs deploy/payments-api') { throw "Incorrect namespace in diagnostic: $errorText" }
+    Invoke-RestMethod "$url/test-reset" | Out-Null
     & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Webhook -WebhookApiUrl $url -WebhookSinkUrl $url -BankUrl $url -WebhookPreflight { }
     $state = Invoke-RestMethod "$url/test-state"
     if ($state.activeSubscriptions -ne 0 -or $state.activeSecrets -ne 0 -or $state.totalSubscriptions -ne 3) {
