@@ -53,6 +53,13 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
     $failPayments = $false
     $pendingPayments = $false
     $failBankVoid = $false
+    $subscriptionMode = ''
+    $retryVoid = $false
+    $voidKeys = [System.Collections.Generic.List[string]]::new()
+    $declineObserved = $false
+    $retriedBeforeObserved = $false
+    $deleteCount = 0
+    $retryDeclinedId = '00000000-0000-4000-8000-000000000004'
     $capturedId = '00000000-0000-4000-8000-000000000001'
     $declinedId = '00000000-0000-4000-8000-000000000002'
     $voidedId = '00000000-0000-4000-8000-000000000003'
@@ -78,6 +85,10 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
                 activeSubscriptions = $subscriptions.Count
                 activeSecrets = $secrets.Count
                 totalSubscriptions = $totalSubscriptions
+                deleteCount = $deleteCount
+                voidKeys = @($voidKeys.ToArray())
+                declineObserved = $declineObserved
+                retriedBeforeObserved = $retriedBeforeObserved
             } | ConvertTo-Json -Compress
         }
         elseif ($path -eq '/test-reset') {
@@ -85,6 +96,12 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
             $failPayments = $false
             $pendingPayments = $false
             $failBankVoid = $false
+            $subscriptionMode = ''
+            $retryVoid = $false
+            $voidKeys.Clear()
+            $declineObserved = $false
+            $retriedBeforeObserved = $false
+            $deleteCount = 0
             $capturedMerchant = 0
             $subscriptions.Clear()
             $secrets.Clear()
@@ -96,15 +113,33 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
         }
         elseif ($path -eq '/test-pending') { $pendingPayments = $true }
         elseif ($path -eq '/test-fail-bank-void') { $failBankVoid = $true }
+        elseif ($path -eq '/test-conflict') { $subscriptionMode = 'conflict' }
+        elseif ($path -eq '/test-lost-put') { $subscriptionMode = 'lost' }
+        elseif ($path -eq '/test-retry-void') { $retryVoid = $true }
         elseif ($path -match '^/merchants/(\d+)/webhook$' -and $method -eq 'GET') { $status = 404 }
         elseif ($path -match '^/merchants/(\d+)/webhook$' -and $method -eq 'PUT') {
+            if ($ctx.Request.Headers['If-None-Match'] -ne '*') { $status = 400; $body = '{"error":"missing precondition"}' }
+            elseif ($subscriptionMode -eq 'conflict') {
+                $subscriptions[[long]$Matches[1]] = $true
+                $status = 412
+                $body = '{"error":"subscription already exists"}'
+            }
+            elseif ($subscriptionMode -eq 'lost') {
+                $subscriptions[[long]$Matches[1]] = $true
+                $totalSubscriptions++
+                $ctx.Response.Abort()
+                continue
+            }
+            else {
             $status = 201
             $body = '{"secret":"test-secret"}'
             $subscriptions[[long]$Matches[1]] = $true
             $totalSubscriptions++
+            }
         }
         elseif ($path -match '^/merchants/(\d+)/webhook$' -and $method -eq 'DELETE') {
             $status = 204
+            $deleteCount++
             $subscriptions.Remove([long]$Matches[1])
         }
         elseif ($path -match '^/__test__/secrets/(\d+)$' -and $method -eq 'PUT') {
@@ -133,8 +168,15 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
             }
             elseif ($merchant -ge 9900000000 -and $merchant -le 9999999999) {
                 $status = 201
+                $voidKeys.Add([string]$ctx.Request.Headers['Idempotency-Key'])
+                if ($retryVoid -and $voidKeys.Count -eq 1) {
+                    $body = @{ id=$retryDeclinedId; status='declined' } | ConvertTo-Json -Compress
+                    $events["evt_$retryDeclinedId"] = @{ id="evt_$retryDeclinedId"; body=@{ type='payment.declined'; data=@{ paymentId=$retryDeclinedId; status='declined' } } }
+                } else {
+                if ($retryVoid -and -not $declineObserved) { $retriedBeforeObserved = $true }
                 $body = @{ id=$voidedId; status='voided' } | ConvertTo-Json -Compress
                 $events["evt_$voidedId"] = @{ id="evt_$voidedId"; body=@{ type='payment.voided'; data=@{ paymentId=$voidedId; status='voided' } } }
+                }
             }
             else {
                 $status = if ($paid) { 200 } else { 201 }
@@ -151,7 +193,10 @@ $job = Start-Job -ArgumentList $port -ScriptBlock {
             else { $body = @{ paymentId=$voidedId; status='voided'; voidedAt='2026-01-01T00:00:00Z'; authorizationCode='123456' } | ConvertTo-Json -Compress }
         }
         elseif ($path -match '^/history/merchants/') { $body = @{ items=@(@{ id=$capturedId }) } | ConvertTo-Json -Depth 5 -Compress }
-        elseif ($path -eq '/received') { $body = @{ attempts=$events.Count; events=@($events.Values) } | ConvertTo-Json -Depth 8 -Compress }
+        elseif ($path -eq '/received') {
+            if ($events.ContainsKey("evt_$retryDeclinedId")) { $declineObserved = $true }
+            $body = @{ attempts=$events.Count; events=@($events.Values) } | ConvertTo-Json -Depth 8 -Compress
+        }
         else { $status = 404 }
         $ctx.Response.StatusCode = $status
         if ($status -ne 204) {
@@ -174,6 +219,34 @@ try {
     }
     if (-not $ready) { throw 'HTTP stub did not start' }
     Write-Host 'HTTP stub is ready.'
+    foreach ($case in @('conflict','lost-put')) {
+        Invoke-RestMethod "$url/test-reset" | Out-Null
+        Invoke-RestMethod "$url/test-$case" | Out-Null
+        $errorText = ''
+        $warnings = @()
+        try {
+            & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -WebhookCaptured -WebhookApiUrl $url -WebhookSinkUrl $url 3>&1 | ForEach-Object { $warnings += $_ }
+        } catch { $errorText = $_.Exception.Message }
+        $state = Invoke-RestMethod "$url/test-state"
+        if ($state.activeSubscriptions -ne 1 -or $state.deleteCount -ne 0 -or $state.activeSecrets -ne 0) { throw "Unexpected cleanup for ${case}: $($state | ConvertTo-Json -Compress)" }
+        if ($case -eq 'conflict' -and $errorText -notmatch 'got 412') { throw "Expected 412 failure: $errorText" }
+        if ($case -eq 'lost-put' -and (-not $errorText -or $state.totalSubscriptions -ne 1)) { throw "Lost PUT was not reported: $errorText" }
+        if ($case -eq 'lost-put' -and -not @($warnings | Where-Object { $_ -is [System.Management.Automation.WarningRecord] -and $_.Message -match 'ownership=unknown' }).Count) { throw 'Missing warning about uncertain subscription ownership.' }
+    }
+    Invoke-RestMethod "$url/test-reset" | Out-Null
+    $warnings = @(& (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -WebhookCaptured -WebhookApiUrl $url -WebhookSinkUrl $url 3>&1)
+    if (-not @($warnings | Where-Object { $_ -is [System.Management.Automation.WarningRecord] -and $_.Message -match 'not demonstrably external HTTPS' }).Count) { throw 'Missing warning for HTTP receiver.' }
+    Invoke-RestMethod "$url/test-reset" | Out-Null
+    $messages = @(& (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -WebhookCaptured -WebhookApiUrl $url -WebhookSinkUrl $url -WebhookReceiverUrl 'https://receiver.example/webhook' 6>&1)
+    if (-not @($messages | Where-Object { "$_" -match 'public connectivity is confirmed only by successful delivery from the cluster' }).Count) { throw 'Missing qualified HTTPS diagnostic.' }
+    Invoke-RestMethod "$url/test-reset" | Out-Null
+    Invoke-RestMethod "$url/test-retry-void" | Out-Null
+    & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -Webhook -WebhookApiUrl $url -WebhookSinkUrl $url -BankUrl $url -WebhookPreflight { }
+    $state = Invoke-RestMethod "$url/test-state"
+    if ($state.voidKeys.Count -ne 2 -or -not $state.voidKeys[0] -or -not $state.voidKeys[1] -or $state.voidKeys[0] -eq $state.voidKeys[1] -or -not $state.declineObserved -or $state.retriedBeforeObserved -or $state.activeSubscriptions -ne 0 -or $state.activeSecrets -ne 0) {
+        throw "Void retry did not observe declined, use distinct keys and clean up: $($state | ConvertTo-Json -Compress)"
+    }
+    Invoke-RestMethod "$url/test-reset" | Out-Null
     & (Join-Path $PSScriptRoot '../deploy/smoke.ps1') -BaseUrl $url -WebhookCaptured -WebhookApiUrl $url -WebhookSinkUrl $url -WebhookPreflight { throw 'captured mode must not use overlay preflight' } -WebhookLedgerCheck { throw 'captured mode must not check final payments' }
     $state = Invoke-RestMethod "$url/test-state"
     if ($state.activeSubscriptions -ne 0 -or $state.activeSecrets -ne 0 -or $state.totalSubscriptions -ne 1) {
