@@ -41,9 +41,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	migrationCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	err = database.Apply(migrationCtx, cfg.DatabaseURL)
-	cancel()
+	err = applySchemaWithRetry(ctx, func(attemptCtx context.Context) error { return database.Apply(attemptCtx, cfg.DatabaseURL) }, sleepContext, cfg.StartupDBWait, logger)
 	if err != nil {
 		logger.Error("webhook schema initialization failed", "error", err)
 		os.Exit(1)

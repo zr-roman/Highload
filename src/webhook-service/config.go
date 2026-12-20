@@ -28,6 +28,7 @@ type config struct {
 	Retention       time.Duration
 	CleanupInterval time.Duration
 	CleanupBatch    int
+	StartupDBWait   time.Duration
 }
 
 // configFromEnv validates the listener before the service starts.
@@ -128,7 +129,16 @@ func configFromEnv() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
-	return config{Addr: addr, MetricsAddr: metricsAddr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy, DeliveryWorkers: workers, DeliveryPoolMax: poolMax, APIPoolMax: apiPoolMax, DeliveryLease: lease, DeliveryPerURL: perURL, Retention: retention, CleanupInterval: interval, CleanupBatch: batch}, nil
+	// 0 keeps the old fail-fast start. The 2m cap is kept below the 150 s startupProbe in
+	// deploy/k8s/webhook-service.yaml; raising one means raising the other, or the probe kills the wait.
+	startupWait := time.Minute
+	if raw, ok := os.LookupEnv("WEBHOOK_STARTUP_DB_WAIT"); ok {
+		startupWait, err = time.ParseDuration(raw)
+		if err != nil || startupWait < 0 || startupWait > 2*time.Minute {
+			return config{}, fmt.Errorf("WEBHOOK_STARTUP_DB_WAIT must be between 0s and 2m")
+		}
+	}
+	return config{Addr: addr, MetricsAddr: metricsAddr, DatabaseURL: databaseURL, KafkaBrokers: kafkaBrokers, DeliveryURLs: deliveryURLs, DeliveryPolicy: policy, DeliveryWorkers: workers, DeliveryPoolMax: poolMax, APIPoolMax: apiPoolMax, DeliveryLease: lease, DeliveryPerURL: perURL, Retention: retention, CleanupInterval: interval, CleanupBatch: batch, StartupDBWait: startupWait}, nil
 }
 
 func durationEnv(name string, fallback, minimum time.Duration) (time.Duration, error) {

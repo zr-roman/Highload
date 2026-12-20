@@ -54,19 +54,24 @@ spec:
                 secretKeyRef:
                   name: pg-app
                   key: password
+            # Must stay below the startupProbe limit (150 s): change the two together.
+            - name: WEBHOOK_STARTUP_DB_WAIT
+              value: "60s"
           ports:
             - name: http
               containerPort: 5700
             - name: metrics
               containerPort: 5701
-          # The HTTP listener starts only after the database migration has succeeded.
+          # The HTTP listener starts only after the database migration has succeeded. The service waits for
+          # PostgreSQL at most WEBHOOK_STARTUP_DB_WAIT, attempts included (code caps it at 2m); 150 s is above
+          # that cap, so the probe never cuts the wait short. Change the two together.
           startupProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 2
             timeoutSeconds: 2
-            failureThreshold: 30
+            failureThreshold: 75
           readinessProbe:
             httpGet:
               path: /readyz
