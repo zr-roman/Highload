@@ -10,6 +10,8 @@ metadata:
   labels:
     app.kubernetes.io/name: history-backfill
 spec:
+  # A finished Job, its Pod and its log are removed after a week (failed or not): read the result before that.
+  ttlSecondsAfterFinished: 604800
   # One attempt: a failed verification is a result to read, not something to repeat six times.
   backoffLimit: 0
   template:

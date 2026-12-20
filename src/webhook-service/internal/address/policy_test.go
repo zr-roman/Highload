@@ -91,6 +91,34 @@ func Test_Dial_Rejects_Mixed_Public_And_Private_Answers(t *testing.T) {
 	}
 }
 
+func Test_DNS_Not_Found_Is_Told_Apart_From_Temporary_Failures(t *testing.T) {
+	const receiver = "https://receiver.example/webhook"
+	cases := []struct {
+		name     string
+		resolver Resolver
+		notFound bool
+	}{
+		{"name does not exist", errorResolver{&net.DNSError{Err: "no such host", IsNotFound: true}}, true},
+		{"name has no addresses", &fakeResolver{answers: [][]netip.Addr{{}}}, true},
+		{"temporary failure", errorResolver{&net.DNSError{Err: "server misbehaving", IsTemporary: true}}, false},
+		{"resolver timeout", errorResolver{&net.DNSError{Err: "i/o timeout", IsTimeout: true}}, false},
+		{"context deadline", errorResolver{context.DeadlineExceeded}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := New(nil)
+			p.Resolver = c.resolver
+			err := p.Validate(context.Background(), receiver)
+			if !errors.Is(err, ErrDNS) {
+				t.Fatalf("every resolution failure must stay ErrDNS: %v", err)
+			}
+			if got := errors.Is(err, ErrDNSNotFound); got != c.notFound {
+				t.Fatalf("ErrDNSNotFound = %v, want %v (%v)", got, c.notFound, err)
+			}
+		})
+	}
+}
+
 func TestAddressErrorCategories(t *testing.T) {
 	p := New(nil)
 	if err := p.Validate(context.Background(), "https://127.0.0.1/"); !errors.Is(err, ErrBlockedAddress) {

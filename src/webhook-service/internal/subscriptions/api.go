@@ -35,6 +35,8 @@ func validationErrorClass(err error) string {
 		return "blocked_address"
 	case errors.Is(err, address.ErrInvalidAddress):
 		return "invalid_address"
+	case errors.Is(err, address.ErrDNSNotFound):
+		return "dns_not_found"
 	case errors.Is(err, address.ErrDNS):
 		return "dns"
 	default:
@@ -73,6 +75,12 @@ func Register(mux *http.ServeMux, db *pgxpool.Pool, policy *address.Policy) {
 		defer cancel()
 		if err = policy.Validate(ctx, body.URL); err != nil {
 			slog.Warn("webhook subscription address validation failed", "error_class", validationErrorClass(err))
+			if errors.Is(err, address.ErrDNSNotFound) {
+				// The name does not exist: most likely a typo, so a client error. The hint covers a record that was
+				// created a moment ago and has not reached the resolver yet. 5xx is kept for what the client cannot fix.
+				apiresponse.Error(w, "receiver host name not found; if its DNS record was just created, retry later", http.StatusBadRequest)
+				return
+			}
 			if errors.Is(err, address.ErrDNS) {
 				apiresponse.Error(w, "receiver DNS resolution failed; retry later", http.StatusServiceUnavailable)
 				return

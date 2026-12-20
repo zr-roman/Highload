@@ -7,6 +7,8 @@ metadata:
   labels:
     app.kubernetes.io/name: history-backfill
 spec:
+  # A finished Job, its Pod and its log are removed after a week (failed or not): read the result before that.
+  ttlSecondsAfterFinished: 604800
   template:
     metadata:
       labels:

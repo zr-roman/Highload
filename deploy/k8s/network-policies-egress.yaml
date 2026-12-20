@@ -26,11 +26,13 @@ spec:
         - port: 53
           protocol: TCP
 ---
-# Payments.Api: its database, Kafka (the outbox relay), Redis (rate limits), the bank, antifraud, telemetry.
+# Webhook service: its database, Kafka (it reads payments.captured and payments.finalized), the in-cluster test receiver
+# (webhook-sink) and the public internet, IPv4 only and port 443 only: that is where the merchants' HTTPS receivers are.
+# The application checks every address again when it connects, so this block is the second line of defence.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: egress-webhook-postgres
+  name: egress-webhook-service
 spec:
   podSelector:
     matchLabels:
@@ -83,6 +85,7 @@ spec:
         - protocol: TCP
           port: 443
 ---
+# Payments.Api: its database, Kafka (the outbox relay), Redis (rate limits), the bank, antifraud, telemetry.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

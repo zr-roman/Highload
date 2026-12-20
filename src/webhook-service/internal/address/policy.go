@@ -45,7 +45,10 @@ type Resolver interface {
 var (
 	ErrInvalidAddress = errors.New("invalid receiver address")
 	ErrBlockedAddress = errors.New("receiver address is not public")
-	ErrDNS            = errors.New("cannot resolve receiver")
+	// ErrDNS is every failure to resolve the name. ErrDNSNotFound is the permanent-looking part of it: the name does
+	// not exist or has no addresses. A timeout or a temporary failure is ErrDNS only.
+	ErrDNS         = errors.New("cannot resolve receiver")
+	ErrDNSNotFound = errors.New("receiver name not found")
 )
 
 type Policy struct {
@@ -92,10 +95,14 @@ func (p *Policy) resolve(ctx context.Context, host string) ([]netip.Addr, error)
 	}
 	addresses, err := p.Resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+			return nil, fmt.Errorf("%w: %w: %w", ErrDNS, ErrDNSNotFound, err)
+		}
 		return nil, fmt.Errorf("%w: %w", ErrDNS, err)
 	}
 	if len(addresses) == 0 {
-		return nil, ErrDNS
+		return nil, fmt.Errorf("%w: %w", ErrDNS, ErrDNSNotFound)
 	}
 	for _, ip := range addresses {
 		if !public(ip) {

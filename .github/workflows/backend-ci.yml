@@ -166,6 +166,8 @@ jobs:
           version: v2.5.0
           working-directory: src/webhook-service
       - run: go vet ./...
+      - name: Vet the tests behind the drill and load build tags
+        run: go vet -tags webhook_load,webhook_drill ./...
       - name: Run webhook tests without skips
         shell: bash
         run: |
