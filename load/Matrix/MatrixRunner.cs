@@ -7,10 +7,6 @@ namespace Matrix;
 /// <summary>The matrix from start to end: checks, the build, the stand, then the repeats one by one, with the table after each.</summary>
 public static class MatrixRunner
 {
-    // Recovery takes a payment after StaleAfter, in a pass every 10 s, 100 at a time: a queue a repeat left behind is
-    // gone within a minute or two unless the bank or the antifraud keeps failing it.
-    private static readonly TimeSpan QueueTimeout = TimeSpan.FromMinutes(5);
-
     public static async Task RunAsync(MatrixOptions options, CancellationToken ct)
     {
         var repository = FindRepository();
@@ -20,18 +16,20 @@ public static class MatrixRunner
         var reports = Path.Combine(repository, "load", "reports", $"matrix-{DateTime.Now:yyyyMMdd-HHmmss}");
         Directory.CreateDirectory(reports);
 
-        // The runs with the limiter first, then Payments.Api restarts without it. In each group the repeats go round
-        // the runs (1a 2a ... 1b 2b ...): a slow minute of the laptop then spreads over the runs instead of hitting one.
+        // The runs with the limiter first, then Payments.Api restarts without it; the same for each outcome of --outcomes.
+        // In each group the repeats go round the runs (1a 2a ... 1b 2b ...): a slow minute of the laptop then spreads
+        // over the runs instead of hitting one.
         var groups = options.SelectedRuns
-            .GroupBy(run => run.Limiter)
-            .OrderByDescending(group => group.Key)
+            .GroupBy(run => (run.Limiter, run.Outcome))
+            .OrderByDescending(group => group.Key.Limiter)
+            .ThenBy(group => group.Key.Outcome)
             .ToList();
 
         var repeats = groups.Sum(group => group.Count()) * options.Repeats;
 
-        // A repeat takes its load and about 40 s more: k6 starting and stopping, the catch-up and /invariants, which reads
-        // the whole ledger: 20-60 s with millions of payments in it.
-        var minutes = (repeats * (options.DurationSeconds + 40) + groups.Count * (options.WarmupSeconds + 30)) / 60.0;
+        // A repeat takes its background, its load, three waits for the counters of the commits and about 40 s more: k6 starting
+        // and stopping, the catch-up and /invariants, which reads the whole ledger: 20-60 s with millions of payments in it.
+        var minutes = (repeats * (options.BackgroundSeconds + options.DurationSeconds + 3 * CostMeter.SettleTime.TotalSeconds + 40) + groups.Count * (options.WarmupSeconds + 30)) / 60.0;
         Console.WriteLine($"{repeats} repeat{(repeats == 1 ? "" : "s")} of {options.DurationSeconds} s, about {Math.Ceiling(minutes)} min. Report: {reports}");
 
         var ignored = Environment.GetEnvironmentVariables().Keys.Cast<string>().Where(Processes.IsStandSetting).Order().ToList();
@@ -73,6 +71,14 @@ public static class MatrixRunner
 
         var backlog = new Backlog(payments, kafka, settings.LedgerGroup, stand.EnsureRunning);
         var table = new PaymentsTable(payments);
+        // A process of the stand that has died ends the wait at once: without Payments.Api nobody empties the queue.
+        var queue = new RecoveryWait(
+            token =>
+            {
+                stand.EnsureRunning();
+                return table.ReadQueueAsync(token);
+            },
+            TimeProvider.System);
         var k6 = new K6(Path.Combine(repository, "load", "payments.js"), reports, stand.PaymentsApiUrls);
         // /invariants reads every posting of the ledger, which takes a while on a big one.
         using var ledger = new HttpClient { BaseAddress = new Uri(Stand.LedgerUrl), Timeout = TimeSpan.FromMinutes(3) };
@@ -81,11 +87,17 @@ public static class MatrixRunner
 
         foreach (var group in groups)
         {
-            Console.WriteLine($"{(group == groups[0] ? "Starting the stand" : "Restarting Payments.Api")}, limiter {(group.Key ? "on" : "off")}" +
+            // The emulator of the bank restarted for another outcome has forgotten its decisions: recovery would finish
+            // the payments of the last group by the rules of this one.
+            if (group != groups[0])
+                await queue.EnsureEmptyAsync($"the restart for run {group.First().Name}", ct);
+
+            Console.WriteLine($"{(group == groups[0] ? "Starting the stand" : "Restarting Payments.Api")}, limiter {(group.Key.Limiter ? "on" : "off")}" +
+                (group.Key.Outcome == RunOutcome.Mix ? "" : $", every payment {group.Key.Outcome.ToString().ToLowerInvariant()}") +
                 (options.Instances > 1 ? $", {options.Instances} instances of Payments.Api" : "") +
                 (options.Ledgers > 1 ? $", {options.Ledgers} instances of Ledger" : "") +
                 (options.Antifraud ? $", the antifraud in a container with {options.Workers} processes" : ""));
-            await stand.StartAsync(limiter: group.Key, ct);
+            await stand.StartAsync(group.First(), ct);
             await backlog.WaitLedgerAssignedAsync(options.Ledgers, ct);
 
             // After the start: Payments.Api has applied schema.sql, so the table is there.
@@ -107,20 +119,39 @@ public static class MatrixRunner
             for (var repeat = 0; repeat < options.Repeats; repeat++)
                 foreach (var run in group)
                 {
-                    results.Add(await MeasureAsync(run, label: $"{run.Id}{(char)('a' + repeat)}"));
+                    results.Add(await MeasureAsync(run, run.Label(repeat)));
                     report.Write(results);
                 }
         }
 
-        Console.WriteLine($"Done: {report.Path}");
+        var invalid = results.Count(result => !result.Valid);
+        Console.WriteLine($"Done{(invalid > 0 ? $", {invalid} of {results.Count} repeats INVALID and out of the medians" : "")}: {report.Path}");
 
         async Task<RunResult> MeasureAsync(MatrixRun run, string label)
         {
             // Every run starts from a stand that has caught up with the load before it: the warm-up or the run before.
+            // The queue first: a payment that recovery finishes goes through the outbox and the ledger after that.
             Console.WriteLine($"Waiting for the stand to catch up before run {label}");
-            var start = await backlog.WaitCaughtUpAsync(ct);
+            await queue.EnsureEmptyAsync($"run {label}", ct);
+            await backlog.WaitCaughtUpAsync(ct);
             var ledgerMembers = await backlog.ReadLedgerAssignmentAsync(ct);
             var updatesBefore = await table.ReadUpdatesAsync(ct);
+
+            // The idle stand, sampled as under load: what it costs is taken off the price of the payments. After the wait
+            // neither the commits of the load before nor the JIT that finishes behind a warm-up are in it.
+            await Task.Delay(CostMeter.SettleTime, ct);
+            Console.WriteLine($"Background before run {label}, {options.BackgroundSeconds} s");
+            CostWindow background;
+            using (var idle = await CostMeter.StartAsync(payments, settings, ct))
+            {
+                await backlog.RecordAsync(Task.Delay(TimeSpan.FromSeconds(options.BackgroundSeconds), ct), csvPath: null, start: null, ct);
+                background = await idle.StopAsync(ct);
+            }
+
+            // A sample of its own, not the last of the background: that one is older by the wait of StopAsync, and the
+            // record of every repeat would begin with a gap of 12 s, hiding the real ones.
+            var start = await backlog.WaitCaughtUpAsync(ct);
+
             if (stand.Antifraud is { } antifraud)
             {
                 await AntifraudContainer.FlushAsync();
@@ -129,8 +160,10 @@ public static class MatrixRunner
 
             Console.WriteLine($"Run {label}: {run.Rate}/s, hot share {run.HotShare}, limiter {(run.Limiter ? "on" : "off")}, {options.DurationSeconds} s");
 
+            using var cost = await CostMeter.StartAsync(payments, settings, ct);
             using var stopLoad = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var load = k6.RunAsync(run, label, options.DurationSeconds, stopLoad.Token);
+            var busy = cost.BusyUntilAsync(load);
 
             // --redis-pause: in the middle of the load, so that there is load before the outage and after it.
             var pause = options.RedisPauseSeconds > 0
@@ -170,10 +203,11 @@ public static class MatrixRunner
 
             // The payments the repeat left in progress get their final status before the outcomes are read and the next
             // repeat starts. Those recovery finishes write the outbox once more: the stand catches up with them too.
-            var queueEmpty = await table.WaitQueueEmptyAsync(QueueTimeout, ct);
-            if (queueEmpty is null)
-                Console.WriteLine($"  The queue of recovery is not empty {QueueTimeout.TotalMinutes:0} min after the load: the outcomes count the payments in it as in progress");
+            // A queue that is not empty in time makes the repeat invalid (RepeatFlaw); the next one waits for it further.
+            var queueWait = await queue.WaitAfterLoadAsync(ct);
             await backlog.WaitCaughtUpAsync(ct);
+            // Before the outcomes: they are a scan of payments, and the scan is not a price of the payments.
+            var loadCost = await cost.StopAsync(ct);
             var outcomes = await table.ReadOutcomesAsync(k6Result.Started, k6Result.Finished, settings.StaleAfter, K6.HotMerchant, ct);
 
             var check = await CheckLedgerAsync(label);
@@ -199,16 +233,18 @@ public static class MatrixRunner
                 HotShare: UpdateCounts.HotShare(updatesBefore, updatesAfter),
                 StaleSearch: staleSearch,
                 Outcomes: outcomes,
-                QueueEmptySeconds: queueEmpty is { } empty ? Math.Max(0, (empty - k6Result.Finished).TotalSeconds) : null,
+                Queue: queueWait,
                 Antifraud: stand.Antifraud is null ? null : stand.AntifraudEvents(k6Result.Started, k6Result.Finished),
-                AntifraudCores: antifraudCores);
+                AntifraudCores: antifraudCores,
+                Cost: new PaymentCost(background, loadCost, await busy, outcomes.Final));
+            result.Cost.WriteCsv(Path.Combine(reports, $"run-{label}-cpu.csv"));
             if (result.Antifraud is { } af)
             {
                 var summary = new
                 {
                     run.Rate, options.Grpc, options.GrpcChannels, result.AntifraudCores,
                     result.K6.P99Other, result.K6.Dropped, result.K6.CrossedThresholds,
-                    Invariants = result.Ledger?.Ok, result.Outcomes.Made, af.FailOpen,
+                    result.Valid, Invariants = result.Ledger?.Ok, result.Outcomes.Made, af.FailOpen,
                     OverLimit = result.OverLimit(settings), result.LimiterOutages,
                 };
                 await File.WriteAllTextAsync(Path.Combine(reports, $"run-{label}-summary.json"),
@@ -239,7 +275,11 @@ public static class MatrixRunner
 
     private static string Describe(RunResult result, StandSettings settings)
     {
-        var line = $"  p99 other {result.K6.P99Other:0} ms, 202 other {result.K6.Other202Share:0.#%}";
+        var cost = result.Cost;
+        var line = $"  sent {result.SentPerSecond:0}/s of {result.Run.Rate}, final {result.FinalPerSecond:0}/s; " +
+            $"per payment: Postgres {Ms(PaymentCost.Postgres)}, Payments.Api {Ms(PaymentCost.PaymentsApi)}, Ledger {Ms(PaymentCost.Ledger)}, " +
+            $"k6 {Ms(PaymentCost.K6)}, commits {(cost.PaymentsCommits is { } commits ? $"{commits:0.00}" : "unknown")}; processors busy {(cost.BusyShare is { } busy ? $"{busy:0%}" : "unknown")}\n" +
+            $"  p99 other {result.K6.P99Other:0} ms, 202 other {result.K6.Other202Share:0.#%}";
         if (result.Run.HasHotMerchant)
         {
             line += $", hot 201 {result.K6.P99Hot201:0} ms, 202 hot {result.K6.Hot202Share:0.#%}; hot accepted {(double)result.HotAccepted / result.DurationSeconds:0}/s";
@@ -264,7 +304,10 @@ public static class MatrixRunner
             $"; dropped {result.K6.Dropped}; outbox max {result.Backlog.OutboxMaxAgeSeconds:0.0} s; lag max {result.Backlog.LagMax.Max()}" +
             $"; caught up in {result.Backlog.CaughtUpSeconds:0} s; samples at most {result.Backlog.LongestGapSeconds:0} s apart" +
             $"; thresholds {(result.K6.CrossedThresholds.Count == 0 ? "ok" : "CROSSED")}" +
-            (result.Ledger is { } check ? $"; invariants {(check.Ok ? "ok" : "BROKEN")} in {check.Took.TotalSeconds:0} s" : "; invariants not checked");
+            (result.Ledger is { } check ? $"; invariants {(check.Ok ? "ok" : "BROKEN")} in {check.Took.TotalSeconds:0} s" : "; invariants not checked") +
+            string.Concat(result.Flaws.Select(flaw => $"\n  INVALID, out of the medians: {flaw.Log}"));
+
+        string Ms(string process) => cost.Milliseconds(process) is { } ms ? $"{ms:0.00} ms" : "unknown";
     }
 
     private static IAdminClient KafkaClient(StandSettings settings) =>

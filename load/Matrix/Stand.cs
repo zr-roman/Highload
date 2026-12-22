@@ -41,6 +41,7 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
     private readonly List<DateTimeOffset> circuitOpened = [];
     private readonly List<DateTimeOffset> recoveryPaused = [];
     private LoggedProcess? bank;
+    private RunOutcome bankOutcome;
     private List<LoggedProcess> ledgers = [];
     private List<LoggedProcess> paymentsApis = [];
 
@@ -83,15 +84,28 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
     }
 
     /// <summary>
-    /// Starts the emulator and the ledgers if they are not running yet, and Payments.Api with the limiter on or off.
-    /// A running Payments.Api is restarted: the setting is an environment variable, and a process reads those at its start.
+    /// Starts the ledgers if they are not running yet, the emulator if it is not or has to decide otherwise, and Payments.Api
+    /// with the limiter and the outcome of <paramref name="run"/>. A running Payments.Api is restarted: the settings are
+    /// environment variables, and a process reads those at its start.
     /// </summary>
-    public async Task StartAsync(bool limiter, CancellationToken ct)
+    public async Task StartAsync(MatrixRun run, CancellationToken ct)
     {
-        // --bank-fails-hot: the bank fails the hot merchant alone.
-        var bankSettings = options.BankFailsHot ? new Dictionary<string, string> { ["BANK_ERROR_MERCHANT"] = $"{K6.HotMerchant}" } : null;
+        // Before the bank: a Payments.Api left without it would only fill its log.
+        foreach (var instance in paymentsApis)
+            instance.Dispose();
+        paymentsApis = [];
+
+        // The runner waits for the queue of recovery to empty first, so no payment needs the decisions the emulator forgets.
+        if (bank is not null && bankOutcome != run.Outcome)
+        {
+            bank.Dispose();
+            bank = null;
+        }
+
+        bankOutcome = run.Outcome;
         bank ??= new LoggedProcess("Bank emulator",
-            Processes.Info("go", ["run", "."], Path.Combine(repository, "src", "bank-emulator"), bankSettings), Log("bank-emulator.log"));
+            Processes.Info("go", ["run", "."], Path.Combine(repository, "src", "bank-emulator"), BankSettings(run.Outcome)),
+            Log($"bank-emulator{run.LogSuffix}.log"));
 
         if (ledgers.Count == 0)
             ledgers = LedgerUrls.Select(StartLedger).ToList();
@@ -101,10 +115,7 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
         if (Antifraud is { Started: false })
             await Antifraud.StartAsync(ct);
 
-        foreach (var instance in paymentsApis)
-            instance.Dispose();
-
-        paymentsApis = PaymentsApiUrls.Select((url, instance) => StartPaymentsApi(limiter, instance, url)).ToList();
+        paymentsApis = PaymentsApiUrls.Select((url, instance) => StartPaymentsApi(run, instance, url)).ToList();
 
         await Task.WhenAll([
             WaitHealthyAsync(bank, $"{BankUrl}/healthz", ct),
@@ -187,16 +198,35 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
         Antifraud?.Dispose();
     }
 
-    private LoggedProcess StartPaymentsApi(bool limiter, int instance, string url)
+    private Dictionary<string, string> BankSettings(RunOutcome outcome)
+    {
+        var settings = new Dictionary<string, string>();
+
+        // --bank-fails-hot: the bank fails the hot merchant alone.
+        if (options.BankFailsHot)
+            settings["BANK_ERROR_MERCHANT"] = $"{K6.HotMerchant}";
+
+        // --outcomes: every payment declined, or none. A mix keeps the default of the emulator.
+        if (outcome != RunOutcome.Mix)
+            settings["BANK_DECLINE_PERCENT"] = outcome == RunOutcome.Declined ? "100" : "0";
+
+        return settings;
+    }
+
+    private LoggedProcess StartPaymentsApi(MatrixRun run, int instance, string url)
     {
         // Set either way: a value left in the shell is not passed on (Processes.IsStandSetting).
         var settings = new Dictionary<string, string>(ServiceSettings)
         {
-            ["RateLimiting__Merchant__Enabled"] = limiter ? "true" : "false",
+            ["RateLimiting__Merchant__Enabled"] = run.Limiter ? "true" : "false",
             // Without --antifraud it decides in the process: the matrix measures the way of a payment and stays comparable
             // with the matrices before the saga. With it, the service of the container: the cost of the check in the way.
             ["Antifraud__Mode"] = Antifraud is null ? "Fake" : options.Grpc ? "Grpc" : "Http",
         };
+
+        // --outcomes voided: the fake antifraud denies every payment the bank approved, and the saga voids it.
+        if (run.Outcome == RunOutcome.Voided)
+            settings["Antifraud__DenyRatePercent"] = "100";
 
         if (Antifraud is not null)
         {
@@ -223,7 +253,7 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
 
         // The first instance keeps the names it had when there was only one.
         var number = instance == 0 ? "" : $" {instance + 1}";
-        var log = $"payments-api{number.Replace(' ', '-')}-limiter-{(limiter ? "on" : "off")}.log";
+        var log = $"payments-api{number.Replace(' ', '-')}-limiter-{(run.Limiter ? "on" : "off")}{run.LogSuffix}.log";
 
         // --urls on the command line wins over the address of the launch profile.
         return DotnetRun("Payments.Api", settings, log, line =>

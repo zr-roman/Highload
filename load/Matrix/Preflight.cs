@@ -1,12 +1,17 @@
-﻿using System.Net;
+﻿using System.Globalization;
+using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using Confluent.Kafka;
+using Microsoft.Win32;
 using Npgsql;
 
 namespace Matrix;
 
 /// <summary>What the report says about the stand besides its settings.</summary>
-public sealed record StandInfo(string? Commit, bool UncommittedChanges, string K6Version, string? DockerPriority);
+public sealed record StandInfo(
+    string? Commit, bool UncommittedChanges, string K6Version, string? DockerPriority, string Laptop, string Postgres,
+    IReadOnlyList<string>? Containers);
 
 /// <summary>Checks before half an hour of load: whatever is missing stops the matrix at once, not after the first run.</summary>
 public static class Preflight
@@ -33,9 +38,10 @@ public static class Preflight
             throw new MatrixException($"Kafka does not answer at {settings.Kafka} ({e.Error.Reason}): docker compose up -d");
         }
 
+        string postgres;
         try
         {
-            await using var connection = await payments.OpenConnectionAsync(ct);
+            postgres = await DescribePostgresAsync(payments, ct);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -56,7 +62,57 @@ public static class Preflight
         var head = await Processes.ReadAsync("git", "-C", repository, "rev-parse", "--short", "HEAD");
         var changes = await Processes.ReadAsync("git", "-C", repository, "status", "--porcelain");
 
-        return new StandInfo(head, changes is { Length: > 0 }, k6.Split(" (")[0].Replace("k6.exe", "k6"), await CheckDockerPriorityAsync(settings.KafkaPort));
+        // Everything in Docker shares the processor with the stand, the k3d cluster first of all.
+        var containers = (await Processes.ReadAsync("docker", "ps", "--format", "{{.Names}}"))?
+            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Order(StringComparer.Ordinal).ToList();
+        if (containers?.Any(name => name.StartsWith("k3d-", StringComparison.Ordinal)) == true)
+            Console.WriteLine("Warning: a k3d cluster is running and takes the processor from the stand: k3d cluster stop highload");
+
+        if (!OperatingSystem.IsWindows())
+            Console.WriteLine("Warning: the processor time of the processes is read on Windows only: the report goes without it.");
+
+        return new StandInfo(
+            head, changes is { Length: > 0 }, k6.Split(" (")[0].Replace("k6.exe", "k6"), await CheckDockerPriorityAsync(settings.KafkaPort),
+            DescribeLaptop(repository), postgres, containers);
+    }
+
+    // The settings that decide what a commit costs, as the server has them, not as postgresql.conf says.
+    private static async Task<string> DescribePostgresAsync(NpgsqlDataSource payments, CancellationToken ct)
+    {
+        await using var connection = await payments.OpenConnectionAsync(ct);
+        await using (var source = new NpgsqlCommand("SELECT setting, source FROM pg_settings WHERE name = 'synchronous_commit'", connection))
+        await using (var reader = await source.ExecuteReaderAsync(ct))
+            if (await reader.ReadAsync(ct) && reader.GetString(0) == "off")
+                Console.WriteLine($"Warning: synchronous_commit is off (set by: {reader.GetString(1)}): a commit does not wait for the disk, " +
+                    "and a crash of Postgres loses the last payments it confirmed. The numbers do not compare with those of a stand that has it on.");
+
+        string[] names = ["synchronous_commit", "fsync", "shared_buffers", "max_wal_size", "shared_preload_libraries"];
+        await using var command = new NpgsqlCommand(
+            "SELECT string_agg(name || ' = ' || coalesce(nullif(current_setting(name), ''), '—'), ', ' ORDER BY n) FROM unnest($1) WITH ORDINALITY AS s(name, n)",
+            connection);
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
+        var described = $"PostgreSQL {connection.PostgreSqlVersion}: {await command.ExecuteScalarAsync(ct)}";
+
+        // The payments of a series go to the disk of Postgres, which need not be the one of the repository. Postgres is
+        // on this laptop, so its directory is a local path.
+        await using var directory = new NpgsqlCommand("SELECT current_setting('data_directory')", connection);
+        var root = Path.GetPathRoot((string)(await directory.ExecuteScalarAsync(ct))!);
+        return string.IsNullOrEmpty(root)
+            ? described
+            : string.Create(CultureInfo.InvariantCulture, $"{described}, свободно на его диске {root.TrimEnd('/', '\\')} — {FreeGigabytes(root):0} ГБ");
+    }
+
+    private static double FreeGigabytes(string path) => new DriveInfo(path).AvailableFreeSpace / (double)(1L << 30);
+
+    private static string DescribeLaptop(string repository)
+    {
+        var processor = OperatingSystem.IsWindows()
+            ? Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", null) as string
+            : null;
+        const double GB = 1L << 30;
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{processor?.Trim() ?? "процессор неизвестен"}, логических процессоров — {Environment.ProcessorCount}, памяти — {GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / GB:0} ГБ, " +
+            $"{RuntimeInformation.OSDescription.Trim()}, .NET {Environment.Version}, свободно на диске репозитория — {FreeGigabytes(repository):0} ГБ");
     }
 
     /// <summary>

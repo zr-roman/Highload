@@ -13,14 +13,16 @@ public sealed class K6(string script, string reports, IReadOnlyList<string> paym
     public const int HotMerchant = 1;
     public const int Merchants = 50;
 
+    /// <summary>Not above 1000/s, below the knee of the stand: a warm-up past it would leave a backlog for the first run.</summary>
+    public static int WarmUpRate(MatrixRun first) => Math.Min(first.Rate, 1000);
+
     /// <summary>Unmeasured load after a start of Payments.Api, so that the first run does not pay for JIT and cold pools.</summary>
     public async Task WarmUpAsync(MatrixRun run, int seconds, CancellationToken ct)
     {
-        // Not above 1000/s, below the knee of the stand: a warm-up past it would leave a backlog for the first run.
-        var command = Command(run with { Rate = Math.Min(run.Rate, 1000) }, seconds, "--no-thresholds");
+        var command = Command(run with { Rate = WarmUpRate(run) }, seconds, "--no-thresholds");
         command.Environment["K6_WEB_DASHBOARD"] = "false";
 
-        var log = Path.Combine(reports, $"warmup-limiter-{(run.Limiter ? "on" : "off")}.txt");
+        var log = Path.Combine(reports, $"warmup-limiter-{(run.Limiter ? "on" : "off")}{run.LogSuffix}.txt");
         if (await Processes.RunAsync(command, log, ct) != 0)
             throw new MatrixException($"The warm-up failed, see {log}");
     }

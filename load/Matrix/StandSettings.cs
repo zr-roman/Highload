@@ -1,5 +1,6 @@
 using System.Globalization;
 ﻿using System.Text.Json;
+using Npgsql;
 
 namespace Matrix;
 
@@ -34,6 +35,9 @@ public sealed record StandSettings(
             // Recovery takes a payment once it is this old: a payment finished later than that after it went through recovery.
             StaleAfter: TimeSpan.Parse(paymentsApi.GetProperty("Recovery").GetProperty(nameof(StaleAfter)).GetString()!, System.Globalization.CultureInfo.InvariantCulture));
     }
+
+    /// <summary>Connections to Postgres of one instance of Payments.Api.</summary>
+    public int PoolSize => new NpgsqlConnectionStringBuilder(PaymentsDatabase).MaxPoolSize;
 
     /// <summary>The port of Kafka: its bootstrap server is host:port.</summary>
     public int KafkaPort => int.Parse(Kafka[(Kafka.LastIndexOf(':') + 1)..], CultureInfo.InvariantCulture);

@@ -5,7 +5,8 @@ public sealed record MatrixOptions(
     IReadOnlyList<int> Runs, int Repeats, int DurationSeconds, int WarmupSeconds, bool Fresh, int Instances, int RedisPauseSeconds,
     int HotQuota, bool BankFailsHot, int Ledgers, int LedgerBatch, int PrefillRows, bool? StaleIndex,
     bool Antifraud = false, int? AntifraudWorkers = null, int? AntifraudVelocity = null, bool Grpc = false, int GrpcChannels = 1,
-    int? Rate = null, bool GrpcTrace = false)
+    int? Rate = null, bool GrpcTrace = false,
+    IReadOnlyList<int>? Rates = null, IReadOnlyList<RunOutcome>? Outcomes = null, int BackgroundSeconds = 30)
 {
     /// <summary>uvicorn processes of the antifraud container: four, as the second measurement of the antifraud held 1000 a second with.</summary>
     public int Workers => AntifraudWorkers ?? 4;
@@ -27,8 +28,12 @@ public sealed record MatrixOptions(
     /// <summary>The burst of the hot merchant's quota: twice its rate, as the default limit has it (200 and 400).</summary>
     public int HotBurst => 2 * HotQuota;
 
-    public IEnumerable<MatrixRun> SelectedRuns => MatrixRun.All.Where(run => Runs.Contains(run.Id))
-        .Select(run => Rate is int rate ? run with { Rate = rate } : run);
+    /// <summary>The steps of --rates, or else the runs of --runs; each once for every outcome of --outcomes.</summary>
+    public IEnumerable<MatrixRun> SelectedRuns =>
+        from run in Rates?.Select(MatrixRun.Step)
+            ?? MatrixRun.All.Where(run => Runs.Contains(run.Id)).Select(run => Rate is int rate ? run with { Rate = rate } : run)
+        from outcome in Outcomes ?? [RunOutcome.Mix]
+        select run with { Outcome = outcome };
 
     public const string Usage = """
         Stage 3 load matrix: starts the bank emulator and both services, runs the loads one by one
@@ -45,6 +50,16 @@ public sealed record MatrixOptions(
           dotnet run --project load\Matrix -c Release -- --fresh --prefill 5000000 --stale-index off --runs 1,4 --repeats 3
           dotnet run --project load\Matrix -c Release -- --fresh --runs 1,4 --repeats 3 --antifraud --antifraud-velocity 1000000
 
+          dotnet run --project load\Matrix -c Release -- --fresh --rates 1000,1250,1500,1750,2000 --repeats 3
+          dotnet run --project load\Matrix -c Release -- --fresh --rates 1000 --outcomes mix,captured,declined,voided --repeats 3
+
+          --rates N,N,... steps without a hot merchant at these rates, limiter on, instead of the runs of the matrix;
+                          each repeat climbs all the steps
+          --outcomes O,... how the payments of a run end: mix, the stand as it is (default), or captured, declined or
+                          voided, all of them that way; the runs are repeated for each. The price of a payment by
+                          outcome comes from the last three: a mixed run cannot tell them apart
+          --background S  seconds the idle stand is measured before each repeat; its processor time and commits are
+                          taken off those of the load (default: 30)
           --rate N        override payments/s for run 3 only, including warm-up up to 1000/s
           --runs 1,2,...  the runs of the matrix to do (default: all six)
           --repeats N     how many times each run is repeated (default: 2)
@@ -98,13 +113,19 @@ public sealed record MatrixOptions(
             PrefillRows: 0,
             StaleIndex: null);
 
+        var runsGiven = false;
+
         for (var i = 0; i < args.Length; i++)
         {
             var name = args[i];
             string Value() => ++i < args.Length ? args[i] : throw Error($"{name} needs a value");
 
+            runsGiven |= name == "--runs";
             options = name switch
             {
+                "--rates" => options with { Rates = ParseRates(Value()) },
+                "--outcomes" => options with { Outcomes = ParseOutcomes(Value()) },
+                "--background" => options with { BackgroundSeconds = ParseNumber(name, Value(), min: 10) },
                 "--fresh" => options with { Fresh = true },
                 "--grpc-trace" => options with { GrpcTrace = true },
                 "--rate" => options with { Rate = ParseNumber(name, Value(), min: 1) },
@@ -136,6 +157,12 @@ public sealed record MatrixOptions(
             throw Error("--grpc-trace requires --antifraud-grpc");
         if (options.Rate.HasValue && options.Runs is not [3])
             throw Error("--rate requires --runs 3");
+        if (options.Rates is not null && (runsGiven || options.Rate.HasValue))
+            throw Error("--rates replaces the runs of the matrix: it does not go with --runs or --rate");
+
+        // Voided comes from the fake antifraud, which --antifraud replaces, and a bank that fails decides nothing.
+        if (options.Outcomes is { } outcomes && outcomes.Any(outcome => outcome != RunOutcome.Mix) && (options.Antifraud || options.BankFailsHot))
+            throw Error("--outcomes captured, declined and voided do not go with --antifraud or --bank-fails-hot");
 
         // The pause sits in the middle of the load, with load before and after it.
         if (options.RedisPauseSeconds >= options.DurationSeconds)
@@ -166,6 +193,34 @@ public sealed record MatrixOptions(
             .ToList();
 
         return runs.Count > 0 ? runs : throw Error("--runs names no run");
+    }
+
+    private static List<int> ParseRates(string value)
+    {
+        // From 10: below it a step would have the id of a run of the matrix.
+        var rates = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(rate => ParseNumber("--rates", rate, min: 10))
+            .Distinct()
+            .ToList();
+
+        return rates.Count > 0 ? rates : throw Error("--rates names no rate");
+    }
+
+    private static List<RunOutcome> ParseOutcomes(string value)
+    {
+        var outcomes = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(outcome => outcome switch
+            {
+                "mix" => RunOutcome.Mix,
+                "captured" => RunOutcome.Captured,
+                "declined" => RunOutcome.Declined,
+                "voided" => RunOutcome.Voided,
+                _ => throw Error($"--outcomes takes mix, captured, declined and voided, got {outcome}"),
+            })
+            .Distinct()
+            .ToList();
+
+        return outcomes.Count > 0 ? outcomes : throw Error("--outcomes names no outcome");
     }
 
     private static int ParseNumber(string name, string value, int min) =>

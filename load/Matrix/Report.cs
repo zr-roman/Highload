@@ -26,8 +26,13 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("# Матрица этапа 3\n\n");
         text.Append(Numbers, $"{started:dd.MM.yyyy}, {started:HH:mm}–{DateTimeOffset.Now:HH:mm}. ");
         text.Append(stand.Commit is { } commit ? $"Коммит `{commit}`{(stand.UncommittedChanges ? " и незакоммиченные изменения" : "")}. " : "Коммит неизвестен. ");
-        text.Append(Numbers, $"Прогоны: {string.Join(", ", options.Runs.Order())}; повторов — {options.Repeats}, по {options.DurationSeconds} с нагрузки; ");
-        text.Append(options.WarmupSeconds > 0 ? $"прогрев — {options.WarmupSeconds} с после каждого запуска Payments.Api.\n\n" : "без прогрева.\n\n");
+        text.Append(Numbers, $"Прогоны: {string.Join(", ", options.SelectedRuns.Select(run => run.Name))}; повторов — {options.Repeats}, по {options.DurationSeconds} с нагрузки; ");
+        text.Append(options.WarmupSeconds > 0
+            ? string.Create(Numbers, $"прогрев — {options.WarmupSeconds} с после каждого запуска Payments.Api, {K6.WarmUpRate(options.SelectedRuns.First())} платежей в секунду. ")
+            : "без прогрева. ");
+        text.Append(Numbers, $"Фон снимается {options.BackgroundSeconds} с перед каждым повтором.\n\n");
+        text.Append(Numbers, $"Стенд: {stand.Laptop}; {stand.Postgres}; пул соединений Payments.Api — {settings.PoolSize}. ");
+        text.Append(stand.Containers is { } containers ? $"Контейнеры Docker во время серии: {string.Join(", ", containers)}.\n\n" : "Какие контейнеры Docker работали, неизвестно.\n\n");
         text.Append(options.Fresh
             ? "Перед матрицей базы payments и ledger очищены, топики payments.captured и payments.finalized и группа Ledger удалены (`--fresh`).\n\n"
             : "Базы — с прошлых прогонов (без `--fresh`): сколько в журнале платежей, видно в «Окнах повторов».\n\n");
@@ -35,6 +40,9 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(options.BankFailsHot
             ? "эмулятор банка отвечает 500 на каждую авторизацию горячего продавца, остальных обслуживает с настройками по умолчанию (`--bank-fails-hot`). "
             : "эмулятор банка с настройками по умолчанию. ");
+        if (options.Outcomes?.Any(outcome => outcome != RunOutcome.Mix) == true)
+            text.Append("В прогонах с исходом в названии (`--outcomes`) все платежи заканчиваются им: `captured` — банк не отклоняет ничего, `declined` — отклоняет всё, " +
+                "`voided` — одобряет всё, а антифрод всё запрещает. ");
         if (options.Grpc)
             text.Append(Numbers, $"gRPC channels configured: {options.GrpcChannels}. Actual connections are in the diagnostics below.\n\n");
         text.Append(options.Antifraud
@@ -67,9 +75,29 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
             || options.PrefillRows > 0 || options.StaleIndex is not null)
             text.Append("\n\n");
 
+        // Runs in the order of the series, not by name: "1000" would come before "750".
+        var runs = results.GroupBy(result => result.Run.Name).OrderBy(repeats => repeats.First().Run.Id).ThenBy(repeats => repeats.First().Run.Outcome).ToList();
+
+        if (results.Any(result => !result.Valid))
+        {
+            text.Append("## Недействительные повторы\n\n");
+            text.Append("В медианы и в проверку цены исходов эти повторы не входят, их цифры остались в таблицах по повторам.\n\n");
+            Table(text, ["Повтор", "Почему"], results.Where(result => !result.Valid)
+                .Select(result => (string[])[result.Label, string.Join("; ", result.Flaws.Select(flaw => flaw.Report))]));
+        }
+
+        text.Append("## Цена платежа\n\n");
+        string[] costHeaders = ["Исходы", "Платежей/с", .. CostColumns.Select(column => column.Header)];
+        Table(text, ["Прогон", .. costHeaders], runs.Select(repeats => CostRow(MedianName(repeats), repeats.First().Run, Counted(repeats))));
+        WriteOutcomes(text, runs.SelectMany(repeats => repeats));
+        text.Append("Те же цифры по повторам:\n\n");
+        Table(text, ["Повтор", .. costHeaders], results.Select(result => CostRow(RepeatName(result), result.Run, [result])));
+        text.Append("Фон перед повторами, логических процессоров:\n\n");
+        Table(text, ["Повтор", "Фон, с", "Окно нагрузки, с", "PostgreSQL", "Payments.Api", "Ledger", "Коммитов payments, /с"], results.Select(BackgroundRow));
+
         text.Append("## Медиана повторов\n\n");
         Table(text, ["Прогон", .. RunHeaders, .. columns.Select(column => column.Header), "Пороги", "`/invariants`"],
-            results.GroupBy(result => result.Run.Id).OrderBy(repeats => repeats.Key).Select(MedianRow));
+            runs.Select(MedianRow));
 
         text.Append("## Все повторы\n\n");
         Table(text, ["Повтор", .. RunHeaders, .. columns.Select(column => column.Header), "Пороги", "`/invariants`"],
@@ -83,6 +111,14 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
             results.Select(WindowRow));
 
         text.Append("## Столбцы\n\n");
+        text.Append("- **Отправлено, /с** — фактический темп: запросов, которые k6 действительно отправил, на секунду нагрузки. **До итога, /с** — платежи, дошедшие до `captured`, `declined` или `voided` по базе payments, на секунду нагрузки; ");
+        text.Append("202 — ещё не итог. **captured, declined, voided** — доли этих исходов среди дошедших.\n");
+        text.Append("- **мс на платёж** — процессорное время всех процессов с этим именем на один платёж, дошедший до итога, без фона. Окно — от старта k6 до момента, когда outbox, lag и очередь восстановления пусты: relay, журнал и восстановление входят в цену. ");
+        text.Append("Фон — что те же процессы тратят за секунду без нагрузки: он снят перед повтором и вычтен за всю длину окна. Стоимость ответов 429 и незавершённых платежей делится на завершённые. ");
+        text.Append("Эмулятор банка, Docker (Kafka, Redis) и сама матрица в эти столбцы не входят, они — в `run-<повтор>-cpu.csv`.\n");
+        text.Append("- **Коммитов** — рост `xact_commit` в `pg_stat_database` на платёж, тоже без фона. Каждая команда без `BEGIN` — своя транзакция, поэтому считаются и чтения, и команды relay. ");
+        text.Append("Npgsql сбрасывает соединение из пула командой `DISCARD ALL`, и это ещё одна транзакция, без записи на диск: три команды платежа дают шесть коммитов.\n");
+        text.Append("- **Процессор ноутбука** — доля времени, когда логические процессоры были заняты чем угодно, пока работал k6. «—» — цифра не измерена.\n");
         text.Append("- **p99** — из итога k6; **hot 201** — только платежи горячего продавца с решением банка, без быстрых ответов 429.\n");
         text.Append("- **202** — доля ответов 202 у остальных продавцов и у горячего: банк не дал решения вовремя — таймаут, ответ 500 или открытый circuit breaker. ");
         text.Append("Такой платёж ждёт восстановления, которое спросит банк о решении позже.\n");
@@ -98,6 +134,9 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(Numbers, $"({Count(settings.StaleAfter.TotalSeconds)} с) или позже после создания. Без антифрода это платежи без ответа банка (те же 202), с ним — ещё и без решения антифрода от порога fail open. ");
         text.Append("**Отменено у other** — сколько платежей остальных продавцов `voided`, **у hot** — доля `voided` от платежей горячего продавца в базе (без 429). **Очередь пуста через** — когда после нагрузки опустела очередь восстановления `pending_payments`; ");
         text.Append("следующий повтор начинается только после этого, и итоги платежей читаются тоже после.\n");
+        text.Append(Numbers, $"- **Недействителен** — повтор, после которого очередь восстановления не опустела за {RecoveryWait.AfterLoadTimeout.TotalMinutes:0} мин, или чистый прогон (`--outcomes`), ");
+        text.Append(Numbers, $"где нужным исходом закончилось меньше {RepeatFlaw.PurePercent} % созданных платежей или остались платежи без итогового статуса. ");
+        text.Append("В медианы он не входит; «повторов 2 из 3» в названии прогона — сколько повторов в медиане. `/invariants` в медианах — по всем повторам: нарушенный журнал — ошибка в любом из них.\n");
         if (options.Antifraud)
         {
             text.Append("- **Без решения антифрода** — предупреждений HttpAntifraud в логах Payments.Api за прогон, в секунду: 5xx или таймаут, в запросе и в восстановлении. ");
@@ -120,7 +159,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("**Поиск зависших** — выборка `PaymentRecovery` (платежи в `created` старше 30 с, 100 штук), один раз после повтора, по `EXPLAIN ANALYZE`; ");
         text.Append("в «Окнах повторов» — каким узлом он читал `payments` и сколько страниц по 8 КБ тронул. Восстановление делает такую выборку каждые 10 секунд.\n\n");
         text.Append("Рядом с таблицей: `run-<повтор>.json` и `.txt` — итог и вывод k6, `.html` — его графики, `-backlog.csv` — замеры раз в секунду (первый — перед нагрузкой; в последних столбцах — сколько отвечали Postgres и Kafka), ");
-        text.Append("`-invariants.json` — ответ `/invariants`; логи сервисов и сборки.\n");
+        text.Append("`-cpu.csv` — все процессы ноутбука: сколько логических процессоров каждый занимал в фоне и в окне нагрузки, `-invariants.json` — ответ `/invariants`; логи сервисов и сборки.\n");
 
         if (options.Antifraud)
             foreach (var result in results)
@@ -129,24 +168,123 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
 
         File.WriteAllText(path, text.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
-        string[] MedianRow(IGrouping<int, RunResult> repeats) =>
+        string[] MedianRow(IGrouping<string, RunResult> repeats) =>
         [
-            repeats.Key.ToString(Numbers),
+            MedianName(repeats),
             .. RunCells(repeats.First().Run),
-            .. columns.Select(column => column.Format(Median(repeats.Select(column.Value)))),
-            Agreed(repeats.Select(result => (bool?)(result.K6.CrossedThresholds.Count == 0)).ToList(), "не прошли"),
+            .. columns.Select(column => column.Format(Median(Counted(repeats).Select(column.Value)))),
+            Agreed(Counted(repeats).Select(result => (bool?)(result.K6.CrossedThresholds.Count == 0)).ToList(), "не прошли"),
+            // Of the invalid repeats as well: a broken ledger is a bug in any of them.
             Agreed(repeats.Select(result => result.Ledger?.Ok).ToList(), "нарушены"),
         ];
 
         string[] RepeatRow(RunResult result) =>
         [
-            result.Label,
+            RepeatName(result),
             .. RunCells(result.Run),
             .. columns.Select(column => column.Format(column.Value(result))),
             result.K6.CrossedThresholds.Count == 0 ? "ok" : string.Join(", ", result.K6.CrossedThresholds.Select(threshold => $"`{threshold}`")),
             result.Ledger switch { null => "нет ответа", { Ok: true } => "ok", _ => "нарушены" },
         ];
     }
+
+    private static readonly Column[] CostColumns =
+    [
+        new("Отправлено, /с", r => r.SentPerSecond, Count),
+        new("Не отправлено", DroppedShare, Percent),
+        new("До итога, /с", r => r.FinalPerSecond, Count),
+        new("captured", r => Share(r.Outcomes.Captured, r.Outcomes.Final), Percent),
+        new("declined", r => Share(r.Outcomes.Declined, r.Outcomes.Final), Percent),
+        new("voided", r => Share(r.Outcomes.Voided, r.Outcomes.Final), Percent),
+        new("PostgreSQL, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.Postgres), Hundredths),
+        new("Payments.Api, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.PaymentsApi), Hundredths),
+        new("Ledger, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.Ledger), Hundredths),
+        new("k6, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.K6), Hundredths),
+        new("Коммитов payments на платёж", r => r.Cost.PaymentsCommits, Hundredths),
+        new("Коммитов ledger на платёж", r => r.Cost.LedgerCommits, value => value is { } v ? v.ToString("0.0000", Numbers) : "—"),
+        new("Процессор ноутбука", r => r.Cost.BusyShare, Percent),
+    ];
+
+    /// <summary>The repeats a median is taken of.</summary>
+    private static List<RunResult> Counted(IEnumerable<RunResult> repeats) => [.. repeats.Where(result => result.Valid)];
+
+    // The name of a median says how many repeats it is of, when that is not all of them.
+    private static string MedianName(IGrouping<string, RunResult> repeats) =>
+        Counted(repeats).Count is var counted && counted < repeats.Count()
+            ? $"{repeats.Key} (повторов {counted} из {repeats.Count()})"
+            : repeats.Key;
+
+    private static string RepeatName(RunResult result) => result.Valid ? result.Label : $"{result.Label} (недействителен)";
+
+    private static string[] CostRow(string name, MatrixRun run, IReadOnlyList<RunResult> repeats) =>
+    [
+        name,
+        run.Outcome switch
+        {
+            RunOutcome.Mix => "как есть",
+            RunOutcome.Captured => "все captured",
+            RunOutcome.Declined => "все declined",
+            _ => "все voided",
+        },
+        Count(run.Rate),
+        .. CostColumns.Select(column => column.Format(Median(repeats.Select(column.Value)))),
+    ];
+
+    /// <summary>
+    /// The check of the prices by outcome: a mixed run must cost what its shares and the prices of the pure runs say.
+    /// Only for a run done both mixed and with every outcome the mix has.
+    /// </summary>
+    private static void WriteOutcomes(StringBuilder text, IEnumerable<RunResult> results)
+    {
+        var runs = Counted(results).GroupBy(result => result.Run.Name).ToList();
+        var lines = new List<string[]>();
+        foreach (var mix in runs.Where(repeats => repeats.First().Run.Outcome == RunOutcome.Mix))
+        {
+            double? MedianOf(RunOutcome outcome, Func<RunResult, double?> value) =>
+                Median(runs.Where(repeats => repeats.First().Run.Id == mix.First().Run.Id && repeats.First().Run.Outcome == outcome)
+                    .SelectMany(repeats => repeats).Select(value));
+
+            string Check(Func<RunResult, double?> price)
+            {
+                var expected = 0.0;
+                foreach (var (outcome, count) in ((RunOutcome, Func<RunResult, long>)[])
+                    [(RunOutcome.Captured, r => r.Outcomes.Captured), (RunOutcome.Declined, r => r.Outcomes.Declined), (RunOutcome.Voided, r => r.Outcomes.Voided)])
+                {
+                    var share = Median(mix.Select(r => Share(count(r), r.Outcomes.Final))) ?? 0;
+                    if (share == 0)
+                        continue;
+                    if (MedianOf(outcome, price) is not { } pure)
+                        return "—";
+                    expected += share * pure;
+                }
+                return $"{Hundredths(expected)} / {Hundredths(Median(mix.Select(price)))}";
+            }
+
+            // Every outcome the mix has must have a pure run: with one missing there is nothing to add up.
+            bool Has(RunOutcome outcome) => runs.Any(repeats => repeats.First().Run.Id == mix.First().Run.Id && repeats.First().Run.Outcome == outcome);
+            if ((Has(RunOutcome.Captured) || mix.All(r => r.Outcomes.Captured == 0)) && (Has(RunOutcome.Declined) || mix.All(r => r.Outcomes.Declined == 0))
+                && (Has(RunOutcome.Voided) || mix.All(r => r.Outcomes.Voided == 0)))
+                lines.Add([mix.Key, Check(r => r.Cost.Milliseconds(PaymentCost.Postgres)), Check(r => r.Cost.Milliseconds(PaymentCost.PaymentsApi)),
+                    Check(r => r.Cost.Milliseconds(PaymentCost.Ledger)), Check(r => r.Cost.PaymentsCommits)]);
+        }
+
+        if (lines.Count == 0)
+            return;
+
+        text.Append("Проверка цены исходов: сколько стоил бы платёж смешанного прогона по ценам чистых прогонов и долям исходов / сколько вышло на замере. Большое расхождение — шум или исход, цена которого зависит от соседей.\n\n");
+        Table(text, ["Прогон", "PostgreSQL, мс", "Payments.Api, мс", "Ledger, мс", "Коммитов payments"], lines);
+    }
+
+    private static string[] BackgroundRow(RunResult result) =>
+    [
+        result.Label,
+        Count(result.Cost.Background.Length.TotalSeconds),
+        Count(result.Cost.Load.Length.TotalSeconds),
+        Hundredths(result.Cost.BackgroundCores(PaymentCost.Postgres)),
+        Hundredths(result.Cost.BackgroundCores(PaymentCost.PaymentsApi)),
+        Hundredths(result.Cost.BackgroundCores(PaymentCost.Ledger)),
+        Count(result.Cost.Background.PaymentsCommitsPerSecond),
+    ];
 
     /// <summary>A number of the tables: its header, its value in a repeat (null: does not apply to the run), how to print it.</summary>
     private sealed record Column(string Header, Func<RunResult, double?> Value, Func<double?, string> Format);
@@ -162,7 +300,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         new("hot прошло, /с", r => r.Run.HasHotMerchant ? (double)r.HotAccepted / r.DurationSeconds : null, Count),
         new("Сверх лимита", r => r.Run.HasHotMerchant && r.Run.Limiter ? r.OverLimit(settings) : null, Count),
         new("Сбоев Redis", r => r.Run.Limiter ? r.LimiterOutages : null, Count),
-        new("Не отправлено", r => (double)r.K6.Dropped / ((long)r.Run.Rate * r.DurationSeconds), Percent),
+        new("Не отправлено", DroppedShare, Percent),
         new("Outbox, макс. возраст, с", r => r.Backlog.OutboxMaxAgeSeconds, Seconds),
         new("Lag горячей партиции, макс.", r => r.HotPartitionLagMax, Count),
         new("Lag прочих партиций, макс.", r => r.OtherPartitionsLagMax, Count),
@@ -186,6 +324,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
             ]
             : [],
     ];
+
+    private static double? DroppedShare(RunResult r) => (double)r.K6.Dropped / ((long)r.Run.Rate * r.DurationSeconds);
 
     private static double? Share(long part, long whole) => whole > 0 ? (double)part / whole : null;
 
@@ -236,6 +376,9 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
     // and in how many there was no answer (null).
     private static string Agreed(List<bool?> passed, string failed)
     {
+        if (passed.Count == 0)
+            return "—"; // every repeat of the run is invalid
+
         var notPassed = passed.Count(ok => ok == false);
         var unanswered = passed.Count(ok => ok is null);
 
@@ -261,6 +404,10 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
     // A decimal below 10 ms, as in docs/load-testing.md: 3,3 but 48.
     private static string Milliseconds(double? value) =>
         value is { } v && v < 10 ? v.ToString("0.0", Numbers) : Count(value);
+
+    // Rounded first and + 0.0: a hair below the background would print as -0,00.
+    private static string Hundredths(double? value) =>
+        value is { } v ? (Math.Round(v, 2) + 0.0).ToString("0.00", Numbers) : "—";
 
     private static string Seconds(double? value) =>
         value is { } v ? v.ToString("0.0", Numbers) : "—";

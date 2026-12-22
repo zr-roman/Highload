@@ -99,26 +99,16 @@ public sealed class PaymentsTable(NpgsqlDataSource payments)
     }
 
     /// <summary>
-    /// Waits until the queue of recovery, pending_payments, is empty: a payment a repeat left in progress, in 'created'
-    /// (no decision of the bank) or in 'authorized' (none of the antifraud), gets its final status before the next
-    /// repeat, which would otherwise pay for its recovery. Returns when the queue was empty; null if it was not within
-    /// <paramref name="timeout"/>.
+    /// The queue of recovery, pending_payments: the payments in 'created' (no decision of the bank) and in 'authorized'
+    /// (none of the antifraud).
     /// </summary>
-    public async Task<DateTimeOffset?> WaitQueueEmptyAsync(TimeSpan timeout, CancellationToken ct)
+    public async Task<QueueState> ReadQueueAsync(CancellationToken ct)
     {
-        var waited = Stopwatch.StartNew();
         await using var connection = await OpenAsync(ct);
-        await using var command = new NpgsqlCommand("SELECT count(*) FROM pending_payments", connection);
-
-        while ((long)(await command.ExecuteScalarAsync(ct))! > 0)
-        {
-            if (waited.Elapsed > timeout)
-                return null;
-
-            await Task.Delay(TimeSpan.FromSeconds(1), ct);
-        }
-
-        return DateTimeOffset.Now;
+        await using var command = new NpgsqlCommand("SELECT count(*), count(*) FILTER (WHERE manual_review) FROM pending_payments", connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return new QueueState(reader.GetInt64(0), reader.GetInt64(1));
     }
 
     /// <summary>
@@ -209,6 +199,9 @@ public sealed record PaymentOutcomes(
     public long MadeOther => Made - MadeHot;
 
     public long VoidedOther => Voided - VoidedHot;
+
+    /// <summary>The successful payments of stage 7: those that reached a final status, whichever it is.</summary>
+    public long Final => Captured + Declined + Voided;
 }
 
 /// <summary>One search of stale payments: its time, the node that read payments, the pages it touched (8 KB each).</summary>

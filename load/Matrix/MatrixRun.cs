@@ -6,8 +6,9 @@ namespace Matrix;
 /// One load of the stage 3 matrix: payments per second, the hot merchant's share of them and whether the merchant
 /// rate limit is on. A share of 0 is the baseline: the hot merchant gets nothing and the other merchants split
 /// everything equally, as they split the rest in the runs with a hot merchant.
+/// Outcome other than Mix: every payment of the run ends that way (--outcomes).
 /// </summary>
-public sealed record MatrixRun(int Id, int Rate, double HotShare, bool Limiter)
+public sealed record MatrixRun(int Id, int Rate, double HotShare, bool Limiter, RunOutcome Outcome = RunOutcome.Mix)
 {
     public static readonly IReadOnlyList<MatrixRun> All =
     [
@@ -21,6 +22,32 @@ public sealed record MatrixRun(int Id, int Rate, double HotShare, bool Limiter)
     ];
 
     public bool HasHotMerchant => HotShare > 0;
+
+    /// <summary>A step of --rates: no hot merchant and the limiter on, as in runs 1 and 4. Its id is its rate.</summary>
+    public static MatrixRun Step(int rate) => new(rate, rate, HotShare: 0, Limiter: true);
+
+    /// <summary>What the tables and the files call the run: 3, 1250, 1000-declined.</summary>
+    public string Name => $"{Id}{LogSuffix}";
+
+    /// <summary>The logs of the processes started for the outcome have it in their names: the next start must not overwrite them.</summary>
+    public string LogSuffix => Outcome == RunOutcome.Mix ? "" : $"-{Outcome.ToString().ToLowerInvariant()}";
+
+    /// <summary>The run and the letter of the repeat: 3a, 1000-declined-a.</summary>
+    public string Label(int repeat) => $"{Name}{(Outcome == RunOutcome.Mix ? "" : "-")}{(char)('a' + repeat)}";
+}
+
+/// <summary>
+/// How the payments of a run end. Mix is the stand as it is: the bank declines its default 2 %, the fake antifraud allows
+/// everything. In the others every payment ends the same way. The processor time of a mixed run belongs to processes,
+/// not to payments, and nothing in it tells a captured payment from a declined one: the price of an outcome can only
+/// be measured in a run that has no other.
+/// </summary>
+public enum RunOutcome
+{
+    Mix,
+    Captured,
+    Declined,
+    Voided,
 }
 
 /// <summary>
@@ -28,8 +55,9 @@ public sealed record MatrixRun(int Id, int Rate, double HotShare, bool Limiter)
 /// LedgerMembers are the partitions of each instance of Ledger when the repeat began; null if Kafka did not tell.
 /// HotShare is the share of HOT updates of payments in the repeat, null if there were none; StaleSearch is the search
 /// of PaymentRecovery after it (PaymentsTable). Outcomes are the payments of the repeat from the database, once recovery
-/// has finished them (QueueEmptySeconds after the load; null: not within the wait); Antifraud is what the logs of
+/// has finished them; Queue is how the wait for that ended. Antifraud is what the logs of
 /// Payments.Api tell of its checks, and AntifraudCores the processor of its container, both with --antifraud alone.
+/// Cost is the processor time and the commits of the repeat, for the price of a payment.
 /// </summary>
 public sealed record RunResult(
     MatrixRun Run,
@@ -43,10 +71,28 @@ public sealed record RunResult(
     double? HotShare,
     StaleSearchPlan StaleSearch,
     PaymentOutcomes Outcomes,
-    double? QueueEmptySeconds,
+    QueueWait Queue,
     AntifraudEvents? Antifraud,
-    double? AntifraudCores)
+    double? AntifraudCores,
+    PaymentCost Cost)
 {
+    /// <summary>Why the repeat does not count; empty if it does.</summary>
+    public IReadOnlyList<RepeatFlaw> Flaws { get; } = RepeatFlaw.Of(Run.Outcome, Outcomes, Queue);
+
+    public bool Valid => Flaws.Count == 0;
+
+    /// <summary>When after the load the queue of recovery was empty; null: not within the wait.</summary>
+    public double? QueueEmptySeconds => Queue.EmptyAt is { } empty ? Math.Max(0, (empty - K6.Finished).TotalSeconds) : null;
+
+    /// <summary>
+    /// Requests a second k6 really sent, against the planned <see cref="MatrixRun.Rate"/>. Divided by the length of the
+    /// load and not by the time k6 ran: the answers that come after the end are to requests sent before it.
+    /// </summary>
+    public double SentPerSecond => (double)(K6.HotRequests + K6.OtherRequests) / DurationSeconds;
+
+    /// <summary>Payments a second that reached a final status, by the database: a 202 is not a result yet.</summary>
+    public double FinalPerSecond => (double)Outcomes.Final / DurationSeconds;
+
     /// <summary>Payments of the hot merchant the service took, 201 and 202: all its requests but 429 and failures.</summary>
     public long HotAccepted => K6.HotRequests - K6.HotRateLimited - K6.HotFailed;
 
