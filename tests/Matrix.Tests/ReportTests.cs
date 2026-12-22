@@ -1,0 +1,123 @@
+namespace Matrix.Tests;
+
+/// <summary>table.md as it is written: which repeats its medians are of, and what it says of the others.</summary>
+public sealed class ReportTests : IDisposable
+{
+    private const string Prices = "## Цена платежа";
+    private const string PriceCheck = "Проверка цены исходов";
+    private const string Medians = "## Медиана повторов";
+    private const string Postgres = "PostgreSQL, мс на платёж";
+
+    private static readonly MatrixRun Mix = MatrixRun.Step(1000);
+    private static readonly MatrixRun Captured = Mix with { Outcome = RunOutcome.Captured };
+    private static readonly MatrixRun Declined = Mix with { Outcome = RunOutcome.Declined };
+    private static readonly QueueWait NotEmpty = new(null, new QueueState(1200, 0));
+
+    private readonly string path = Path.GetTempFileName();
+
+    [Fact]
+    public void Median_Is_Of_The_Valid_Repeats_Alone()
+    {
+        var report = Write(MixRepeat(0, postgres: 40), MixRepeat(1, postgres: 60), MixRepeat(2, postgres: 900, NotEmpty));
+
+        var median = Row(report, Prices, "1000 (повторов 2 из 3)");
+        Assert.Equal("5,00", median[Postgres]);
+        Assert.NotNull(Row(report, Medians, "1000 (повторов 2 из 3)"));
+    }
+
+    [Fact]
+    public void Invalid_Repeat_Stays_In_The_Report_With_Its_Reason_And_Its_Numbers()
+    {
+        var report = Write(MixRepeat(0, postgres: 40), MixRepeat(1, postgres: 900, NotEmpty));
+
+        Assert.Contains("очередь восстановления не опустела за 5 мин", Row(report, "## Недействительные повторы", "1000b")["Почему"], StringComparison.Ordinal);
+        Assert.Equal("90,00", Row(report, "Те же цифры по повторам", "1000b (недействителен)")[Postgres]);
+    }
+
+    [Fact]
+    public void Run_Without_A_Valid_Repeat_Has_No_Median()
+    {
+        var report = Write(MixRepeat(0, postgres: 40, NotEmpty));
+
+        Assert.Equal("—", Row(report, Prices, "1000 (повторов 0 из 1)")[Postgres]);
+        Assert.Equal("—", Row(report, Medians, "1000 (повторов 0 из 1)")["Пороги"]);
+    }
+
+    [Fact]
+    public void Broken_Ledger_Of_An_Invalid_Repeat_Is_Not_Hidden_By_The_Median()
+    {
+        var broken = Samples.Repeat(Mix, 1, Samples.Outcomes(captured: 9800, declined: 200), Samples.Cost(40, 10_000), NotEmpty, invariants: false);
+
+        Assert.Equal("нарушены в 1 из 2", Row(Write(MixRepeat(0, postgres: 40), broken), Medians, "1000 (повторов 1 из 2)")["`/invariants`"]);
+    }
+
+    [Fact]
+    public void Series_Without_Invalid_Repeats_Does_Not_Mention_Them()
+    {
+        var report = Write(MixRepeat(0, postgres: 40));
+
+        Assert.DoesNotContain("## Недействительные повторы", report, StringComparison.Ordinal);
+        Assert.Equal("4,00", Row(report, Prices, "1000")[Postgres]);
+    }
+
+    [Fact]
+    public void Price_Of_The_Mix_Is_Checked_Against_The_Pure_Runs_By_Its_Shares()
+    {
+        // 98 % at 4 ms and 2 % at 2 ms: 3.96 expected, 4 measured.
+        var report = Write(
+            MixRepeat(0, postgres: 40),
+            Samples.Repeat(Captured, 0, Samples.Outcomes(captured: 10_000), Samples.Cost(40, 10_000)),
+            Samples.Repeat(Declined, 0, Samples.Outcomes(declined: 10_000), Samples.Cost(20, 10_000)));
+
+        Assert.Equal("3,96 / 4,00", Row(report, PriceCheck, "1000")["PostgreSQL, мс"]);
+    }
+
+    [Fact]
+    public void Impure_Repeat_Does_Not_Enter_The_Price_Of_Its_Outcome()
+    {
+        var report = Write(
+            MixRepeat(0, postgres: 40),
+            Samples.Repeat(Captured, 0, Samples.Outcomes(captured: 10_000), Samples.Cost(40, 10_000)),
+            Samples.Repeat(Declined, 0, Samples.Outcomes(declined: 10_000), Samples.Cost(20, 10_000)),
+            Samples.Repeat(Declined, 1, Samples.Outcomes(declined: 5000, captured: 5000), Samples.Cost(900, 10_000)));
+
+        Assert.Equal("2,00", Row(report, Prices, "1000-declined (повторов 1 из 2)")[Postgres]);
+        Assert.Equal("3,96 / 4,00", Row(report, PriceCheck, "1000")["PostgreSQL, мс"]);
+    }
+
+    [Fact]
+    public void Price_Of_The_Mix_Is_Not_Checked_When_An_Outcome_Has_No_Valid_Repeat()
+    {
+        var report = Write(
+            MixRepeat(0, postgres: 40),
+            Samples.Repeat(Captured, 0, Samples.Outcomes(captured: 10_000), Samples.Cost(40, 10_000)),
+            Samples.Repeat(Declined, 0, Samples.Outcomes(declined: 5000, captured: 5000), Samples.Cost(900, 10_000)));
+
+        Assert.DoesNotContain(PriceCheck + ":", report, StringComparison.Ordinal);
+    }
+
+    public void Dispose() => File.Delete(path);
+
+    // 10 000 payments, 98 % captured: so many seconds of Postgres are a tenth as many milliseconds a payment.
+    private static RunResult MixRepeat(int repeat, double postgres, QueueWait? queue = null) =>
+        Samples.Repeat(Mix, repeat, Samples.Outcomes(captured: 9800, declined: 200), Samples.Cost(postgres, 10_000), queue);
+
+    private string Write(params RunResult[] results)
+    {
+        new Report(path, Samples.Stand, Samples.Settings, MatrixOptions.Parse(["--rates", "1000"])).Write(results);
+        return File.ReadAllText(path);
+    }
+
+    /// <summary>The line of the first table after <paramref name="heading"/> that begins with <paramref name="name"/>, by column.</summary>
+    private static Dictionary<string, string> Row(string report, string heading, string name)
+    {
+        var from = report.IndexOf(heading, StringComparison.Ordinal);
+        Assert.True(from >= 0, $"No {heading} in the report");
+
+        var table = report[from..].Split('\n').SkipWhile(line => !line.StartsWith('|')).TakeWhile(line => line.StartsWith('|')).Select(Cells).ToList();
+        var row = Assert.Single(table, cells => cells[0] == name);
+        return table[0].Zip(row).ToDictionary(cell => cell.First, cell => cell.Second);
+    }
+
+    private static string[] Cells(string line) => [.. line.Trim('|').Split(" | ").Select(cell => cell.Trim())];
+}

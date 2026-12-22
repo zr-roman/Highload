@@ -16,5 +16,6 @@
   <Project Path="tests/EndToEnd.Tests/EndToEnd.Tests.csproj" />
   <Project Path="tests/History.Service.Tests/History.Service.Tests.csproj" />
   <Project Path="tests/Ledger.Service.Tests/Ledger.Service.Tests.csproj" />
+  <Project Path="tests/Matrix.Tests/Matrix.Tests.csproj" />
   <Project Path="tests/Payments.Api.Tests/Payments.Api.Tests.csproj" />
 </Solution>
