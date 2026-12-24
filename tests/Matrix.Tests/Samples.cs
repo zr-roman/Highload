@@ -33,7 +33,8 @@ internal static class Samples
         PaymentsCommits: commits,
         LedgerCommits: 0);
 
-    public static RunResult Repeat(MatrixRun run, int repeat, PaymentOutcomes outcomes, PaymentCost cost, QueueWait? queue = null, bool invariants = true) => new(
+    public static RunResult Repeat(MatrixRun run, int repeat, PaymentOutcomes outcomes, PaymentCost cost, QueueWait? queue = null, bool invariants = true,
+        double maxForeignCores = RepeatFlaw.DefaultMaxForeignCores) => new(
         run,
         run.Label(repeat),
         DurationSeconds: 100,
@@ -50,5 +51,6 @@ internal static class Samples
         queue ?? EmptyQueue,
         Antifraud: null,
         AntifraudCores: null,
-        cost);
+        cost,
+        maxForeignCores);
 }

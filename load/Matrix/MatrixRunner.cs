@@ -36,7 +36,9 @@ public static class MatrixRunner
         if (ignored.Count > 0)
             Console.WriteLine($"Not passed on to the stand from this shell: {string.Join(", ", ignored)}");
 
-        await using var payments = NpgsqlDataSource.Create(settings.PaymentsDatabase);
+        // With the reset, whatever Payments.Api does: PaymentsTable lifts statement_timeout with a SET of the session, and
+        // the next user of the connection must not get it.
+        await using var payments = NpgsqlDataSource.Create(settings.PaymentsDatabaseWith(resetOnClose: true));
 
         // A container of the antifraud left by a matrix that was killed would hold its port for the checks.
         if (options.Antifraud)
@@ -62,7 +64,7 @@ public static class MatrixRunner
         // and for the topic the services create anew it found "No leaders" sample after sample.
         using var kafka = KafkaClient(settings);
 
-        using var stand = new Stand(repository, reports, options);
+        using var stand = new Stand(repository, reports, settings, options);
         if (options.RedisPauseSeconds > 0)
             await stand.EnsureRedisCanPauseAsync(ct);
 
@@ -96,6 +98,7 @@ public static class MatrixRunner
                 (group.Key.Outcome == RunOutcome.Mix ? "" : $", every payment {group.Key.Outcome.ToString().ToLowerInvariant()}") +
                 (options.Instances > 1 ? $", {options.Instances} instances of Payments.Api" : "") +
                 (options.Ledgers > 1 ? $", {options.Ledgers} instances of Ledger" : "") +
+                (options.ResetOnClose is { } reset ? $", No Reset On Close={(reset ? "false" : "true")}" : "") +
                 (options.Antifraud ? $", the antifraud in a container with {options.Workers} processes" : ""));
             await stand.StartAsync(group.First(), ct);
             await backlog.WaitLedgerAssignedAsync(options.Ledgers, ct);
@@ -236,7 +239,8 @@ public static class MatrixRunner
                 Queue: queueWait,
                 Antifraud: stand.Antifraud is null ? null : stand.AntifraudEvents(k6Result.Started, k6Result.Finished),
                 AntifraudCores: antifraudCores,
-                Cost: new PaymentCost(background, loadCost, await busy, outcomes.Final));
+                Cost: new PaymentCost(background, loadCost, await busy, outcomes.Final),
+                options.MaxForeignCores);
             result.Cost.WriteCsv(Path.Combine(reports, $"run-{label}-cpu.csv"));
             if (result.Antifraud is { } af)
             {
@@ -278,7 +282,8 @@ public static class MatrixRunner
         var cost = result.Cost;
         var line = $"  sent {result.SentPerSecond:0}/s of {result.Run.Rate}, final {result.FinalPerSecond:0}/s; " +
             $"per payment: Postgres {Ms(PaymentCost.Postgres)}, Payments.Api {Ms(PaymentCost.PaymentsApi)}, Ledger {Ms(PaymentCost.Ledger)}, " +
-            $"k6 {Ms(PaymentCost.K6)}, commits {(cost.PaymentsCommits is { } commits ? $"{commits:0.00}" : "unknown")}; processors busy {(cost.BusyShare is { } busy ? $"{busy:0%}" : "unknown")}\n" +
+            $"k6 {Ms(PaymentCost.K6)}, commits {(cost.PaymentsCommits is { } commits ? $"{commits:0.00}" : "unknown")}; processors busy {(cost.BusyShare is { } busy ? $"{busy:0%}" : "unknown")}, " +
+            $"outside the stand {(cost.ForeignCores is { } foreign ? $"{foreign:0.00} of {Environment.ProcessorCount}" : "unknown")}\n" +
             $"  p99 other {result.K6.P99Other:0} ms, 202 other {result.K6.Other202Share:0.#%}";
         if (result.Run.HasHotMerchant)
         {

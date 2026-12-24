@@ -98,6 +98,15 @@ public sealed record PaymentCost(CostWindow Background, CostWindow Load, double?
     public const string Ledger = "Ledger.Service.exe";
     public const string K6 = "k6.exe";
 
+    // What the stand is made of: the services, the load, the matrix, and Docker with its virtual machine, where Kafka and
+    // Redis run. The names of Docker and WSL are those of Windows 10 and 11.
+    private static readonly HashSet<string> StandProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        Postgres, PaymentsApi, Ledger, K6, "bank-emulator.exe", "Matrix.exe",
+        "vmmem", "vmmemWSL", "wsl.exe", "wslservice.exe", "wslrelay.exe", "wslhost.exe",
+        "com.docker.backend.exe", "com.docker.build.exe", "Docker Desktop.exe",
+    };
+
     /// <summary>
     /// Processor time per payment, all processes of the name together, without the background. Null if no such process
     /// was seen: a zero would pass for a free one.
@@ -119,6 +128,21 @@ public sealed record PaymentCost(CostWindow Background, CostWindow Load, double?
         Background.Processor is { } background && background.Seconds.TryGetValue(process, out var seconds)
             ? seconds / background.Length.TotalSeconds
             : null;
+
+    /// <summary>
+    /// Processor seconds a second of everything that is not the stand, over the load window: the browser, the antivirus,
+    /// Windows itself. Without the background taken off: what they use, the stand does not get. Null without the meter.
+    /// </summary>
+    public double? ForeignCores => Load.Processor is { } load ? Foreign(load).Sum(process => process.Value) / load.Length.TotalSeconds : null;
+
+    /// <summary>The foreign processes that used the most, with their processor seconds a second.</summary>
+    public IReadOnlyList<(string Name, double Cores)> TopForeign(int count) =>
+        Load.Processor is { } load
+            ? [.. Foreign(load).OrderByDescending(process => process.Value).Take(count).Select(process => (process.Key, process.Value / load.Length.TotalSeconds))]
+            : [];
+
+    private static IEnumerable<KeyValuePair<string, double>> Foreign(ProcessorUsage used) =>
+        used.Seconds.Where(process => !StandProcesses.Contains(process.Key));
 
     private double? PerPayment(double used, double backgroundPerSecond, TimeSpan length) =>
         FinalPayments > 0 ? (used - backgroundPerSecond * length.TotalSeconds) / FinalPayments : null;

@@ -22,6 +22,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
     {
         var columns = Columns(settings, options);
         var text = new StringBuilder();
+        var resets = options.ResetOnClose ?? settings.ResetsOnClose;
 
         text.Append("# Матрица этапа 3\n\n");
         text.Append(Numbers, $"{started:dd.MM.yyyy}, {started:HH:mm}–{DateTimeOffset.Now:HH:mm}. ");
@@ -30,8 +31,11 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(options.WarmupSeconds > 0
             ? string.Create(Numbers, $"прогрев — {options.WarmupSeconds} с после каждого запуска Payments.Api, {K6.WarmUpRate(options.SelectedRuns.First())} платежей в секунду. ")
             : "без прогрева. ");
-        text.Append(Numbers, $"Фон снимается {options.BackgroundSeconds} с перед каждым повтором.\n\n");
-        text.Append(Numbers, $"Стенд: {stand.Laptop}; {stand.Postgres}; пул соединений Payments.Api — {settings.PoolSize}. ");
+        text.Append(Numbers, $"Фон снимается {options.BackgroundSeconds} с перед каждым повтором. ");
+        text.Append(Numbers, $"Порог посторонних процессов — {options.MaxForeignCores} логического процессора (`--max-foreign-cores`).\n\n");
+        text.Append(Numbers, $"Стенд: {stand.Laptop}; {stand.Postgres}; пул соединений Payments.Api — {settings.PoolSize}, ");
+        text.Append(resets ? "соединения сбрасываются (`DISCARD ALL`)" : "без сброса соединений (`No Reset On Close=true`)");
+        text.Append(options.ResetOnClose is null ? ". " : " — задано параметром `--reset-on-close`. ");
         text.Append(stand.Containers is { } containers ? $"Контейнеры Docker во время серии: {string.Join(", ", containers)}.\n\n" : "Какие контейнеры Docker работали, неизвестно.\n\n");
         text.Append(options.Fresh
             ? "Перед матрицей базы payments и ledger очищены, топики payments.captured и payments.finalized и группа Ledger удалены (`--fresh`).\n\n"
@@ -117,8 +121,12 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("Фон — что те же процессы тратят за секунду без нагрузки: он снят перед повтором и вычтен за всю длину окна. Стоимость ответов 429 и незавершённых платежей делится на завершённые. ");
         text.Append("Эмулятор банка, Docker (Kafka, Redis) и сама матрица в эти столбцы не входят, они — в `run-<повтор>-cpu.csv`.\n");
         text.Append("- **Коммитов** — рост `xact_commit` в `pg_stat_database` на платёж, тоже без фона. Каждая команда без `BEGIN` — своя транзакция, поэтому считаются и чтения, и команды relay. ");
-        text.Append("Npgsql сбрасывает соединение из пула командой `DISCARD ALL`, и это ещё одна транзакция, без записи на диск: три команды платежа дают шесть коммитов.\n");
+        text.Append(resets
+            ? "Npgsql сбрасывает соединение из пула командой `DISCARD ALL`, и это ещё одна транзакция, без записи на диск: три команды платежа дают шесть коммитов.\n"
+            : "Соединения из пула не сбрасываются (`No Reset On Close=true`), поэтому три команды платежа дают три коммита.\n");
         text.Append("- **Процессор ноутбука** — доля времени, когда логические процессоры были заняты чем угодно, пока работал k6. «—» — цифра не измерена.\n");
+        text.Append("- **Посторонние процессы** — сколько логических процессоров в среднем за окно нагрузки заняло всё, что не относится к стенду: браузер, антивирус, сама Windows. Фон не вычтен: занятое ими стенду не досталось. " +
+            "Процессы различаются по имени: другой PostgreSQL, приложения в WSL и лишние контейнеры сюда не попадают.\n");
         text.Append("- **p99** — из итога k6; **hot 201** — только платежи горячего продавца с решением банка, без быстрых ответов 429.\n");
         text.Append("- **202** — доля ответов 202 у остальных продавцов и у горячего: банк не дал решения вовремя — таймаут, ответ 500 или открытый circuit breaker. ");
         text.Append("Такой платёж ждёт восстановления, которое спросит банк о решении позже.\n");
@@ -135,7 +143,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("**Отменено у other** — сколько платежей остальных продавцов `voided`, **у hot** — доля `voided` от платежей горячего продавца в базе (без 429). **Очередь пуста через** — когда после нагрузки опустела очередь восстановления `pending_payments`; ");
         text.Append("следующий повтор начинается только после этого, и итоги платежей читаются тоже после.\n");
         text.Append(Numbers, $"- **Недействителен** — повтор, после которого очередь восстановления не опустела за {RecoveryWait.AfterLoadTimeout.TotalMinutes:0} мин, или чистый прогон (`--outcomes`), ");
-        text.Append(Numbers, $"где нужным исходом закончилось меньше {RepeatFlaw.PurePercent} % созданных платежей или остались платежи без итогового статуса. ");
+        text.Append(Numbers, $"где нужным исходом закончилось меньше {RepeatFlaw.PurePercent} % созданных платежей или остались платежи без итогового статуса, или повтор, во время которого посторонние процессы заняли больше {options.MaxForeignCores} логического процессора. ");
         text.Append("В медианы он не входит; «повторов 2 из 3» в названии прогона — сколько повторов в медиане. `/invariants` в медианах — по всем повторам: нарушенный журнал — ошибка в любом из них.\n");
         if (options.Antifraud)
         {
@@ -203,6 +211,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         new("Коммитов payments на платёж", r => r.Cost.PaymentsCommits, Hundredths),
         new("Коммитов ledger на платёж", r => r.Cost.LedgerCommits, value => value is { } v ? v.ToString("0.0000", Numbers) : "—"),
         new("Процессор ноутбука", r => r.Cost.BusyShare, Percent),
+        new("Посторонние процессы, логических процессоров", r => r.Cost.ForeignCores, Hundredths),
     ];
 
     /// <summary>The repeats a median is taken of.</summary>

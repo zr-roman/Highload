@@ -44,6 +44,24 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void Series_Says_Whether_The_Connections_Are_Reset()
+    {
+        var repeat = MixRepeat(0, postgres: 40);
+
+        Assert.Contains("соединения сбрасываются (`DISCARD ALL`). ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("без сброса соединений (`No Reset On Close=true`) — задано параметром", WriteWith(["--rates", "1000", "--reset-on-close", "off"], repeat), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Series_Says_What_The_Foreign_Processes_May_Use()
+    {
+        var repeat = MixRepeat(0, postgres: 40);
+
+        Assert.Contains("Порог посторонних процессов — 0,7 логического процессора", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("Порог посторонних процессов — 1,5 логического процессора", WriteWith(["--rates", "1000", "--max-foreign-cores", "1.5"], repeat), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Broken_Ledger_Of_An_Invalid_Repeat_Is_Not_Hidden_By_The_Median()
     {
         var broken = Samples.Repeat(Mix, 1, Samples.Outcomes(captured: 9800, declined: 200), Samples.Cost(40, 10_000), NotEmpty, invariants: false);
@@ -102,9 +120,11 @@ public sealed class ReportTests : IDisposable
     private static RunResult MixRepeat(int repeat, double postgres, QueueWait? queue = null) =>
         Samples.Repeat(Mix, repeat, Samples.Outcomes(captured: 9800, declined: 200), Samples.Cost(postgres, 10_000), queue);
 
-    private string Write(params RunResult[] results)
+    private string Write(params RunResult[] results) => WriteWith(["--rates", "1000"], results);
+
+    private string WriteWith(string[] options, params RunResult[] results)
     {
-        new Report(path, Samples.Stand, Samples.Settings, MatrixOptions.Parse(["--rates", "1000"])).Write(results);
+        new Report(path, Samples.Stand, Samples.Settings, MatrixOptions.Parse(options)).Write(results);
         return File.ReadAllText(path);
     }
 

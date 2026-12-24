@@ -58,6 +58,7 @@ public enum RunOutcome
 /// has finished them; Queue is how the wait for that ended. Antifraud is what the logs of
 /// Payments.Api tell of its checks, and AntifraudCores the processor of its container, both with --antifraud alone.
 /// Cost is the processor time and the commits of the repeat, for the price of a payment.
+/// MaxForeignCores is what the processes outside the stand may use before the repeat is invalid (--max-foreign-cores).
 /// </summary>
 public sealed record RunResult(
     MatrixRun Run,
@@ -74,10 +75,11 @@ public sealed record RunResult(
     QueueWait Queue,
     AntifraudEvents? Antifraud,
     double? AntifraudCores,
-    PaymentCost Cost)
+    PaymentCost Cost,
+    double MaxForeignCores)
 {
     /// <summary>Why the repeat does not count; empty if it does.</summary>
-    public IReadOnlyList<RepeatFlaw> Flaws { get; } = RepeatFlaw.Of(Run.Outcome, Outcomes, Queue);
+    public IReadOnlyList<RepeatFlaw> Flaws { get; } = RepeatFlaw.Of(Run.Outcome, Outcomes, Queue, Cost, MaxForeignCores);
 
     public bool Valid => Flaws.Count == 0;
 

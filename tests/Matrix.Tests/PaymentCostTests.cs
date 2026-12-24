@@ -64,6 +64,27 @@ public class PaymentCostTests
     }
 
     [Fact]
+    public void Foreign_Processes_Are_All_But_The_Stand_With_Its_Docker()
+    {
+        var cost = new PaymentCost(
+            Samples.Window(30, commits: 0),
+            Samples.Window(100, commits: 0, (PaymentCost.Postgres, 300), (PaymentCost.K6, 60), ("vmmemWSL", 120), ("chrome.exe", 40), ("MsMpEng.exe", 10)),
+            BusyShare: null,
+            FinalPayments: 1000);
+
+        Assert.Equal(0.5, cost.ForeignCores!.Value, 6);
+        Assert.Equal([("chrome.exe", 0.4)], cost.TopForeign(1));
+    }
+
+    [Fact]
+    public void Without_The_Processor_Meter_Foreign_Processes_Are_Unknown()
+    {
+        var window = new CostWindow(TimeSpan.FromSeconds(30), null, TimeSpan.FromSeconds(42), PaymentsCommits: 0, LedgerCommits: null);
+
+        Assert.Null(new PaymentCost(window, window, BusyShare: null, FinalPayments: 1).ForeignCores);
+    }
+
+    [Fact]
     public void Repeat_Without_A_Final_Payment_Has_No_Price()
     {
         var cost = Samples.Cost(postgresSeconds: 100, finalPayments: 0, commits: 500);

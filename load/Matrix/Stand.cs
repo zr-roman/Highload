@@ -8,7 +8,7 @@ namespace Matrix;
 /// each in one instance or several; with --antifraud also the antifraud service in a container (AntifraudContainer).
 /// Kafka, Redis, the dashboard and Postgres it only uses.
 /// </summary>
-public sealed class Stand(string repository, string reports, MatrixOptions options) : IDisposable
+public sealed class Stand(string repository, string reports, StandSettings stand, MatrixOptions options) : IDisposable
 {
     // The launch profiles of the services and the emulator's default BANK_ADDR. /invariants is asked of the first Ledger.
     public const string LedgerUrl = "http://localhost:5200";
@@ -223,6 +223,10 @@ public sealed class Stand(string repository, string reports, MatrixOptions optio
             // with the matrices before the saga. With it, the service of the container: the cost of the check in the way.
             ["Antifraud__Mode"] = Antifraud is null ? "Fake" : options.Grpc ? "Grpc" : "Http",
         };
+
+        // --reset-on-close: the connection string of appsettings.json with this one setting changed.
+        if (options.ResetOnClose is { } reset)
+            settings["ConnectionStrings__Payments"] = stand.PaymentsDatabaseWith(reset);
 
         // --outcomes voided: the fake antifraud denies every payment the bank approved, and the saga voids it.
         if (run.Outcome == RunOutcome.Voided)

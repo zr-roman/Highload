@@ -1,4 +1,6 @@
-﻿namespace Matrix;
+﻿using System.Globalization;
+
+namespace Matrix;
 
 /// <summary>The command line of the matrix.</summary>
 public sealed record MatrixOptions(
@@ -6,7 +8,8 @@ public sealed record MatrixOptions(
     int HotQuota, bool BankFailsHot, int Ledgers, int LedgerBatch, int PrefillRows, bool? StaleIndex,
     bool Antifraud = false, int? AntifraudWorkers = null, int? AntifraudVelocity = null, bool Grpc = false, int GrpcChannels = 1,
     int? Rate = null, bool GrpcTrace = false,
-    IReadOnlyList<int>? Rates = null, IReadOnlyList<RunOutcome>? Outcomes = null, int BackgroundSeconds = 30)
+    IReadOnlyList<int>? Rates = null, IReadOnlyList<RunOutcome>? Outcomes = null, int BackgroundSeconds = 30,
+    bool? ResetOnClose = null, double MaxForeignCores = RepeatFlaw.DefaultMaxForeignCores)
 {
     /// <summary>uvicorn processes of the antifraud container: four, as the second measurement of the antifraud held 1000 a second with.</summary>
     public int Workers => AntifraudWorkers ?? 4;
@@ -79,6 +82,10 @@ public sealed record MatrixOptions(
                           between them (default: 1)
           --ledger-batch B at most B payments in a batch of the ledger, Consumer:BatchSize; 1: a statement and
                           a commit of offsets per payment (default: 0, the value of appsettings.json)
+          --max-foreign-cores C  a repeat is invalid when the processes outside the stand used more than C logical
+                          processors (default: 0.7, measured on a laptop with 8 of them)
+          --reset-on-close on|off  Payments.Api resets a connection taken from the pool again with DISCARD ALL, a commit
+                          of its own, or does not, No Reset On Close=true (default: as in appsettings.json)
           --prefill N     write N captured payments a day old into payments before the warm-up, as on a stand
                           that has worked for days; needs --fresh (default: 0)
           --stale-index on|off  put the partial index of the first measurement of the search for stale payments
@@ -139,16 +146,15 @@ public sealed record MatrixOptions(
                 "--bank-fails-hot" => options with { BankFailsHot = true },
                 "--ledgers" => options with { Ledgers = ParseNumber(name, Value(), min: 1) },
                 "--ledger-batch" => options with { LedgerBatch = ParseNumber(name, Value(), min: 1) },
+                "--max-foreign-cores" => options with { MaxForeignCores = ParseCores(name, Value()) },
+                "--reset-on-close" => options with { ResetOnClose = ParseOnOff(name, Value()) },
                 "--prefill" => options with { PrefillRows = ParseNumber(name, Value(), min: 1) },
                 "--antifraud-grpc" => options with { Antifraud = true, Grpc = true },
                 "--grpc-channels" => options with { GrpcChannels = ParseNumber(name, Value(), min: 1) },
                 "--antifraud" => options with { Antifraud = true },
                 "--antifraud-workers" => options with { AntifraudWorkers = ParseNumber(name, Value(), min: 1) },
                 "--antifraud-velocity" => options with { AntifraudVelocity = ParseNumber(name, Value(), min: 1) },
-                "--stale-index" => options with
-                {
-                    StaleIndex = Value() switch { "on" => true, "off" => false, var other => throw Error($"--stale-index takes on or off, got {other}") },
-                },
+                "--stale-index" => options with { StaleIndex = ParseOnOff(name, Value()) },
                 _ => throw Error($"Unknown option {name}"),
             };
         }
@@ -227,6 +233,14 @@ public sealed record MatrixOptions(
         int.TryParse(value, out var number) && number >= min
             ? number
             : throw Error($"{name} takes a whole number from {min}, got {value}");
+
+    private static bool ParseOnOff(string name, string value) =>
+        value switch { "on" => true, "off" => false, _ => throw Error($"{name} takes on or off, got {value}") };
+
+    private static double ParseCores(string name, string value) =>
+        double.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var cores) && cores > 0
+            ? cores
+            : throw Error($"{name} takes a number above 0, with a dot, such as 0.7, got {value}");
 
     private static MatrixException Error(string message) => new($"{message}\n\n{Usage}");
 }

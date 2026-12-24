@@ -1,3 +1,5 @@
+using Npgsql;
+
 namespace Matrix.Tests;
 
 public class MatrixOptionsTests
@@ -49,10 +51,48 @@ public class MatrixOptionsTests
     [InlineData("do not go with --antifraud or --bank-fails-hot", "--outcomes", "voided", "--bank-fails-hot")]
     [InlineData("--background takes a whole number from 10", "--background", "5")]
     [InlineData("--duration takes a whole number from 10", "--duration", "-1")]
+    [InlineData("--max-foreign-cores takes a number above 0", "--max-foreign-cores", "0")]
+    [InlineData("--max-foreign-cores takes a number above 0, with a dot", "--max-foreign-cores", "0,7")]
+    [InlineData("--reset-on-close takes on or off, got yes", "--reset-on-close", "yes")]
+    [InlineData("--stale-index takes on or off, got yes", "--stale-index", "yes")]
     [InlineData("--prefill needs --fresh", "--prefill", "100")]
     [InlineData("Unknown option --step", "--step", "1000")]
     public void Wrong_Options_Stop_The_Matrix_With_The_Reason(string reason, params string[] args) =>
         Assert.Contains(reason, Assert.Throws<MatrixException>(() => MatrixOptions.Parse(args)).Message.Split('\n')[0], StringComparison.Ordinal);
+
+    [Fact]
+    public void Reset_Of_Connections_Is_As_In_The_Settings_Unless_The_Option_Is_Given()
+    {
+        Assert.Null(MatrixOptions.Parse(["--rates", "1000"]).ResetOnClose);
+        Assert.True(MatrixOptions.Parse(["--rates", "1000", "--reset-on-close", "on"]).ResetOnClose);
+        Assert.False(MatrixOptions.Parse(["--rates", "1000", "--reset-on-close", "off"]).ResetOnClose);
+    }
+
+    [Fact]
+    public void Limit_Of_The_Foreign_Processes_Is_0_7_Unless_The_Option_Is_Given()
+    {
+        Assert.Equal(0.7, MatrixOptions.Parse(["--rates", "1000"]).MaxForeignCores);
+        Assert.Equal(1.25, MatrixOptions.Parse(["--rates", "1000", "--max-foreign-cores", "1.25"]).MaxForeignCores);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(";No Reset On Close=true")]
+    public void Connection_String_With_Another_Reset_Keeps_Everything_Else(string reset)
+    {
+        const string timeouts = "-c idle_in_transaction_session_timeout=15s -c statement_timeout=5s";
+        var settings = Samples.Settings with { PaymentsDatabase = $"Host=localhost;Port=5433;Database=payments;Maximum Pool Size=16;Options={timeouts}{reset}" };
+
+        Assert.Equal(reset.Length == 0, settings.ResetsOnClose);
+        foreach (var resets in new[] { true, false })
+        {
+            var changed = new NpgsqlConnectionStringBuilder(settings.PaymentsDatabaseWith(resets));
+
+            Assert.Equal(!resets, changed.NoResetOnClose);
+            Assert.Equal(timeouts, changed.Options);
+            Assert.Equal(("localhost", 5433, "payments", 16), (changed.Host, changed.Port, changed.Database, changed.MaxPoolSize));
+        }
+    }
 
     [Fact]
     public void Mixed_Outcome_Goes_With_A_Failing_Bank() =>

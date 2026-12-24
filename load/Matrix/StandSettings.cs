@@ -39,6 +39,17 @@ public sealed record StandSettings(
     /// <summary>Connections to Postgres of one instance of Payments.Api.</summary>
     public int PoolSize => new NpgsqlConnectionStringBuilder(PaymentsDatabase).MaxPoolSize;
 
+    /// <summary>Whether Payments.Api resets the connections of its pool, as its connection string has it.</summary>
+    public bool ResetsOnClose => !new NpgsqlConnectionStringBuilder(PaymentsDatabase).NoResetOnClose;
+
+    /// <summary>
+    /// <see cref="PaymentsDatabase"/> with DISCARD ALL or without it (--reset-on-close). Npgsql sends one before the first
+    /// command on every connection taken from the pool again, and a service that opens a connection per statement pays for
+    /// two commits instead of one. The price of going without: the state of a session, such as a SET, outlives its user.
+    /// </summary>
+    public string PaymentsDatabaseWith(bool resetOnClose) =>
+        new NpgsqlConnectionStringBuilder(PaymentsDatabase) { NoResetOnClose = !resetOnClose }.ConnectionString;
+
     /// <summary>The port of Kafka: its bootstrap server is host:port.</summary>
     public int KafkaPort => int.Parse(Kafka[(Kafka.LastIndexOf(':') + 1)..], CultureInfo.InvariantCulture);
 
