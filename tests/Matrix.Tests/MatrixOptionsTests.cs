@@ -54,6 +54,7 @@ public class MatrixOptionsTests
     [InlineData("--max-foreign-cores takes a number above 0", "--max-foreign-cores", "0")]
     [InlineData("--max-foreign-cores takes a number above 0, with a dot", "--max-foreign-cores", "0,7")]
     [InlineData("--reset-on-close takes on or off, got yes", "--reset-on-close", "yes")]
+    [InlineData("--insert-batching takes on or off, got 1", "--insert-batching", "1")]
     [InlineData("--stale-index takes on or off, got yes", "--stale-index", "yes")]
     [InlineData("--prefill needs --fresh", "--prefill", "100")]
     [InlineData("Unknown option --step", "--step", "1000")]
@@ -66,6 +67,14 @@ public class MatrixOptionsTests
         Assert.Null(MatrixOptions.Parse(["--rates", "1000"]).ResetOnClose);
         Assert.True(MatrixOptions.Parse(["--rates", "1000", "--reset-on-close", "on"]).ResetOnClose);
         Assert.False(MatrixOptions.Parse(["--rates", "1000", "--reset-on-close", "off"]).ResetOnClose);
+    }
+
+    [Fact]
+    public void Group_Insert_Is_As_In_The_Settings_Unless_The_Option_Is_Given()
+    {
+        Assert.Null(MatrixOptions.Parse(["--rates", "1000"]).InsertBatching);
+        Assert.True(MatrixOptions.Parse(["--rates", "1000", "--insert-batching", "on"]).InsertBatching);
+        Assert.False(MatrixOptions.Parse(["--rates", "1000", "--insert-batching", "off"]).InsertBatching);
     }
 
     [Fact]

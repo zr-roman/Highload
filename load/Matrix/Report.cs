@@ -23,6 +23,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         var columns = Columns(settings, options);
         var text = new StringBuilder();
         var resets = options.ResetOnClose ?? settings.ResetsOnClose;
+        var batches = options.InsertBatching ?? settings.BatchesInserts;
 
         text.Append("# Матрица этапа 3\n\n");
         text.Append(Numbers, $"{started:dd.MM.yyyy}, {started:HH:mm}–{DateTimeOffset.Now:HH:mm}. ");
@@ -35,7 +36,9 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(Numbers, $"Порог посторонних процессов — {options.MaxForeignCores} логического процессора (`--max-foreign-cores`).\n\n");
         text.Append(Numbers, $"Стенд: {stand.Laptop}; {stand.Postgres}; пул соединений Payments.Api — {settings.PoolSize}, ");
         text.Append(resets ? "соединения сбрасываются (`DISCARD ALL`)" : "без сброса соединений (`No Reset On Close=true`)");
-        text.Append(options.ResetOnClose is null ? ". " : " — задано параметром `--reset-on-close`. ");
+        text.Append(options.ResetOnClose is null ? "; " : " — задано параметром `--reset-on-close`; ");
+        text.Append(batches ? "платежи вставляются пачками, один `INSERT` на пачку" : "каждый платёж вставляется своим `INSERT`");
+        text.Append(options.InsertBatching is null ? ". " : " — задано параметром `--insert-batching`. ");
         text.Append(stand.Containers is { } containers ? $"Контейнеры Docker во время серии: {string.Join(", ", containers)}.\n\n" : "Какие контейнеры Docker работали, неизвестно.\n\n");
         text.Append(options.Fresh
             ? "Перед матрицей базы payments и ledger очищены, топики payments.captured и payments.finalized и группа Ledger удалены (`--fresh`).\n\n"
@@ -121,13 +124,16 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("Фон — что те же процессы тратят за секунду без нагрузки: он снят перед повтором и вычтен за всю длину окна. Стоимость ответов 429 и незавершённых платежей делится на завершённые. ");
         text.Append("Эмулятор банка, Docker (Kafka, Redis) и сама матрица в эти столбцы не входят, они — в `run-<повтор>-cpu.csv`.\n");
         text.Append("- **Коммитов** — рост `xact_commit` в `pg_stat_database` на платёж, тоже без фона. Каждая команда без `BEGIN` — своя транзакция, поэтому считаются и чтения, и команды relay. ");
+        text.Append(batches
+            ? "Проведённый платёж — это две своих команды, `authorized` и итог, и доля в `INSERT` своей пачки: чем больше пачка, тем меньше доля. "
+            : "Проведённый платёж — это три команды: `INSERT`, `authorized` и итог. ");
         text.Append(resets
-            ? "Npgsql сбрасывает соединение из пула командой `DISCARD ALL`, и это ещё одна транзакция, без записи на диск: три команды платежа дают шесть коммитов.\n"
-            : "Соединения из пула не сбрасываются (`No Reset On Close=true`), поэтому три команды платежа дают три коммита.\n");
+            ? "Npgsql сбрасывает соединение из пула командой `DISCARD ALL`, и это ещё одна транзакция на команду, без записи на диск.\n"
+            : "Соединения из пула не сбрасываются (`No Reset On Close=true`), поэтому команда даёт один коммит.\n");
         text.Append("- **Процессор ноутбука** — доля времени, когда логические процессоры были заняты чем угодно, пока работал k6. «—» — цифра не измерена.\n");
         text.Append("- **Посторонние процессы** — сколько логических процессоров в среднем за окно нагрузки заняло всё, что не относится к стенду: браузер, антивирус, сама Windows. Фон не вычтен: занятое ими стенду не досталось. " +
             "Процессы различаются по имени: другой PostgreSQL, приложения в WSL и лишние контейнеры сюда не попадают.\n");
-        text.Append("- **p99** — из итога k6; **hot 201** — только платежи горячего продавца с решением банка, без быстрых ответов 429.\n");
+        text.Append("- **p50, p99** — из итога k6; **hot 201** — только платежи горячего продавца с решением банка, без быстрых ответов 429.\n");
         text.Append("- **202** — доля ответов 202 у остальных продавцов и у горячего: банк не дал решения вовремя — таймаут, ответ 500 или открытый circuit breaker. ");
         text.Append("Такой платёж ждёт восстановления, которое спросит банк о решении позже.\n");
         text.Append("- **429 у hot** — доля ответов 429 у горячего продавца; **hot прошло** — его платежи, которые сервис принял (201 и 202), в секунду.\n");
@@ -300,6 +306,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
 
     private static Column[] Columns(StandSettings settings, MatrixOptions options) =>
     [
+        new("p50 other, мс", r => r.K6.P50Other, value => value is { } v ? v.ToString("0.0", Numbers) : "—"),
         new("p99 other, мс", r => r.K6.P99Other, Milliseconds),
         new("p99 hot, мс", r => r.Run.HasHotMerchant ? r.K6.P99Hot : null, Milliseconds),
         new("p99 hot 201, мс", r => r.Run.HasHotMerchant ? r.K6.P99Hot201 : null, Milliseconds),

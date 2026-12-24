@@ -39,7 +39,7 @@ internal static class Samples
         run.Label(repeat),
         DurationSeconds: 100,
         new K6Result(
-            Started: LoadFinished.AddSeconds(-100), Finished: LoadFinished, P99Other: 10, P99Hot: 0, P99Hot201: 0, HotRequests: 0, HotRateLimited: 0,
+            Started: LoadFinished.AddSeconds(-100), Finished: LoadFinished, P50Other: 5, P99Other: 10, P99Hot: 0, P99Hot201: 0, HotRequests: 0, HotRateLimited: 0,
             HotFailed: 0, Hot202: 0, OtherRequests: outcomes.Made, Other202: 0, Dropped: 0, CrossedThresholds: []),
         new BacklogSummary(OutboxMaxAgeSeconds: 0, LagMax: new long[8], Messages: new long[8], CaughtUpSeconds: 1, LongestGapSeconds: 1, PeakWrite: new double[8], PeakWriteTotal: 0),
         LimiterOutages: 0,

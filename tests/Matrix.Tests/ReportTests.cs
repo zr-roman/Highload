@@ -48,8 +48,17 @@ public sealed class ReportTests : IDisposable
     {
         var repeat = MixRepeat(0, postgres: 40);
 
-        Assert.Contains("соединения сбрасываются (`DISCARD ALL`). ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("соединения сбрасываются (`DISCARD ALL`); ", Write(repeat), StringComparison.Ordinal);
         Assert.Contains("без сброса соединений (`No Reset On Close=true`) — задано параметром", WriteWith(["--rates", "1000", "--reset-on-close", "off"], repeat), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Series_Says_Whether_The_Payments_Are_Inserted_In_Groups()
+    {
+        var repeat = MixRepeat(0, postgres: 40);
+
+        Assert.Contains("каждый платёж вставляется своим `INSERT`. ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("один `INSERT` на пачку — задано параметром `--insert-batching`", WriteWith(["--rates", "1000", "--insert-batching", "on"], repeat), StringComparison.Ordinal);
     }
 
     [Fact]

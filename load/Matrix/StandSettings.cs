@@ -17,6 +17,9 @@ public sealed record StandSettings(
 
     public int HotBurst { get; init; } = Burst;
 
+    /// <summary>Whether Payments.Api inserts the payments of a few milliseconds with one statement.</summary>
+    public bool BatchesInserts { get; init; }
+
     public static StandSettings Read(string repository)
     {
         var paymentsApi = ReadAppSettings(repository, "Payments.Api");
@@ -33,7 +36,10 @@ public sealed record StandSettings(
             TokensPerSecond: limit.GetProperty(nameof(TokensPerSecond)).GetInt32(),
             Burst: limit.GetProperty(nameof(Burst)).GetInt32(),
             // Recovery takes a payment once it is this old: a payment finished later than that after it went through recovery.
-            StaleAfter: TimeSpan.Parse(paymentsApi.GetProperty("Recovery").GetProperty(nameof(StaleAfter)).GetString()!, System.Globalization.CultureInfo.InvariantCulture));
+            StaleAfter: TimeSpan.Parse(paymentsApi.GetProperty("Recovery").GetProperty(nameof(StaleAfter)).GetString()!, System.Globalization.CultureInfo.InvariantCulture))
+        {
+            BatchesInserts = paymentsApi.GetProperty("InsertBatching").GetProperty("Enabled").GetBoolean(),
+        };
     }
 
     /// <summary>Connections to Postgres of one instance of Payments.Api.</summary>

@@ -99,6 +99,7 @@ public static class MatrixRunner
                 (options.Instances > 1 ? $", {options.Instances} instances of Payments.Api" : "") +
                 (options.Ledgers > 1 ? $", {options.Ledgers} instances of Ledger" : "") +
                 (options.ResetOnClose is { } reset ? $", No Reset On Close={(reset ? "false" : "true")}" : "") +
+                (options.InsertBatching is { } batches ? $", the group insert {(batches ? "on" : "off")}" : "") +
                 (options.Antifraud ? $", the antifraud in a container with {options.Workers} processes" : ""));
             await stand.StartAsync(group.First(), ct);
             await backlog.WaitLedgerAssignedAsync(options.Ledgers, ct);

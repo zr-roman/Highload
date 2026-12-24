@@ -227,6 +227,8 @@ public sealed class Stand(string repository, string reports, StandSettings stand
         // --reset-on-close: the connection string of appsettings.json with this one setting changed.
         if (options.ResetOnClose is { } reset)
             settings["ConnectionStrings__Payments"] = stand.PaymentsDatabaseWith(reset);
+        if (options.InsertBatching is { } batches)
+            settings["InsertBatching__Enabled"] = batches ? "true" : "false";
 
         // --outcomes voided: the fake antifraud denies every payment the bank approved, and the saga voids it.
         if (run.Outcome == RunOutcome.Voided)

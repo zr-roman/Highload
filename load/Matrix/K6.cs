@@ -72,6 +72,7 @@ public sealed class K6(string script, string reports, IReadOnlyList<string> paym
 public sealed record K6Result(
     DateTimeOffset Started,
     DateTimeOffset Finished,
+    double P50Other,
     double P99Other,
     double P99Hot,
     double P99Hot201,
@@ -112,6 +113,7 @@ public sealed record K6Result(
         return new K6Result(
             started,
             finished,
+            P50Other: Get("http_req_duration{merchant:other}", "med"),
             P99Other: Get("http_req_duration{merchant:other}", "p(99)"),
             P99Hot: Get("http_req_duration{merchant:hot}", "p(99)"),
             P99Hot201: Get("http_req_duration{merchant:hot,status:201}", "p(99)"),
