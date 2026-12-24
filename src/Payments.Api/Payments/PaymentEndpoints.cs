@@ -19,9 +19,10 @@ public static class PaymentEndpoints
     private static async Task<IResult> CreatePaymentAsync(
         CreatePaymentRequest request,
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
-        PaymentStore store,
+        PaymentIntake intake,
         PaymentSaga saga,
         PaymentsMetrics metrics,
+        HttpResponse response,
         CancellationToken cancellationToken)
     {
         var errors = PaymentRules.Validate(request, idempotencyKey);
@@ -42,8 +43,19 @@ public static class PaymentEndpoints
         // 1. A short write before talking to the bank: if the process dies later,
         // the payment exists in 'created' and can be resolved by a recovery job.
 
-        if (!await store.TryInsertAsync(payment, cancellationToken))
-            return await ReplayAsync(store, payment, metrics, cancellationToken);
+        var (taken, recorded) = await intake.TakeAsync(payment, cancellationToken);
+
+        switch (taken)
+        {
+            case IntakeResult.Existing:
+                return Replay(recorded, payment, metrics);
+
+            case IntakeResult.Overloaded:
+                // Nothing is written, and the bank has not been asked: the same request may be sent again.
+                response.Headers.RetryAfter = "1";
+                return Results.Problem("Too many payments are waiting for the database, retry the request.",
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
 
         Activity.Current?.SetTag("payment.id", payment.Id.ToString());
 
@@ -52,7 +64,8 @@ public static class PaymentEndpoints
         // cancellation token is not used: if the client disconnects after the bank approved, the result must still be
         // recorded.
 
-        var result = await saga.RunAsync(payment, CancellationToken.None);
+        // Not 'created' any more only if the answer to the insert was lost and took so long that recovery came first.
+        var result = recorded!.Status == PaymentStatus.Created ? await saga.RunAsync(payment, CancellationToken.None) : recorded;
 
         // Step 3. A final status is the answer. A payment still in progress, the bank or the antifraud silent, gets 202:
         // recovery finishes it, and the client asks GET /payments/{id}.
@@ -63,11 +76,8 @@ public static class PaymentEndpoints
     }
 
     /// <summary>The same Idempotency-Key came again: answer with the existing payment instead of paying twice.</summary>
-    private static async Task<IResult> ReplayAsync(
-        PaymentStore store, Payment attempted, PaymentsMetrics metrics, CancellationToken cancellationToken)
+    private static IResult Replay(Payment? existing, Payment attempted, PaymentsMetrics metrics)
     {
-        var existing = await store.FindByIdempotencyKeyAsync(attempted.MerchantId, attempted.IdempotencyKey, cancellationToken);
-
         if (existing is null)
             return Results.Problem("The payment for this Idempotency-Key was not found, retry the request.",
                 statusCode: StatusCodes.Status409Conflict);
