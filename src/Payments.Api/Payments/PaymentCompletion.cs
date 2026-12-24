@@ -40,6 +40,10 @@ public sealed class PaymentCompletion(
     public async Task<bool> RecordVoidedAsync(Payment payment, CancellationToken cancellationToken) =>
         await store.MarkVoidedAsync(payment.Id, Key(payment), cancellationToken);
 
+    // Timeout reversal: 'voided' before the bank has confirmed anything, with the void owed to it (PaymentStore).
+    public async Task<bool> ReverseAsync(Payment payment, CancellationToken cancellationToken) =>
+        await store.MarkReversedAsync(payment.Id, Key(payment), cancellationToken);
+
     // The key of every event of a payment. A large merchant, one with a quota of its own, has its payments spread over
     // the partitions, of payments.captured and payments.finalized alike.
     private string Key(Payment payment) =>

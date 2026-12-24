@@ -162,6 +162,38 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(1L, await db.CountOutboxAsync(Topics.PaymentsFinalized, Ct));
     }
 
+    [Fact]
+    public async Task Reversed_Payment_Stays_In_The_Queue_With_Its_Debt_Until_It_Is_Settled()
+    {
+        var id = await db.InsertPaymentAsync(Age, "created", Ct);
+
+        Assert.True(await store.MarkReversedAsync(id, "42", Ct));
+
+        Assert.Equal("voided", await db.GetStatusAsync(id, Ct));
+        await AssertFinalizedEventAsync(id, "42", PaymentFinalStatus.Voided);
+        Assert.Equal(id, Assert.Single(await store.FindStaleInProgressAsync(TimeSpan.Zero, 10, Ct)).Id);
+
+        await store.SettleVoidAsync(id, Ct);
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+    }
+
+    [Theory]
+    [InlineData("authorized")]      // the request got there first: its hold must not be voided
+    [InlineData("captured")]
+    [InlineData("declined")]
+    [InlineData("voided")]
+    public async Task Only_A_Created_Payment_Is_Reversed(string status)
+    {
+        var id = await db.InsertPaymentAsync(Age, status, Ct);
+        var pending = await db.CountPendingAsync(Ct);
+
+        Assert.False(await store.MarkReversedAsync(id, "42", Ct));
+        await store.SettleVoidAsync(id, Ct);                        // no debt: nothing to take out of the queue
+
+        Assert.Equal(status, await db.GetStatusAsync(id, Ct));
+        Assert.Equal(pending, await db.CountPendingAsync(Ct));
+        Assert.Equal(0L, await db.CountOutboxAsync(Ct));
+    }
 
     // The one PaymentFinalized of the payment, read back with the serializer its consumers use, says what the row says.
     private async Task AssertFinalizedEventAsync(Guid id, string key, string status)

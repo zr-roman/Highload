@@ -154,6 +154,14 @@ public sealed class PaymentRecovery(
                     Interlocked.Increment(ref pass.Skipped);
                     break;
 
+                case SagaStep.OwesVoid:
+                    // Its own attempts and pauses, and the pass goes on: the void goes through the pipeline of the
+                    // merchant, whose failures say nothing of the bank for the others. If the bank is down for all, the
+                    // first lookup stops the pass.
+                    PaymentRecoveryLog.VoidOwed(logger, payment.Id, result.Reason);
+                    await DeferAsync(payment, pass, cancellationToken);
+                    break;
+
                 default:
                     throw new InvalidOperationException($"Unexpected saga step {result.Step} for payment {payment.Id}");
             }
@@ -161,14 +169,20 @@ public sealed class PaymentRecovery(
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             PaymentRecoveryLog.RecoveryFailed(logger, ex, payment.Id);
-            Interlocked.Increment(ref pass.Skipped);
             // If PostgreSQL is unavailable this update fails too: let the pass fail and retry later, without
             // misclassifying a system-wide outage as a permanent payment failure.
-            var manualReview = await store.DeferRecoveryAsync(payment.Id, cancellationToken);
-            Interlocked.Increment(ref pass.Deferred);
-            if (manualReview)
-                PaymentRecoveryLog.ManualReview(logger, payment.Id);
+            await DeferAsync(payment, pass, cancellationToken);
         }
+    }
+
+    // A failure of this payment alone: it is tried again after a pause, and after the fifth one a person looks at it.
+    private async Task DeferAsync(Payment payment, RecoveryPass pass, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref pass.Skipped);
+        var manualReview = await store.DeferRecoveryAsync(payment.Id, cancellationToken);
+        Interlocked.Increment(ref pass.Deferred);
+        if (manualReview)
+            PaymentRecoveryLog.ManualReview(logger, payment.Id);
     }
 
     /// <summary>
@@ -220,4 +234,7 @@ internal static partial class PaymentRecoveryLog
 
     [LoggerMessage(EventId = 1052, Level = LogLevel.Error, Message = "Payment {PaymentId} needs manual recovery review after repeated failures")]
     internal static partial void ManualReview(ILogger logger, Guid paymentId);
+
+    [LoggerMessage(EventId = 1061, Level = LogLevel.Warning, Message = "Payment {PaymentId} is voided, but the bank still owes a confirmation: {Reason}")]
+    internal static partial void VoidOwed(ILogger logger, Guid paymentId, string reason);
 }

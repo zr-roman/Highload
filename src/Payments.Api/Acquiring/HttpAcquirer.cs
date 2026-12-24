@@ -65,7 +65,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
     // Lookups go through the shared pipeline, whoever the merchant (BankPipeline). Only recovery makes them, and it stops
     // a pass at the first lookup without an answer, so failed lookups are a small share of the shared calls. When the
     // bank fails a large merchant, that merchant's breaker is open, and a lookup through it would not reach the bank;
-    // through the shared one it gets its 404, and recovery declines the payment.
+    // through the shared one it gets its 404, and recovery reverses the payment.
     public async Task<AcquirerDecision?> FindDecisionAsync(Guid paymentId, CancellationToken cancellationToken)
     {
         try
@@ -115,7 +115,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
             switch (response.StatusCode)
             {
                 case HttpStatusCode.NotFound:
-                    // Not in the normal flow: the bank approved this payment before. The emulator forgets on restart.
+                    // Not in the normal flow: the emulator records the void of a payment it does not know.
                     HttpAcquirerLog.MissingDecision(logger, payment.Id);
                     return VoidOutcome.NotFound;
 

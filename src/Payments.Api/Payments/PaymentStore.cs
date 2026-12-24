@@ -8,7 +8,7 @@ namespace Payments.Api.Payments;
 /// All SQL of the payments database. Every method is a single statement: one round trip and one implicit
 /// transaction, so no transaction ever stays open between calls.
 /// </summary>
-public sealed class PaymentStore(NpgsqlDataSource dataSource)
+public sealed partial class PaymentStore(NpgsqlDataSource dataSource)
 {
     private const string SelectColumns = "id, merchant_id, idempotency_key, request_hash, amount, currency, fee, status, created_at";
 
@@ -176,6 +176,46 @@ public sealed class PaymentStore(NpgsqlDataSource dataSource)
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
+    /// <summary>
+    /// Recovery gives up on an authorization the bank knows nothing of (timeout reversal): the payment is 'voided' now,
+    /// and the void at the bank is owed. The status, the event and the debt are written by one statement, so no crash
+    /// leaves a voided payment without a void to send. The row of pending_payments stays, marked: recovery sends the
+    /// void and only then takes it out (<see cref="SettleVoidAsync"/>).
+    /// Only from 'created', as <see cref="MarkAuthorizedAsync"/>: of the two, one wins. If the request has authorized
+    /// the payment meanwhile, this one changes nothing, and no void goes to the bank.
+    /// The attempts start from zero: those before were lookups that failed, not voids.
+    /// </summary>
+    public async Task<bool> MarkReversedAsync(Guid paymentId, string messageKey, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand($"""
+            WITH reversed AS (
+                UPDATE payments
+                SET status = 'voided', updated_at = now()
+                WHERE id = $1 AND status = 'created'
+                RETURNING {FinalColumns}
+            ),
+            owed AS (
+                INSERT INTO pending_payments (id, created_at, bank_void_owed)
+                SELECT id, created_at, true FROM reversed
+                ON CONFLICT (id) DO UPDATE SET bank_void_owed = true, recovery_attempts = 0, retry_after = NULL
+            )
+            INSERT INTO outbox (topic, message_key, payload)
+            SELECT $2, $3, {FinalizedPayload} FROM reversed
+            """);
+
+        AddFinalizedParameters(command, paymentId, messageKey);
+
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    /// <summary>The bank holds no money for the reversed payment and never will: the debt is paid, the row leaves the queue.</summary>
+    public async Task SettleVoidAsync(Guid paymentId, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand("DELETE FROM pending_payments WHERE id = $1 AND bank_void_owed");
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = paymentId });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     private static void AddFinalizedParameters(NpgsqlCommand command, Guid paymentId, string messageKey)
     {
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = paymentId });
@@ -200,16 +240,17 @@ public sealed class PaymentStore(NpgsqlDataSource dataSource)
     }
 
     /// <summary>
-    /// The oldest payments in progress, 'created' or 'authorized', from pending_payments, not all of them. The status
-    /// is checked on payments all the same: a row of the queue whose payment is already final must not take a place
-    /// in the batch.
+    /// The oldest payments in progress, 'created' or 'authorized', from pending_payments, not all of them, and with
+    /// them the reversed ones, 'voided', whose void the bank has not confirmed yet. The status is checked on payments
+    /// all the same: any other row of the queue whose payment is already final must not take a place in the batch.
     /// </summary>
     public async Task<IReadOnlyList<Payment>> FindStaleInProgressAsync(TimeSpan staleAfter, int batchSize, CancellationToken cancellationToken)
     {
         var sql = $"""
             SELECT {SelectPaymentColumns}
             FROM pending_payments q JOIN payments p ON p.id = q.id
-            WHERE q.created_at < now() - $1 AND p.status IN ('created', 'authorized')
+            WHERE q.created_at < now() - $1
+              AND (p.status IN ('created', 'authorized') OR (p.status = 'voided' AND q.bank_void_owed))
               AND NOT q.manual_review AND (q.retry_after IS NULL OR q.retry_after <= now())
             ORDER BY q.created_at LIMIT $2
             """;

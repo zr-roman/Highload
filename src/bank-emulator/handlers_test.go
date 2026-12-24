@@ -188,10 +188,6 @@ const voidPath = "/v1/authorizations/p-1/void"
 
 func TestVoidHandler(t *testing.T) {
 	h := NewHandler(NewBank(Config{}))
-	if rec := call(t, h, http.MethodPost, voidPath, ""); rec.Code != http.StatusNotFound {
-		t.Fatalf("before any POST: want 404, got %d: %s", rec.Code, rec.Body)
-	}
-
 	call(t, h, http.MethodPost, "/v1/authorizations", validBody)
 	rec := call(t, h, http.MethodPost, voidPath, "")
 	if rec.Code != http.StatusOK {
@@ -208,6 +204,23 @@ func TestVoidHandler(t *testing.T) {
 	}
 	if got := call(t, h, http.MethodGet, "/v1/authorizations/p-1", ""); got.Body.String() != rec.Body.String() {
 		t.Errorf("GET after the void must show it: want %s, got %s", rec.Body, got.Body)
+	}
+}
+
+func TestVoidBeforeTheAuthorizationLeavesNoHold(t *testing.T) {
+	h := NewHandler(NewBank(Config{}))
+
+	rec := call(t, h, http.MethodPost, voidPath, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("void of an unknown payment: want 200, got %d: %s", rec.Code, rec.Body)
+	}
+	if a := decode[Authorization](t, rec); a.Status != StatusVoided || a.VoidedAt == nil {
+		t.Fatalf("want a voided authorization with voidedAt, got %+v", a)
+	}
+
+	late := call(t, h, http.MethodPost, "/v1/authorizations", validBody)
+	if late.Code != http.StatusOK || late.Body.String() != rec.Body.String() {
+		t.Errorf("the late authorization must get the void: want %s, got %d %s", rec.Body, late.Code, late.Body)
 	}
 }
 

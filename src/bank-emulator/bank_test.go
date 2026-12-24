@@ -235,14 +235,66 @@ func TestVoidDeclined(t *testing.T) {
 	}
 }
 
-func TestVoidUnknown(t *testing.T) {
-	b := NewBank(Config{})
+func TestVoidUnknownIsRemembered(t *testing.T) {
+	b := NewBank(Config{DeclinePercent: 0})
 
-	if _, err := b.Void("p-1"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("void of an unknown payment: want ErrNotFound, got %v", err)
+	voided, err := b.Void("p-1")
+	if err != nil {
+		t.Fatalf("void of an unknown payment: %v", err)
 	}
-	if _, ok := b.Get("p-1"); ok {
-		t.Error("a void of an unknown payment must not create a decision")
+	if voided.PaymentID != "p-1" || voided.Status != StatusVoided || voided.VoidedAt == nil || voided.AuthorizationCode != "" {
+		t.Fatalf("want a voided decision for p-1 without a code, got %+v", voided)
+	}
+	if got, ok := b.Get("p-1"); !ok || got != voided {
+		t.Errorf("Get after the void: want %+v, got %+v (found: %v)", voided, got, ok)
+	}
+	if again, err := b.Void("p-1"); err != nil || again != voided {
+		t.Errorf("a repeated void must get the same answer: want %+v, got %+v (error: %v)", voided, again, err)
+	}
+}
+
+// The authorization that comes after its own reversal: a hold now would be left for good, nobody would void it.
+func TestLateAuthorizationOfAVoidedPaymentIsNotApproved(t *testing.T) {
+	b := NewBank(Config{DeclinePercent: 0})
+	voided, err := b.Void("p-1")
+	if err != nil {
+		t.Fatalf("Void returned an error: %v", err)
+	}
+
+	for i := range 2 { // the request itself, then a retry of it
+		late, err := b.Authorize(testRequest("p-1"))
+		if err != nil || late != voided {
+			t.Fatalf("authorization %d after the void: want %+v, got %+v (error: %v)", i, voided, late, err)
+		}
+	}
+
+	other := testRequest("p-1")
+	other.Amount = 999
+	if _, err := b.Authorize(other); !errors.Is(err, ErrConflict) {
+		t.Errorf("the payment id is taken by the late authorization: want ErrConflict for another amount, got %v", err)
+	}
+}
+
+// Payments.Api drops its debt of a void on a 409, because a declined payment can never be approved later.
+func TestDeclineIsFinalForAuthorizationAndVoid(t *testing.T) {
+	b := NewBank(Config{DeclinePercent: 100})
+	declined, err := b.Authorize(testRequest("p-1"))
+	if err != nil || declined.Status != StatusDeclined {
+		t.Fatalf("want a declined payment, got %+v (error: %v)", declined, err)
+	}
+
+	b.cfg.DeclinePercent = 0 // from now on the bank approves every new payment
+	if again, err := b.Authorize(testRequest("p-1")); err != nil || again != declined {
+		t.Fatalf("a repeated authorization: want %+v, got %+v (error: %v)", declined, again, err)
+	}
+	if _, err := b.Void("p-1"); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("void of a declined payment: want ErrNotApproved, got %v", err)
+	}
+	if got, _ := b.Get("p-1"); got != declined || got.AuthorizationCode != "" {
+		t.Errorf("no hold after the void: want %+v, got %+v", declined, got)
+	}
+	if late, err := b.Authorize(testRequest("p-1")); err != nil || late.Status != StatusDeclined {
+		t.Errorf("an authorization after the refused void: want %q, got %+v (error: %v)", StatusDeclined, late, err)
 	}
 }
 
@@ -305,5 +357,12 @@ func TestMerchantOf(t *testing.T) {
 	}
 	if got, ok := b.MerchantOf("p-1"); !ok || got != 42 {
 		t.Errorf("want merchant 42, got %d (found: %v)", got, ok)
+	}
+
+	if _, err := b.Void("p-2"); err != nil {
+		t.Fatalf("Void returned an error: %v", err)
+	}
+	if got, ok := b.MerchantOf("p-2"); ok {
+		t.Errorf("a void names no merchant, got %d", got)
 	}
 }

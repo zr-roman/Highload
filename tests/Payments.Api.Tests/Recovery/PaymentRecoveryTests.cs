@@ -56,13 +56,11 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal("the antifraud allowed it", record.GetStructuredStateValue("Reason"));
     }
 
-    [Theory]
-    [InlineData(AcquirerOutcome.Declined, "the bank declined it")]
-    [InlineData(null, "the bank has no decision")]      // 404: the authorization never reached the bank
-    public async Task Payment_Declined_Or_Missing_At_The_Bank_Is_Declined(AcquirerOutcome? answer, string reason)
+    [Fact]
+    public async Task Payment_Declined_At_The_Bank_Is_Declined()
     {
         var id = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
-        bank.Answer(id, answer);
+        bank.Answer(id, AcquirerOutcome.Declined);
 
         await using var host = await RecoveryHost.StartAsync(db, bank, time, antifraud: antifraud, cancellationToken: Ct);
         await host.WaitForPassesAsync(1);
@@ -76,7 +74,7 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
 
         var record = Assert.Single(host.Logs.GetSnapshot(), r => r.GetStructuredStateValue("Reason") is not null);
         Assert.Equal("Declined", record.GetStructuredStateValue("Status"));
-        Assert.Equal(reason, record.GetStructuredStateValue("Reason"));
+        Assert.Equal("the bank declined it", record.GetStructuredStateValue("Reason"));
         Assert.Equal(0, antifraud.ChecksFor(id));                  // nothing is held, nothing to check
     }
 
@@ -114,20 +112,22 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
         var missing = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
         bank.Answer(approved, AcquirerOutcome.Approved);
         bank.Answer(declined, AcquirerOutcome.Declined);
-        bank.NoDecision(missing);
+        bank.NoDecision(missing);               // 404: reversed, see TimeoutReversalTests
+        bank.AnswerVoid(missing, VoidOutcome.Voided);
 
         await using var host = await RecoveryHost.StartAsync(db, bank, time, cancellationToken: Ct);
         await host.WaitForPassesAsync(1);
 
         Assert.Equal("captured", await db.GetStatusAsync(approved, Ct));
         Assert.Equal("declined", await db.GetStatusAsync(declined, Ct));
-        Assert.Equal("declined", await db.GetStatusAsync(missing, Ct));
+        Assert.Equal("voided", await db.GetStatusAsync(missing, Ct));
 
         var pass = Assert.Single(host.Passes);
         Assert.Equal(ActivityStatusCode.Unset, pass.Status);
         Assert.Equal(3, Tag(pass, "recovery.batch.size"));
         Assert.Equal(1, Tag(pass, "recovery.captured"));
-        Assert.Equal(2, Tag(pass, "recovery.declined"));
+        Assert.Equal(1, Tag(pass, "recovery.declined"));
+        Assert.Equal(1, Tag(pass, "recovery.voided"));
         Assert.Equal(0, Tag(pass, "recovery.skipped"));
         Assert.Equal(0, Tag(pass, "recovery.previously_resolved"));
     }

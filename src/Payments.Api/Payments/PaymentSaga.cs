@@ -51,7 +51,7 @@ public sealed class PaymentSaga(
     /// Recovery: goes on from where the saga of a stuck payment stopped. From 'created' it asks the bank for its
     /// decision instead of authorizing again; from 'authorized' it goes straight to the antifraud, which answers a
     /// repeated check with its stored decision. No fail open: nobody waits for recovery, so a payment without a decision
-    /// of the antifraud waits for one.
+    /// of the antifraud waits for one. A payment already 'voided' is one recovery reversed and still owes the bank a void.
     /// </summary>
     public async Task<SagaResult> ContinueAsync(Payment payment, CancellationToken cancellationToken)
     {
@@ -60,13 +60,16 @@ public sealed class PaymentSaga(
             case PaymentStatus.Created:
                 var decision = await acquirer.FindDecisionAsync(payment.Id, cancellationToken);
 
-                // 404: the authorization never reached the bank, and no money is held.
+                // 404 says that no money is held now, not that none will be: the authorization may still be on its way.
                 return Counted(decision is null
-                    ? await DeclineAsync(payment, "the bank has no decision", cancellationToken)
+                    ? await ReverseAsync(payment, cancellationToken)
                     : await AfterBankAsync(payment, decision.Outcome, SagaPath.Recovery, cancellationToken), SagaPath.Recovery);
 
             case PaymentStatus.Authorized:
                 return Counted(await CheckAsync(payment, SagaPath.Recovery, cancellationToken), SagaPath.Recovery);
+
+            case PaymentStatus.Voided:
+                return await PayVoidDebtAsync(payment, cancellationToken);
 
             default:
                 throw new InvalidOperationException($"Payment {payment.Id} is {payment.Status}: the saga has nothing to continue");
@@ -174,6 +177,47 @@ public sealed class PaymentSaga(
             ? new SagaResult(payment with { Status = PaymentStatus.Declined }, SagaStep.Done, reason)
             : await MovedOnAsync(payment.Id, cancellationToken);
 
+    // Timeout reversal. The request may be alive still, only late: it may authorize the payment at any moment, and no
+    // lease or time budget calls back a request already sent to the bank. So the decision is made where both sides meet:
+    // first here, in the row, where of 'created -> voided' and 'created -> authorized' one wins; then at the bank, where
+    // the void of this payment id wins over an authorization that comes after it and releases the hold of one before it.
+    private async Task<SagaResult> ReverseAsync(Payment payment, CancellationToken cancellationToken)
+    {
+        if (!await completion.ReverseAsync(payment, cancellationToken))
+            return await MovedOnAsync(payment.Id, cancellationToken);
+
+        metrics.Voided(VoidReason.TimeoutReversal, SagaPath.Recovery);
+        return await PayVoidDebtAsync(payment with { Status = PaymentStatus.Voided }, cancellationToken);
+    }
+
+    private async Task<SagaResult> PayVoidDebtAsync(Payment reversed, CancellationToken cancellationToken)
+    {
+        var outcome = await acquirer.VoidAsync(reversed, cancellationToken);
+
+        switch (outcome)
+        {
+            case VoidOutcome.Voided:
+                await store.SettleVoidAsync(reversed.Id, cancellationToken);
+                return new SagaResult(reversed, SagaStep.Done, "the bank had no decision, reversed");
+
+            case VoidOutcome.Conflict:
+                // The late authorization was declined. The debt is paid only because a decline is final at the bank: no
+                // later authorization of the same payment id can be approved (docs/decisions.md).
+                await store.SettleVoidAsync(reversed.Id, cancellationToken);
+                return new SagaResult(reversed, SagaStep.Done, "the bank had no decision, reversed; it declined the late authorization");
+
+            case VoidOutcome.NotFound:
+                // Not an answer to rely on: a bank that does not remember the void would approve a late authorization.
+                return new SagaResult(reversed, SagaStep.OwesVoid, "the bank does not know the payment and has not recorded its void");
+
+            case VoidOutcome.Unknown:
+                return new SagaResult(reversed, SagaStep.OwesVoid, "no answer from the bank to the void");
+
+            default:
+                throw new InvalidOperationException($"Unexpected void outcome {outcome} for payment {reversed.Id}");
+        }
+    }
+
     // The compensation of the authorization: the bank releases the hold on the buyer's money.
     private async Task<SagaResult> VoidAsync(Payment authorized, SagaPath path, CancellationToken cancellationToken)
     {
@@ -246,6 +290,9 @@ public enum VoidReason
 
     /// <summary>The bank answered the authorization or the lookup with an authorization voided before.</summary>
     BankVoided,
+
+    /// <summary>The bank had no decision for a stuck payment: recovery voided it here first, then at the bank.</summary>
+    TimeoutReversal,
 }
 
 /// <summary>Where a saga stopped.</summary>
@@ -262,6 +309,9 @@ public enum SagaStep
 
     /// <summary>The antifraud gave no decision, and the payment did not fail open: it waits in 'authorized'.</summary>
     WaitsForAntifraud,
+
+    /// <summary>The payment is 'voided' for good, but the bank has not confirmed the void: recovery sends it again.</summary>
+    OwesVoid,
 }
 
 /// <summary>The payment as the saga left it, where it stopped, and why, in words for the log.</summary>

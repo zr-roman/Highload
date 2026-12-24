@@ -91,13 +91,9 @@ func (b *Bank) handleVoid(w http.ResponseWriter, r *http.Request) {
 	paymentID := r.PathValue("paymentId")
 
 	// First the merchant: the request carries none, and BANK_ERROR_MERCHANT fails by merchant.
+	// An unknown payment has no merchant yet: its void is remembered all the same (Bank.Void).
 	merchantID, ok := b.MerchantOf(paymentID)
-	if !ok {
-		writeError(w, http.StatusNotFound, ErrNotFound.Error())
-		return
-	}
-
-	if merchantID == b.cfg.ErrorMerchant {
+	if ok && merchantID == b.cfg.ErrorMerchant {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("simulated bank failure for merchant %d", merchantID))
 		return
 	}
@@ -113,9 +109,6 @@ func (b *Bank) handleVoid(w http.ResponseWriter, r *http.Request) {
 
 	auth, err := b.Void(paymentID)
 	switch {
-	case errors.Is(err, ErrNotFound):
-		writeError(w, http.StatusNotFound, err.Error())
-		return
 	case errors.Is(err, ErrNotApproved):
 		writeError(w, http.StatusConflict, err.Error())
 		return

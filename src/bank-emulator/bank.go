@@ -11,15 +11,12 @@ import (
 const (
 	StatusApproved = "approved"
 	StatusDeclined = "declined"
-	StatusVoided   = "voided" // approved, then cancelled before the money was taken
+	StatusVoided   = "voided" // cancelled before the money was taken: after an approval, or before the authorization came
 )
 
 var (
 	// ErrConflict: the payment id was already used for a payment with other details.
 	ErrConflict = errors.New("payment id already used with different payment details")
-
-	// ErrNotFound: the bank has no decision for this payment id.
-	ErrNotFound = errors.New("no decision for this payment")
 
 	// ErrNotApproved: the payment was declined, so there is no authorization to void.
 	ErrNotApproved = errors.New("payment was declined, there is nothing to void")
@@ -35,6 +32,7 @@ type AuthorizationRequest struct {
 
 // Authorization is the bank's decision. The same payment id always gets the same decision;
 // the only change it can see later is a void of an approved payment.
+// A void that comes before the authorization is a decision too: the authorization that comes late gets it.
 type Authorization struct {
 	PaymentID         string     `json:"paymentId"`
 	Status            string     `json:"status"`                      // StatusApproved, StatusDeclined or StatusVoided
@@ -44,9 +42,15 @@ type Authorization struct {
 }
 
 // decision is what the bank remembers about a payment: the request, to detect conflicts, and the answer.
+// The request is empty while the payment is only voided: its authorization has not come yet, and may never come.
 type decision struct {
 	request       AuthorizationRequest
 	authorization Authorization
+}
+
+// decided reports whether the decision answers an authorization; a void of an unknown payment has none to answer yet.
+func (d decision) decided() bool {
+	return d.request.PaymentID != ""
 }
 
 // Bank decides on payments and remembers every decision. It is safe for concurrent use.
@@ -76,6 +80,13 @@ func (b *Bank) Authorize(req AuthorizationRequest) (Authorization, error) {
 
 	d, ok := b.decisions[req.PaymentID]
 
+	// Отмена пришла раньше авторизации: холд не ставится, платёж остаётся отменённым.
+	if ok && !d.decided() {
+		d.request = req // from now on a request with other details is a conflict, as for any payment
+		b.decisions[req.PaymentID] = d
+		return d.authorization, nil
+	}
+
 	// Платёж уже был: те же данные — сохранённый ответ, другие — конфликт.
 	if ok {
 		if req != d.request {
@@ -98,14 +109,19 @@ func (b *Bank) Authorize(req AuthorizationRequest) (Authorization, error) {
 
 // Void cancels an approved authorization: the hold on the customer's money is released.
 // Idempotent: voiding a voided payment returns the same authorization, with the same VoidedAt.
-// ErrNotFound if the bank has no decision for the payment, ErrNotApproved if it was declined.
+// The bank has no decision for the payment: the void is remembered, and an authorization that comes later is not
+// approved (timeout reversal). ErrNotApproved if the payment was declined: that decision is final, so no later
+// authorization of the same payment id can be approved either.
 func (b *Bank) Void(paymentID string) (Authorization, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	d, ok := b.decisions[paymentID]
+	now := time.Now().UTC()
 	if !ok {
-		return Authorization{}, ErrNotFound
+		auth := Authorization{PaymentID: paymentID, Status: StatusVoided, DecidedAt: now, VoidedAt: &now}
+		b.decisions[paymentID] = decision{authorization: auth}
+		return auth, nil
 	}
 
 	switch d.authorization.Status {
@@ -116,7 +132,6 @@ func (b *Bank) Void(paymentID string) (Authorization, error) {
 	}
 
 	// Status = Approved: keep the code and the time of the decision, add the time of the void.
-	now := time.Now().UTC()
 	d.authorization.VoidedAt = &now
 	d.authorization.Status = StatusVoided
 	b.decisions[paymentID] = d // the map holds copies: the changed one has to be stored back
@@ -133,14 +148,14 @@ func (b *Bank) Get(paymentID string) (Authorization, bool) {
 	return d.authorization, ok
 }
 
-// MerchantOf returns the merchant of a payment the bank has decided on. The void handler needs it
+// MerchantOf returns the merchant of a payment the bank has seen an authorization of. The void handler needs it
 // to fail the requests of BANK_ERROR_MERCHANT: a void carries only the payment id.
 func (b *Bank) MerchantOf(paymentID string) (int64, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	d, ok := b.decisions[paymentID]
-	return d.request.MerchantID, ok
+	return d.request.MerchantID, ok && d.decided()
 }
 
 // chance reports true with the given probability in percent: 0 never, 100 always.

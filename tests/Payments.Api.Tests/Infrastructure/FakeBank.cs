@@ -13,7 +13,7 @@ public sealed class FakeBank : IAcquirer
 {
     private readonly ConcurrentDictionary<Guid, Func<CancellationToken, Task<AcquirerDecision?>>> answers = new();
     private readonly ConcurrentDictionary<Guid, AcquirerOutcome> authorizations = new();
-    private readonly ConcurrentDictionary<Guid, VoidOutcome> voidAnswers = new();
+    private readonly ConcurrentDictionary<Guid, Func<Task<VoidOutcome>>> voidAnswers = new();
     private readonly ConcurrentDictionary<Guid, int> voidsByPayment = new();
     private readonly ConcurrentDictionary<Guid, int> lookupsByPayment = new();
     private readonly ConcurrentQueue<Guid> lookupOrder = new();
@@ -37,8 +37,11 @@ public sealed class FakeBank : IAcquirer
     /// <summary>The answer to the authorization of the payment, the request path of the saga.</summary>
     public void AnswerAuthorization(Guid paymentId, AcquirerOutcome outcome) => authorizations[paymentId] = outcome;
 
-    /// <summary>The answer to a void of the payment's authorization, the compensation of the saga.</summary>
-    public void AnswerVoid(Guid paymentId, VoidOutcome outcome) => voidAnswers[paymentId] = outcome;
+    /// <summary>The answer to a void of the payment's authorization, the compensation of the saga or a reversal.</summary>
+    public void AnswerVoid(Guid paymentId, VoidOutcome outcome) => ScriptVoid(paymentId, () => Task.FromResult(outcome));
+
+    /// <summary>Any other behaviour of a void: a look at the database at the moment the bank gets it.</summary>
+    public void ScriptVoid(Guid paymentId, Func<Task<VoidOutcome>> answer) => voidAnswers[paymentId] = answer;
 
     /// <summary>The bank's decision; null means it has none (404): the authorization never reached it.</summary>
     public void Answer(Guid paymentId, AcquirerOutcome? outcome) =>
@@ -97,8 +100,8 @@ public sealed class FakeBank : IAcquirer
     public Task<VoidOutcome> VoidAsync(Payment payment, CancellationToken cancellationToken)
     {
         voidsByPayment.AddOrUpdate(payment.Id, 1, (_, count) => count + 1);
-        if (voidAnswers.TryGetValue(payment.Id, out var outcome))
-            return Task.FromResult(outcome);
+        if (voidAnswers.TryGetValue(payment.Id, out var answer))
+            return answer();
 
         unscripted.Enqueue(payment.Id);
         throw new InvalidOperationException($"The test gave the bank no answer to a void of payment {payment.Id}");
