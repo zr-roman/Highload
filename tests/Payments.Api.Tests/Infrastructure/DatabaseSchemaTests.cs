@@ -319,6 +319,79 @@ public sealed class DatabaseSchemaTests(PostgresFixture db)
         });
     }
 
+    [Fact]
+    public async Task Index_Build_That_Fails_Once_The_Lock_Is_Granted_Frees_It()
+    {
+        await WithDatabaseAsync(async connectionString =>
+        {
+            await using var dataSource = NpgsqlDataSource.Create(connectionString);
+            await DatabaseSchema.ApplyAsync(dataSource, SchemaPath, SchemaAfterPath, Ct);
+
+            // The search path puts this function before the one of the server: it takes the lock, then fails, as a
+            // cancellation that comes after the grant does.
+            await ExecuteAsync(dataSource, """
+                CREATE SCHEMA broken_lock;
+                CREATE FUNCTION broken_lock.pg_try_advisory_lock(key bigint) RETURNS boolean LANGUAGE plpgsql
+                    AS $$ BEGIN PERFORM pg_catalog.pg_try_advisory_lock(key); RAISE EXCEPTION 'granted, then failed'; END $$;
+                """);
+            await using var failing = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(connectionString)
+            {
+                NoResetOnClose = true,
+                Options = "-c search_path=broken_lock,pg_catalog,public",
+            });
+
+            var (name, definition) = Assert.Single(SchemaAfterStart.Indexes);
+            var error = await Assert.ThrowsAsync<PostgresException>(
+                () => DatabaseSchema.CreateIndexConcurrentlyAsync(failing, name, definition, Ct));
+
+            Assert.Equal("granted, then failed", error.MessageText);
+            Assert.Equal(0, await CountAdvisoryLocksAsync(dataSource));
+        });
+    }
+
+    [Fact]
+    public async Task Session_That_Cannot_Be_Cleaned_After_An_Index_Build_Is_Closed_And_The_Error_Of_The_Build_Is_Kept()
+    {
+        await WithDatabaseAsync(async connectionString =>
+        {
+            await using var other = NpgsqlDataSource.Create(connectionString);
+            await using var dataSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(connectionString)
+            {
+                MaxPoolSize = 1,
+                NoResetOnClose = true,
+                Options = "-c statement_timeout=5s -c lock_timeout=200ms",
+            });
+
+            // DISCARD ALL drops the temporary tables of the session, and it cannot drop one locked by another session.
+            await ExecuteAsync(dataSource, "CREATE TEMP TABLE held (id int)");
+            await using var holder = await other.OpenConnectionAsync(Ct);
+            await using var transaction = await holder.BeginTransactionAsync(Ct);
+            await using (var hold = new NpgsqlCommand("""
+                DO $$ BEGIN
+                    EXECUTE (SELECT format('LOCK TABLE %s', oid::regclass) FROM pg_class WHERE relname = 'held');
+                END $$
+                """, holder, transaction))
+                await hold.ExecuteNonQueryAsync(Ct);
+
+            var error = await Assert.ThrowsAsync<PostgresException>(
+                () => DatabaseSchema.CreateIndexConcurrentlyAsync(dataSource, "no_index", "no_such_table (id)", Ct));
+
+            Assert.Equal(PostgresErrorCodes.UndefinedTable, error.SqlState);
+            await using var show = dataSource.CreateCommand("SHOW statement_timeout");
+            Assert.Equal("5s", await show.ExecuteScalarAsync(Ct));      // left at 0 in the session of the build
+            Assert.Equal(0, await CountAdvisoryLocksAsync(other));
+        });
+    }
+
+    private static async Task<long> CountAdvisoryLocksAsync(NpgsqlDataSource dataSource)
+    {
+        await using var command = dataSource.CreateCommand("""
+            SELECT count(*) FROM pg_locks
+            WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            """);
+        return (long)(await command.ExecuteScalarAsync(Ct))!;
+    }
+
     private static async Task<IndexState> ReadIndexAsync(NpgsqlDataSource dataSource, string name)
     {
         await using var command = dataSource.CreateCommand("""

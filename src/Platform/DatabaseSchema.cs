@@ -13,6 +13,9 @@ public static class DatabaseSchema
 
     private static readonly TimeSpan IndexLockRetry = TimeSpan.FromSeconds(2);
 
+    // The service may be stopping: a connection that no longer answers must not take up the shutdown timeout.
+    private const int CleanTimeoutSeconds = 5;
+
     /// <summary>
     /// Applies an idempotent schema script (CREATE ... IF NOT EXISTS) at startup.
     /// Deliberately simple; a real project would use migrations.
@@ -98,7 +101,7 @@ public static class DatabaseSchema
     /// <para>
     /// CONCURRENTLY cannot run in a transaction, nor in a script of several statements (one implicit transaction),
     /// so it is a statement of its own on its own connection; with no transaction, statement_timeout is lifted by a
-    /// session SET and reset afterwards, back to what the connection string gave.
+    /// session SET and reset afterwards, back to what the connection string gave (<see cref="CleanSessionAsync"/>).
     /// </para>
     /// <para>
     /// A build that fails or is killed midway, a pod stopped by Kubernetes for one, leaves the index behind INVALID:
@@ -115,11 +118,12 @@ public static class DatabaseSchema
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        while (!await TryLockIndexBuildsAsync(connection, cancellationToken))
-            await Task.Delay(IndexLockRetry, cancellationToken);
-
         try
         {
+            // Inside the try: a try that ends with an error or a cancellation may have been granted the lock already.
+            while (!await TryLockIndexBuildsAsync(connection, cancellationToken))
+                await Task.Delay(IndexLockRetry, cancellationToken);
+
             await ExecuteAsync(connection, "SET statement_timeout = 0", cancellationToken);
 
             var valid = await IndexIsValidAsync(connection, name, cancellationToken);
@@ -134,14 +138,34 @@ public static class DatabaseSchema
         }
         finally
         {
-            // A broken connection is not given back to the pool, and the server has dropped its lock with it.
-            if (connection.State == System.Data.ConnectionState.Open)
-            {
-                await ExecuteAsync(connection, "RESET statement_timeout", CancellationToken.None);
-                await using var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection);
-                unlock.Parameters.Add(new NpgsqlParameter<long> { TypedValue = IndexLockKey });
-                await unlock.ExecuteNonQueryAsync(CancellationToken.None);
-            }
+            await CleanSessionAsync(dataSource, connection);
+        }
+    }
+
+    /// <summary>
+    /// Leaves the pool a session without the lock and with the statement_timeout of the connection string, or no
+    /// session at all. It does not throw: an error here would hide that of the build, by which the caller decides
+    /// whether to try again.
+    /// </summary>
+    private static async Task CleanSessionAsync(NpgsqlDataSource dataSource, NpgsqlConnection connection)
+    {
+        // A broken connection is not given back to the pool, and the server has dropped its lock with it.
+        if (connection.State != System.Data.ConnectionState.Open)
+            return;
+
+        try
+        {
+            // One command for the lock and the setting. Sent here rather than left to Npgsql, which sends it only when
+            // the connection is taken from the pool again, and with No Reset On Close=true not at all. It also drops
+            // the prepared statements, of which Npgsql is not told: fine as long as Max Auto Prepare is off, as it is.
+            await using var discard = new NpgsqlCommand("DISCARD ALL", connection) { CommandTimeout = CleanTimeoutSeconds };
+            await discard.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch (Exception e) when (e is NpgsqlException or InvalidOperationException)
+        {
+            // Closes this connection too, once it is returned; the pool opens others when it needs them. Not
+            // NpgsqlConnection.ClearPool: it does nothing to the pool of an NpgsqlDataSource.
+            dataSource.Clear();
         }
     }
 
