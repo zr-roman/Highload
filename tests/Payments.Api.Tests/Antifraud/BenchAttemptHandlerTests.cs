@@ -15,11 +15,14 @@ public sealed class BenchAttemptHandlerTests
     public async Task Repeated_Send_Preserves_Request_And_Returns_Response()
     {
         var calls = 0;
-        using var handler = new BenchAttemptHandler { InnerHandler = new StubHandler(_ =>
+        using var handler = new BenchAttemptHandler
         {
-            calls++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
-        }) };
+            InnerHandler = new StubHandler(_ =>
+            {
+                calls++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            }),
+        };
         using var invoker = new HttpMessageInvoker(handler);
         using var request = new HttpRequestMessage(HttpMethod.Post, "http://localhost/check");
         using var first = await invoker.SendAsync(request, TestContext.Current.CancellationToken);

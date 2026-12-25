@@ -152,7 +152,7 @@ public sealed class PaymentSaga(
                     authorized.Id, authorized.Amount, threshold);
 
                 var captured = await CaptureAsync(authorized, "captured unchecked, the antifraud gave no decision", path, cancellationToken);
-                
+
                 if (captured.Step == SagaStep.Done)
                     metrics.FailOpen();
 

@@ -72,7 +72,7 @@ jobs:
           dotnet-version: 10.0.x
       # Testcontainers starts Postgres, Kafka and Redis in the Docker of the runner, as on the laptop.
       - name: Check C# formatting
-        run: dotnet format whitespace payments-platform.slnx --verify-no-changes --include src tests
+        run: dotnet format whitespace payments-platform.slnx --verify-no-changes --include src/ tests/  # the slashes matter: without them no file matches and the check always passes
       - name: Test .NET and merge coverage
         shell: pwsh
         run: ./tests/coverage.ps1

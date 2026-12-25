@@ -48,7 +48,7 @@ public static class DatabaseSchema
         {
             // A transaction-level lock: the commit releases it, and so does the rollback if the script fails.
             await using var takeLock = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction);
-            
+
             takeLock.Parameters.Add(new NpgsqlParameter<long> { TypedValue = SchemaLockKey });
             await takeLock.ExecuteNonQueryAsync(cancellationToken);
 

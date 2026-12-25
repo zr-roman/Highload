@@ -86,7 +86,10 @@ public sealed class HistoryStore(IMongoClient client, Microsoft.Extensions.Optio
             .Select(group => group.Last())
             .Select(document => new ReplaceOneModel<BsonDocument>(
                 Builders<BsonDocument>.Filter.Eq("_id", new BsonBinaryData(document.PaymentId, GuidRepresentation.Standard)),
-                document.ToBson()) { IsUpsert = true })
+                document.ToBson())
+            {
+                IsUpsert = true,
+            })
             .ToList();
 
         if (models.Count == 0)

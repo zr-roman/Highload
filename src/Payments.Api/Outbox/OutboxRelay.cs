@@ -167,7 +167,7 @@ public sealed class OutboxRelay(
         while (await reader.ReadAsync(cancellationToken))
             batch.Add(new OutboxMessage(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                 reader.GetFieldValue<DateTimeOffset>(4)));
-        
+
         return batch;
     }
 

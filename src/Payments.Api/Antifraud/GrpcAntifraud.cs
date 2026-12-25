@@ -112,7 +112,12 @@ public sealed class GrpcAntifraud(
     private static void Trace(string id, string phase, double elapsedMs, string status) =>
         Console.WriteLine("AF_TRACE " + System.Text.Json.JsonSerializer.Serialize(new
         {
-            id, phase, side = "client", unixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), elapsedMs, status,
+            id,
+            phase,
+            side = "client",
+            unixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            elapsedMs,
+            status,
         }));
 }
 

@@ -73,7 +73,7 @@ public sealed class HistoryBackfillTests(MongoFixture mongo)
             var stdout = process.StandardOutput.ReadToEndAsync(ct);
             var stderr = process.StandardError.ReadToEndAsync(ct);
             await process.WaitForExitAsync(ct);
-            
+
             Assert.True(process.ExitCode == 0, await stderr);
             Assert.Contains("History backfill completed: 506 payments processed.", await stdout);
             var rerun = backfill.RunAsync(ct);

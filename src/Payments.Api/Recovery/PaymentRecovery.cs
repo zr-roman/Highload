@@ -9,9 +9,9 @@ using System.Diagnostics;
 namespace Payments.Api.Recovery;
 
 public sealed class PaymentRecovery(
-    PaymentStore store, 
-    NpgsqlDataSource dataSource, 
-    IServiceScopeFactory serviceScopeFactory, 
+    PaymentStore store,
+    NpgsqlDataSource dataSource,
+    IServiceScopeFactory serviceScopeFactory,
     IOptions<RecoveryOptions> options,
     TimeProvider timeProvider,
     PaymentsMetrics metrics,

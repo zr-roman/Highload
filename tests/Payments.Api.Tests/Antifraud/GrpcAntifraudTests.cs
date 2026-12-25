@@ -133,8 +133,11 @@ public sealed class GrpcAntifraudTests
 
             return Task.FromResult(new CheckPaymentReply
             {
-                PaymentId = request.PaymentId, Decision = Decision.Deny, Score = 1,
-                Reasons = { "velocity" }, ModelVersion = "rules-2",
+                PaymentId = request.PaymentId,
+                Decision = Decision.Deny,
+                Score = 1,
+                Reasons = { "velocity" },
+                ModelVersion = "rules-2",
             });
         });
 
@@ -180,7 +183,8 @@ public sealed class GrpcAntifraudTests
     {
         var stub = new Stub((_, _) => Task.FromResult(new CheckPaymentReply
         {
-            PaymentId = Guid.NewGuid().ToString(), Decision = Decision.Allow,
+            PaymentId = Guid.NewGuid().ToString(),
+            Decision = Decision.Allow,
         }));
         using var services = Services(stub);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
