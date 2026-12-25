@@ -148,19 +148,31 @@ public sealed class PaymentsTable(NpgsqlDataSource payments)
     /// that began in the same microsecond count as one: about one in a thousand at 1000 a second. A statement that wrote
     /// nothing, every key of it taken, is not seen.
     /// </summary>
-    public async Task<InsertSizes> ReadInsertSizesAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
+    public Task<StatementSizes> ReadInsertSizesAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct) =>
+        ReadSizesAsync("SELECT count(*) AS size FROM payments WHERE created_at >= $1 AND created_at < $2 GROUP BY created_at", from, to, ct);
+
+    /// <summary>
+    /// How many of the same payments, those made from <paramref name="from"/> to <paramref name="to"/>, one statement
+    /// moved to 'captured': updated_at is the start of its transaction. Chosen by created_at, not by updated_at: the
+    /// payments of the warm-up captured in this time are not of this run. The transition to 'authorized' leaves no such
+    /// trace, the next one writes over its time.
+    /// </summary>
+    public Task<StatementSizes> ReadCaptureSizesAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct) =>
+        ReadSizesAsync("SELECT count(*) AS size FROM payments WHERE created_at >= $1 AND created_at < $2 AND status = 'captured' GROUP BY updated_at", from, to, ct);
+
+    private async Task<StatementSizes> ReadSizesAsync(string sizes, DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);
-        await using var command = new NpgsqlCommand("""
+        await using var command = new NpgsqlCommand($"""
             SELECT count(*), coalesce(sum(size), 0)::bigint, coalesce(percentile_disc(0.95) WITHIN GROUP (ORDER BY size), 0)
-            FROM (SELECT count(*) AS size FROM payments WHERE created_at >= $1 AND created_at < $2 GROUP BY created_at) AS inserts
+            FROM ({sizes}) AS statements
             """, connection) { CommandTimeout = 0 };
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from.UtcDateTime });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to.UtcDateTime });
         await using var reader = await command.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
 
-        return new InsertSizes(Inserts: reader.GetInt64(0), Payments: reader.GetInt64(1), P95: reader.GetInt64(2));
+        return new StatementSizes(Statements: reader.GetInt64(0), Payments: reader.GetInt64(1), P95: reader.GetInt64(2));
     }
 
     /// <summary>The search of PaymentRecovery once, with EXPLAIN ANALYZE: how long it took and how it read payments.</summary>
@@ -225,11 +237,11 @@ public sealed record PaymentOutcomes(
     public long Final => Captured + Declined + Voided;
 }
 
-/// <summary>The INSERTs of a repeat that wrote anything, and their payments; 95 % of them wrote P95 or fewer.</summary>
-public sealed record InsertSizes(long Inserts, long Payments, long P95)
+/// <summary>The statements of one kind in a repeat that wrote anything, and their payments; 95 % of them wrote P95 or fewer.</summary>
+public sealed record StatementSizes(long Statements, long Payments, long P95)
 {
-    /// <summary>Payments of one INSERT on average; null if there were none.</summary>
-    public double? Average => Inserts > 0 ? (double)Payments / Inserts : null;
+    /// <summary>Payments of one statement on average; null if there were none.</summary>
+    public double? Average => Statements > 0 ? (double)Payments / Statements : null;
 }
 
 /// <summary>One search of stale payments: its time, the node that read payments, the pages it touched (8 KB each).</summary>

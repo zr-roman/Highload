@@ -19,8 +19,8 @@ namespace Payments.Api.Tests.Payments;
 
 /// <summary>
 /// POST /payments over HTTP with a network to Postgres that loses answers: a payment whose insert was committed without
-/// the request hearing of it is still the request's own, and it goes on to the bank once. With the group insert and
-/// without it, the same.
+/// the request hearing of it is still the request's own, and it goes on to the bank once. With the group writes, of the
+/// insert and of the transitions, and without them, the same.
 /// </summary>
 [Collection("Postgres")]
 public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
@@ -65,6 +65,25 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal("captured", payment!.Status);
         Assert.Equal(1, bank.Authorizations);
         Assert.Equal(1L, await ScalarAsync("SELECT count(*) FROM payments"));
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+        Assert.Equal(1L, await db.CountOutboxAsync(Ct));
+    }
+
+    [Theory]
+    [InlineData("WHERE id = ANY($1) AND status = 'created'")]           // the batch of 'authorized'
+    [InlineData("SELECT $4, message_key")]                              // the batch of 'captured'
+    public async Task Transition_Written_In_A_Batch_With_Its_Answer_Lost_Does_Not_Stop_The_Saga(string statement)
+    {
+        using var client = await StartAsync(batching: true);
+        proxy.LoseAnswersTo(statement);
+
+        using var response = await PayAsync(client, "order-1");
+
+        Assert.Equal(1, proxy.Lost);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var payment = await response.Content.ReadFromJsonAsync<PaymentResponse>(Ct);
+        Assert.Equal(("captured", 3000L), (payment!.Status, payment.Fee));
+        Assert.Equal(1, bank.Authorizations);
         Assert.Equal(0L, await db.CountPendingAsync(Ct));
         Assert.Equal(1L, await db.CountOutboxAsync(Ct));
     }
@@ -184,7 +203,11 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
         dataSource = NpgsqlDataSource.Create(proxy.ConnectionString);
 
         var builder = WebApplication.CreateSlimBuilder();
-        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["InsertBatching:Enabled"] = $"{batching}" });
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["InsertBatching:Enabled"] = $"{batching}",
+            ["TransitionBatching:Enabled"] = $"{batching}",
+        });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services
@@ -202,6 +225,7 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
             .AddSingleton<PaymentCompletion>()
             .AddSingleton<PaymentsMetrics>()
             .AddPaymentIntake(builder.Configuration.GetSection("InsertBatching"))
+            .AddPaymentTransitions(builder.Configuration.GetSection("TransitionBatching"))
             .AddTransient<PaymentSaga>();
         builder.Services.AddOptions<FeeOptions>();
         builder.Services.AddOptions<AntifraudOptions>();

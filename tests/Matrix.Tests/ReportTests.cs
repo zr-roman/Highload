@@ -62,6 +62,24 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void Series_Says_Whether_The_Transitions_Are_Written_In_Groups()
+    {
+        var repeat = MixRepeat(0, postgres: 40);
+
+        Assert.Contains("каждый переход статуса пишется своей командой; ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("одна команда на пачку — задано параметром `--transition-batching`", WriteWith(["--rates", "1000", "--transition-batching", "on"], repeat), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("off", "off", "это три команды")]
+    [InlineData("on", "off", "это две своих команды, `authorized` и итог, и доля в `INSERT`")]
+    [InlineData("off", "on", "это свой `INSERT` и доли в командах двух пачек")]
+    [InlineData("on", "on", "это доли в командах трёх пачек")]
+    public void Commits_Are_Explained_By_What_The_Series_Writes_In_Groups(string inserts, string transitions, string explanation) =>
+        Assert.Contains(explanation,
+            WriteWith(["--rates", "1000", "--insert-batching", inserts, "--transition-batching", transitions], MixRepeat(0, postgres: 40)), StringComparison.Ordinal);
+
+    [Fact]
     public void Series_Says_Whether_Authorized_Waits_For_The_Disk()
     {
         var repeat = MixRepeat(0, postgres: 40);
@@ -72,24 +90,25 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
-    public void Price_Has_How_Many_Payments_One_Insert_Wrote()
+    public void Price_Has_How_Many_Payments_One_Insert_And_One_Capture_Wrote()
     {
-        RunResult Repeat(int repeat, InsertSizes inserts) =>
-            Samples.Repeat(Mix, repeat, Samples.Outcomes(captured: 10_000), Samples.Cost(40, 10_000), inserts: inserts);
+        RunResult Repeat(int repeat, StatementSizes sizes) =>
+            Samples.Repeat(Mix, repeat, Samples.Outcomes(captured: 10_000), Samples.Cost(40, 10_000), inserts: sizes,
+                captures: sizes with { Statements = 2 * sizes.Statements });
 
         var report = Write(
-            Repeat(0, new InsertSizes(Inserts: 2500, Payments: 10_000, P95: 9)),
-            Repeat(1, new InsertSizes(Inserts: 1600, Payments: 10_000, P95: 12)),
-            Repeat(2, new InsertSizes(Inserts: 0, Payments: 0, P95: 0)));     // nothing was written: not a size of zero
+            Repeat(0, new StatementSizes(Statements: 2500, Payments: 10_000, P95: 9)),
+            Repeat(1, new StatementSizes(Statements: 1600, Payments: 10_000, P95: 12)),
+            Repeat(2, new StatementSizes(Statements: 0, Payments: 0, P95: 0)));     // nothing was written: not a size of zero
 
-        Assert.Equal(("5,1", "11"), Sizes("1000"));                           // of the two that have it: 4 and 6.25, 9 and 12
-        Assert.Equal(("4,0", "9"), Sizes("1000a"));
-        Assert.Equal(("—", "—"), Sizes("1000c"));
+        Assert.Equal(("5,1", "11", "2,6"), Sizes("1000"));                    // of the two that have it: 4 and 6.25, 9 and 12
+        Assert.Equal(("4,0", "9", "2,0"), Sizes("1000a"));
+        Assert.Equal(("—", "—", "—"), Sizes("1000c"));
 
-        (string, string) Sizes(string name)
+        (string, string, string) Sizes(string name)
         {
             var row = Row(report, name == "1000" ? Prices : "Те же цифры по повторам", name);
-            return (row["Платежей в одном INSERT"], row["Платежей в одном INSERT, p95"]);
+            return (row["Платежей в одном INSERT"], row["Платежей в одном INSERT, p95"], row["Платежей в одной записи captured"]);
         }
     }
 

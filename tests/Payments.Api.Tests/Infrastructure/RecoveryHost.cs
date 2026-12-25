@@ -112,6 +112,7 @@ public sealed class RecoveryHost : IAsyncDisposable
             .AddSingleton<MerchantQuotas>()
             .AddSingleton<PaymentCompletion>()
             .AddSingleton<PaymentsMetrics>()
+            .AddPaymentTransitions()
             .AddTransient<PaymentSaga>()
             .AddSingleton<PaymentRecovery>();
 

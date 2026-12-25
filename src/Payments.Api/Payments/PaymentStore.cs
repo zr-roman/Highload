@@ -17,10 +17,12 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
     private const string SelectColumns = "id, merchant_id, idempotency_key, request_hash, amount, currency, fee, status, created_at";
 
     // The same columns of payments joined to pending_payments, which has an id and a created_at of its own.
-    private static readonly string SelectPaymentColumns = string.Join(", ", SelectColumns.Split(", ").Select(column => $"p.{column}"));
+    private static readonly string SelectPaymentColumns = OfPayments(SelectColumns);
 
     // What a final transition returns of the row it wrote: the columns of its event.
     private const string FinalColumns = "id, merchant_id, amount, fee, currency, status, created_at, updated_at";
+
+    private static readonly string FinalPaymentColumns = OfPayments(FinalColumns);
 
     // The events of the final statuses (Contracts), built by the statement from the row it has just written, not by
     // the caller: amount, created_at and the time of the final status are then exactly what the database holds, and
@@ -318,6 +320,8 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
         return (reader.IsDBNull(0) ? null : reader.GetFieldValue<DateTimeOffset>(0),
                 reader.IsDBNull(1) ? null : reader.GetFieldValue<DateTimeOffset>(1));
     }
+
+    private static string OfPayments(string columns) => string.Join(", ", columns.Split(", ").Select(column => $"p.{column}"));
 
     private static async Task<Payment?> ReadSingleAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {

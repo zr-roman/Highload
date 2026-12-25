@@ -14,13 +14,15 @@ namespace Payments.Api.Payments;
 /// </summary>
 /// <remarks>
 /// One saga for both paths: the request (<see cref="RunAsync"/>) and recovery (<see cref="ContinueAsync"/>). They
-/// differ in two things only: how the bank is asked, and that recovery never fails open.
+/// differ in three things only: how the bank is asked, that recovery never fails open, and that only the request writes
+/// its transitions in batches (<see cref="PaymentTransitions"/>).
 /// Transient, like the typed HTTP clients of the bank and the antifraud it calls: a singleton would keep their
 /// handlers for good. Orchestration rather than choreography: every step belongs to one payment of this service, and
 /// the bank is an HTTP API that listens to no events of ours.
 /// </remarks>
 public sealed class PaymentSaga(
     PaymentStore store,
+    PaymentTransitions transitions,
     PaymentCompletion completion,
     IAcquirer acquirer,
     IAntifraud antifraud,
@@ -93,7 +95,7 @@ public sealed class PaymentSaga(
             case AcquirerOutcome.Approved:
                 // The money is held. 'authorized' is written before the antifraud is asked, so a process that dies
                 // during the check leaves the payment where recovery goes on from the antifraud, not from the bank.
-                if (!await store.MarkAuthorizedAsync(payment.Id, cancellationToken))
+                if (!await transitions.AuthorizeAsync(payment.Id, path, cancellationToken))
                     return await MovedOnAsync(payment.Id, cancellationToken);
 
                 return await CheckAsync(payment with { Status = PaymentStatus.Authorized }, path, cancellationToken);
@@ -133,7 +135,7 @@ public sealed class PaymentSaga(
         switch (check.Outcome)
         {
             case AntifraudOutcome.Allow:
-                return await CaptureAsync(authorized, "the antifraud allowed it", cancellationToken);
+                return await CaptureAsync(authorized, "the antifraud allowed it", path, cancellationToken);
 
             case AntifraudOutcome.Deny:
                 if (logger.IsEnabled(LogLevel.Information))
@@ -149,7 +151,7 @@ public sealed class PaymentSaga(
                 PaymentSagaLog.CapturedUnchecked(logger,
                     authorized.Id, authorized.Amount, threshold);
 
-                var captured = await CaptureAsync(authorized, "captured unchecked, the antifraud gave no decision", cancellationToken);
+                var captured = await CaptureAsync(authorized, "captured unchecked, the antifraud gave no decision", path, cancellationToken);
                 
                 if (captured.Step == SagaStep.Done)
                     metrics.FailOpen();
@@ -167,9 +169,9 @@ public sealed class PaymentSaga(
         }
     }
 
-    private async Task<SagaResult> CaptureAsync(Payment authorized, string reason, CancellationToken cancellationToken) =>
-        await completion.CaptureAsync(authorized, cancellationToken) is { } captured
-            ? new SagaResult(authorized with { Status = PaymentStatus.Captured, Fee = captured.Fee }, SagaStep.Done, reason)
+    private async Task<SagaResult> CaptureAsync(Payment authorized, string reason, SagaPath path, CancellationToken cancellationToken) =>
+        await completion.CaptureAsync(authorized, path, cancellationToken) is { } fee
+            ? new SagaResult(authorized with { Status = PaymentStatus.Captured, Fee = fee }, SagaStep.Done, reason)
             : await MovedOnAsync(authorized.Id, cancellationToken);
 
     private async Task<SagaResult> DeclineAsync(Payment payment, string reason, CancellationToken cancellationToken) =>

@@ -24,6 +24,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         var text = new StringBuilder();
         var resets = options.ResetOnClose ?? settings.ResetsOnClose;
         var batches = options.InsertBatching ?? settings.BatchesInserts;
+        var transitionBatches = options.TransitionBatching ?? settings.BatchesTransitions;
         var asyncAuthorized = options.AsyncAuthorized ?? settings.AsyncAuthorized;
 
         text.Append("# Матрица этапа 3\n\n");
@@ -40,6 +41,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(options.ResetOnClose is null ? "; " : " — задано параметром `--reset-on-close`; ");
         text.Append(batches ? "платежи вставляются пачками, один `INSERT` на пачку" : "каждый платёж вставляется своим `INSERT`");
         text.Append(options.InsertBatching is null ? "; " : " — задано параметром `--insert-batching`; ");
+        text.Append(transitionBatches ? "переходы в `authorized` и `captured` пишутся пачками, одна команда на пачку" : "каждый переход статуса пишется своей командой");
+        text.Append(options.TransitionBatching is null ? "; " : " — задано параметром `--transition-batching`; ");
         text.Append(asyncAuthorized ? "переход в `authorized` не ждёт записи на диск (`synchronous_commit = off` на одну команду)" : "все команды ждут записи на диск");
         text.Append(options.AsyncAuthorized is null ? ". " : " — задано параметром `--async-authorized`. ");
         text.Append(stand.Containers is { } containers ? $"Контейнеры Docker во время серии: {string.Join(", ", containers)}.\n\n" : "Какие контейнеры Docker работали, неизвестно.\n\n");
@@ -127,9 +130,13 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("Фон — что те же процессы тратят за секунду без нагрузки: он снят перед повтором и вычтен за всю длину окна. Стоимость ответов 429 и незавершённых платежей делится на завершённые. ");
         text.Append("Эмулятор банка, Docker (Kafka, Redis) и сама матрица в эти столбцы не входят, они — в `run-<повтор>-cpu.csv`.\n");
         text.Append("- **Коммитов** — рост `xact_commit` в `pg_stat_database` на платёж, тоже без фона. Каждая команда без `BEGIN` — своя транзакция, поэтому считаются и чтения, и команды relay. ");
-        text.Append(batches
-            ? "Проведённый платёж — это две своих команды, `authorized` и итог, и доля в `INSERT` своей пачки: чем больше пачка, тем меньше доля. "
-            : "Проведённый платёж — это три команды: `INSERT`, `authorized` и итог. ");
+        text.Append((batches, transitionBatches) switch
+        {
+            (true, true) => "Проведённый платёж — это доли в командах трёх пачек: `INSERT`, `authorized` и `captured`. Чем больше пачка, тем меньше доля. ",
+            (true, false) => "Проведённый платёж — это две своих команды, `authorized` и итог, и доля в `INSERT` своей пачки: чем больше пачка, тем меньше доля. ",
+            (false, true) => "Проведённый платёж — это свой `INSERT` и доли в командах двух пачек, `authorized` и `captured`: чем больше пачка, тем меньше доля. ",
+            _ => "Проведённый платёж — это три команды: `INSERT`, `authorized` и итог. ",
+        });
         text.Append(resets
             ? "Npgsql сбрасывает соединение из пула командой `DISCARD ALL`, и это ещё одна транзакция на команду, без записи на диск.\n"
             : "Соединения из пула не сбрасываются (`No Reset On Close=true`), поэтому команда даёт один коммит.\n");
@@ -137,6 +144,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("Коммит, который не ждёт диска, в «Коммитах» остаётся, а запись экономит. С PostgreSQL 18 этого счётчика нет, и в столбце прочерк.\n");
         text.Append("- **Платежей в одном INSERT** — сколько строк записала одна команда, среднее и p95 (95 % команд записали столько или меньше). Считается по базе payments: `created_at` — начало транзакции, у платежей одной команды он одинаковый. ");
         text.Append("Команды, не записавшие ни одной строки (все ключи идемпотентности повторные), не видны, а две команды, начатые в одну микросекунду, считаются одной: на 1000 в секунду это около 0,1 %.\n");
+        text.Append("- **Платежей в одной записи captured** — то же для перехода в `captured`, по `updated_at`. Для `authorized` такой цифры нет: следующий переход пишет своё время поверх. Размер пачки там близкий, разницу видно по «Коммитам».\n");
         text.Append("- **Процессор ноутбука** — доля времени, когда логические процессоры были заняты чем угодно, пока работал k6. «—» — цифра не измерена.\n");
         text.Append("- **Посторонние процессы** — сколько логических процессоров в среднем за окно нагрузки заняло всё, что не относится к стенду: браузер, антивирус, сама Windows. Фон не вычтен: занятое ими стенду не досталось. " +
             "Процессы различаются по имени: другой PostgreSQL, приложения в WSL и лишние контейнеры сюда не попадают.\n");
@@ -225,7 +233,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         new("Записей WAL на платёж", r => r.Cost.WalWrites, Hundredths),
         new("Коммитов ledger на платёж", r => r.Cost.LedgerCommits, value => value is { } v ? v.ToString("0.0000", Numbers) : "—"),
         new("Платежей в одном INSERT", r => r.Inserts.Average, value => value is { } v ? v.ToString("0.0", Numbers) : "—"),
-        new("Платежей в одном INSERT, p95", r => r.Inserts.Inserts > 0 ? r.Inserts.P95 : null, Count),
+        new("Платежей в одном INSERT, p95", r => r.Inserts.Statements > 0 ? r.Inserts.P95 : null, Count),
+        new("Платежей в одной записи captured", r => r.Captures.Average, value => value is { } v ? v.ToString("0.0", Numbers) : "—"),
         new("Процессор ноутбука", r => r.Cost.BusyShare, Percent),
         new("Посторонние процессы, логических процессоров", r => r.Cost.ForeignCores, Hundredths),
     ];

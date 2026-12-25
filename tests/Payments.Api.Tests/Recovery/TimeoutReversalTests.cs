@@ -273,6 +273,7 @@ public sealed class TimeoutReversalTests(PostgresFixture db) : IAsyncLifetime
             .AddSingleton<MerchantQuotas>()
             .AddSingleton<PaymentCompletion>()
             .AddSingleton<PaymentsMetrics>()
+            .AddPaymentTransitions()
             .AddTransient<PaymentSaga>();
         services.AddOptions<FeeOptions>();
         services.AddOptions<MerchantRateLimitOptions>();

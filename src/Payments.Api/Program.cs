@@ -101,6 +101,7 @@ builder.Services.AddSingleton<MerchantQuotas>();
 builder.Services.AddSingleton(TimeProvider.System);
 
 builder.Services.AddPaymentIntake(builder.Configuration.GetSection("InsertBatching"));
+builder.Services.AddPaymentTransitions(builder.Configuration.GetSection("TransitionBatching"));
 builder.Services.AddHostedService<OutboxRelay>();
 builder.Services.AddHostedService<PaymentRecovery>();
 // VALIDATE CONSTRAINT of the stage 4 migration and the indexes built CONCURRENTLY, after the start: see SchemaAfterStart.
@@ -142,6 +143,7 @@ app.Services.GetRequiredService<MerchantQuotas>();
 // before that go nowhere.
 app.Lifetime.ApplicationStarted.Register(app.Services.GetRequiredService<PaymentsMetrics>().StartCountersAtZero);
 app.Lifetime.ApplicationStarted.Register(app.Services.GetRequiredService<InsertBatchingMetrics>().StartCountersAtZero);
+app.Lifetime.ApplicationStarted.Register(app.Services.GetRequiredService<TransitionBatchingMetrics>().StartCountersAtZero);
 
 app.MapPaymentEndpoints();
 

@@ -26,40 +26,50 @@ public sealed class AuthorizedCommitTests(CrashingPostgres postgres) : IClassFix
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
-    [Fact]
-    public async Task Authorized_Lost_In_A_Crash_Is_Finished_By_Recovery_Without_Authorizing_Again()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Authorized_Lost_In_A_Crash_Is_Finished_By_Recovery_Without_Authorizing_Again(bool inBatch)
     {
-        var id = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
+        Guid[] ids = [
+            await db.InsertPaymentAsync(Stale, cancellationToken: Ct),
+            await db.InsertPaymentAsync(Stale, cancellationToken: Ct),
+            await db.InsertPaymentAsync(Stale, cancellationToken: Ct)];
         await postgres.HoldWalWriterAsync(Ct);
 
-        Assert.True(await Store(asyncAuthorizedCommit: true).MarkAuthorizedAsync(id, Ct));
-        Assert.Equal("authorized", await db.GetStatusAsync(id, Ct));       // a client may see it already
+        await AuthorizeAsync(Store(asyncAuthorizedCommit: true), inBatch, ids);
+        Assert.Equal(["authorized", "authorized", "authorized"], await StatusesAsync(ids));        // a client may see it already
         await postgres.CrashAsync(Ct);
 
-        Assert.Equal("created", await db.GetStatusAsync(id, Ct));          // the price
-        Assert.Equal(1L, await db.CountPendingAsync(Ct));
+        Assert.Equal(["created", "created", "created"], await StatusesAsync(ids));                 // the price
+        Assert.Equal(3L, await db.CountPendingAsync(Ct));
 
         var bank = new FakeBank();
-        bank.Answer(id, AcquirerOutcome.Approved);
+        foreach (var id in ids)
+            bank.Answer(id, AcquirerOutcome.Approved);
         await using var host = await RecoveryHost.StartAsync(db, bank, new FakeTimeProvider(), cancellationToken: Ct);
         await host.WaitForPassesAsync(1);
 
-        Assert.Equal("captured", await db.GetStatusAsync(id, Ct));
-        Assert.Equal(1L, await db.CountOutboxAsync(Topics.PaymentsCaptured, Ct));
+        Assert.Equal(["captured", "captured", "captured"], await StatusesAsync(ids));
+        Assert.Equal(3L, await db.CountOutboxAsync(Topics.PaymentsCaptured, Ct));
         Assert.Equal(0L, await db.CountPendingAsync(Ct));
-        Assert.Equal(1, bank.LookupsFor(id));
+        Assert.All(ids, id => Assert.Equal(1, bank.LookupsFor(id)));
         Assert.Empty(bank.Unscripted);                                     // an authorization would be here
     }
 
-    [Fact]
-    public async Task Captured_Survives_A_Crash_Although_Its_Authorized_Did_Not_Wait()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Captured_Survives_A_Crash_Although_Its_Authorized_Did_Not_Wait(bool inBatch)
     {
         var store = Store(asyncAuthorizedCommit: true);
         var id = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
         await postgres.HoldWalWriterAsync(Ct);
 
-        Assert.True(await store.MarkAuthorizedAsync(id, Ct));
-        Assert.NotNull(await store.MarkCapturedAsync(id, fee: 3000, messageKey: "42", Ct));
+        await AuthorizeAsync(store, inBatch, id);
+        Assert.True(inBatch
+            ? (await store.MarkCapturedBatchAsync([new Capture(id, Fee: 3000, MessageKey: "42")], Ct)).Contains(id)
+            : await store.MarkCapturedAsync(id, fee: 3000, messageKey: "42", Ct) is not null);
         await postgres.CrashAsync(Ct);
 
         Assert.Equal("captured", await db.GetStatusAsync(id, Ct));
@@ -83,17 +93,34 @@ public sealed class AuthorizedCommitTests(CrashingPostgres postgres) : IClassFix
         Assert.Equal(0L, await db.CountPendingAsync(Ct));
     }
 
-    [Fact]
-    public async Task Authorized_That_Waits_For_The_Disk_Survives_A_Crash()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Authorized_That_Waits_For_The_Disk_Survives_A_Crash(bool inBatch)
     {
         var id = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
         await postgres.HoldWalWriterAsync(Ct);
 
-        Assert.True(await Store(asyncAuthorizedCommit: false).MarkAuthorizedAsync(id, Ct));
+        await AuthorizeAsync(Store(asyncAuthorizedCommit: false), inBatch, id);
         await postgres.CrashAsync(Ct);
 
         Assert.Equal("authorized", await db.GetStatusAsync(id, Ct));
     }
+
+    // All of them by one statement, or each by its own.
+    private static async Task AuthorizeAsync(PaymentStore store, bool inBatch, params Guid[] ids)
+    {
+        if (inBatch)
+        {
+            Assert.Equal(ids.Length, (await store.MarkAuthorizedBatchAsync(ids, Ct)).Count);
+            return;
+        }
+
+        foreach (var id in ids)
+            Assert.True(await store.MarkAuthorizedAsync(id, Ct));
+    }
+
+    private Task<string[]> StatusesAsync(Guid[] ids) => Task.WhenAll(ids.Select(id => db.GetStatusAsync(id, Ct)));
 
     private PaymentStore Store(bool asyncAuthorizedCommit) =>
         new(db.DataSource, Options.Create(new PaymentStoreOptions { AsyncAuthorizedCommit = asyncAuthorizedCommit }));

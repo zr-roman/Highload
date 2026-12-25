@@ -88,7 +88,7 @@ public sealed class AntifraudTransportTests(PostgresFixture db)
 
         services.AddLogging().AddMetrics().AddSingleton(db.DataSource).AddSingleton(TimeProvider.System)
             .AddSingleton<IAcquirer>(bank).AddSingleton(store).AddSingleton<MerchantQuotas>()
-            .AddSingleton<PaymentCompletion>().AddSingleton<PaymentsMetrics>().AddTransient<PaymentSaga>();
+            .AddSingleton<PaymentCompletion>().AddSingleton<PaymentsMetrics>().AddPaymentTransitions().AddTransient<PaymentSaga>();
 
         services.AddOptions<FeeOptions>();
         services.AddOptions<MerchantRateLimitOptions>();

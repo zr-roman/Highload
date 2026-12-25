@@ -68,13 +68,17 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
             Options = "-c synchronous_commit=on",
         }.ConnectionString);
         var hurried = new PaymentStore(connection, Options.Create(new PaymentStoreOptions { AsyncAuthorizedCommit = true }));
+        await using var setting = connection.CreateCommand("SHOW synchronous_commit");
         var id = await db.InsertPaymentAsync(Age, "created", Ct);
+        Guid[] others = [await db.InsertPaymentAsync(Age, "created", Ct), await db.InsertPaymentAsync(Age, "created", Ct)];
 
         Assert.True(await hurried.MarkAuthorizedAsync(id, Ct));
         Assert.False(await hurried.MarkAuthorizedAsync(id, Ct));       // it tells the same as the one that waits
-
         Assert.Equal("authorized", await db.GetStatusAsync(id, Ct));
-        await using var setting = connection.CreateCommand("SHOW synchronous_commit");
+        Assert.Equal("on", await setting.ExecuteScalarAsync(Ct));
+
+        Assert.Equal(others.ToHashSet(), await hurried.MarkAuthorizedBatchAsync([id, .. others], Ct));
+        Assert.Empty(await hurried.MarkAuthorizedBatchAsync(others, Ct));
         Assert.Equal("on", await setting.ExecuteScalarAsync(Ct));
     }
 

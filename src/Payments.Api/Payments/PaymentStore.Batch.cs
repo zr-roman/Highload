@@ -1,3 +1,4 @@
+using Contracts;
 using Npgsql;
 
 namespace Payments.Api.Payments;
@@ -40,11 +41,85 @@ public sealed partial class PaymentStore
         command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = Array.ConvertAll(rows, static p => p.Amount) });
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = Array.ConvertAll(rows, static p => p.Currency) });
 
-        var inserted = new HashSet<Guid>(rows.Length);
+        return await ReadIdsAsync(command, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="MarkAuthorizedAsync"/> for many payments in one statement: one round trip and one commit. Returns the ids
+    /// it has written. The others are no longer 'created', or another transaction holds their rows: which of the two, only
+    /// the statement for one payment tells, it waits. A failure writes none of them.
+    /// </summary>
+    /// <remarks>
+    /// SKIP LOCKED: a batch that waited for one row would keep the payments of all its requests waiting, and two that hold
+    /// what the other wants would wait for good. NO KEY, the lock the UPDATE itself takes.
+    /// </remarks>
+    public async Task<IReadOnlySet<Guid>> MarkAuthorizedBatchAsync(IReadOnlyCollection<Guid> batch, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand($"""
+            WITH due AS (
+                SELECT id FROM payments
+                WHERE id = ANY($1) AND status = 'created'
+                FOR NO KEY UPDATE SKIP LOCKED
+            )
+            UPDATE payments p
+            SET status = 'authorized', updated_at = now()
+            FROM due
+            WHERE p.id = due.id
+            RETURNING p.id{(asyncAuthorizedCommit ? ", set_config('synchronous_commit', 'off', true)" : "")}
+            """);
+
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = batch.ToArray() });
+
+        return await ReadIdsAsync(command, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="MarkCapturedAsync"/> for many payments in one statement: every status with its event and out of
+    /// pending_payments, or none of them. Returns the ids it has written; of the others, as
+    /// <see cref="MarkAuthorizedBatchAsync"/>.
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>> MarkCapturedBatchAsync(IReadOnlyCollection<Capture> batch, CancellationToken cancellationToken)
+    {
+        var rows = batch.ToArray();
+        await using var command = dataSource.CreateCommand($"""
+            WITH due AS (
+                SELECT p.id, b.fee, b.message_key
+                FROM unnest($1, $2, $3) AS b (id, fee, message_key) JOIN payments p ON p.id = b.id
+                WHERE p.status = 'authorized'
+                FOR NO KEY UPDATE OF p SKIP LOCKED
+            ),
+            captured AS (
+                UPDATE payments p
+                SET status = 'captured', fee = due.fee, updated_at = now()
+                FROM due
+                WHERE p.id = due.id
+                RETURNING {FinalPaymentColumns}, due.message_key
+            ),
+            settled AS (
+                DELETE FROM pending_payments WHERE id IN (SELECT id FROM captured)
+            ),
+            events AS (
+                INSERT INTO outbox (topic, message_key, payload)
+                SELECT $4, message_key, {CapturedPayload} FROM captured
+            )
+            SELECT id FROM captured
+            """);
+
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = Array.ConvertAll(rows, static c => c.PaymentId) });
+        command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = Array.ConvertAll(rows, static c => c.Fee) });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = Array.ConvertAll(rows, static c => c.MessageKey) });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = Topics.PaymentsCaptured });
+
+        return await ReadIdsAsync(command, cancellationToken);
+    }
+
+    private static async Task<IReadOnlySet<Guid>> ReadIdsAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        var ids = new HashSet<Guid>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            inserted.Add(reader.GetGuid(0));
+            ids.Add(reader.GetGuid(0));
 
-        return inserted;
+        return ids;
     }
 }

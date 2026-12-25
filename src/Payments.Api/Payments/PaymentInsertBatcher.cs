@@ -3,7 +3,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading.Channels;
 using Microsoft.Extensions.Options;
 using Npgsql;
-using OpenTelemetry;
 using Payments.Api.Telemetry;
 
 namespace Payments.Api.Payments;
@@ -134,8 +133,7 @@ public sealed class PaymentInsertBatcher : BackgroundService
         var sent = timeProvider.GetTimestamp();
         try
         {
-            using var _ = Trace(batch, out var activity);
-            using (activity)
+            using (WriteBatch.Trace("payment insert batch", batch.ConvertAll(waiting => waiting.Trace)))
             {
                 var payments = batch.ConvertAll(waiting => waiting.Payment);
                 var inserted = await UnknownOutcome.RetryOnceAsync(
@@ -151,9 +149,9 @@ public sealed class PaymentInsertBatcher : BackgroundService
         {
             batch[0].Inserted.TrySetResult(false);
         }
-        catch (PostgresException e) when (batch.Count > 1 && IsOfOneRow(e))
+        catch (PostgresException e) when (batch.Count > 1 && WriteBatch.IsOfOneRow(e))
         {
-            // One row the database refuses fails the statement, and with it the payments of others: each on its own then.
+            // Each on its own then.
             metrics.Split();
             PaymentInsertBatcherLog.Split(logger, e, batch.Count);
             foreach (var waiting in batch)
@@ -194,25 +192,6 @@ public sealed class PaymentInsertBatcher : BackgroundService
     {
         foreach (var waiting in batch)
             waiting.Inserted.TrySetException(e);
-    }
-
-    // Data exceptions and broken constraints. Not a timeout or a lack of resources: those would come again for every row.
-    private static bool IsOfOneRow(PostgresException e) =>
-        e.SqlState.StartsWith("22", StringComparison.Ordinal) || e.SqlState.StartsWith("23", StringComparison.Ordinal);
-
-    // The writer belongs to no request. The statement becomes a child of the first sampled one, with links to the others;
-    // with none of them sampled it is not traced, or every batch would be a trace of its own.
-    private static IDisposable? Trace(List<Waiting> batch, out Activity? activity)
-    {
-        activity = null;
-        var sampled = batch.FindAll(waiting => waiting.Trace.TraceFlags.HasFlag(ActivityTraceFlags.Recorded));
-        if (sampled.Count == 0)
-            return SuppressInstrumentationScope.Begin();
-
-        activity = PaymentsTelemetry.ActivitySource.StartActivity(
-            "payment insert batch", ActivityKind.Internal, sampled[0].Trace, links: sampled.Skip(1).Select(waiting => new ActivityLink(waiting.Trace)));
-        activity?.SetTag("batch.size", batch.Count);
-        return null;
     }
 
     private sealed record Waiting(Payment Payment, long Queued, ActivityContext Trace, CancellationToken Cancellation)

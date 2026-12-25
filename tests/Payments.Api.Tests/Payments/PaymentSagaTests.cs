@@ -294,6 +294,7 @@ public sealed class PaymentSagaTests(PostgresFixture db) : IAsyncLifetime
             .AddSingleton<MerchantQuotas>()
             .AddSingleton<PaymentCompletion>()
             .AddSingleton<PaymentsMetrics>()
+            .AddPaymentTransitions()
             .AddTransient<PaymentSaga>();
 
         collection.AddOptions<FeeOptions>();

@@ -6,17 +6,18 @@ using Payments.Api.Telemetry;
 namespace Payments.Api.Payments;
 
 public sealed class PaymentCompletion(
-    PaymentStore store, IOptions<FeeOptions> feeOptions, MerchantQuotas quotas, PaymentsMetrics metrics, ILogger<PaymentCompletion> logger)
+    PaymentStore store, PaymentTransitions transitions, IOptions<FeeOptions> feeOptions, MerchantQuotas quotas, PaymentsMetrics metrics, ILogger<PaymentCompletion> logger)
 {
     // «Провести»: после allow антифрода или fail open, только из 'authorized' (сага).
-    public async Task<PaymentCaptured?> CaptureAsync(Payment payment, CancellationToken cancellationToken)
+    // Returns the fee; null if the payment had moved on.
+    public async Task<long?> CaptureAsync(Payment payment, SagaPath path, CancellationToken cancellationToken)
     {
         var fee = feeOptions.Value.Calculate(payment.Amount);
 
-        if (await store.MarkCapturedAsync(payment.Id, fee, Key(payment), cancellationToken) is { } captured)
+        if (await transitions.CaptureAsync(payment.Id, fee, Key(payment), path, cancellationToken))
         {
             metrics.Captured(payment.Amount);
-            return captured;
+            return fee;
         }
         else
         {
