@@ -56,12 +56,6 @@ builder.Services.AddOptions<AntifraudOptions>()
     .Validate(o => o.DenyRatePercent is >= 0 and <= 100, "Antifraud:DenyRatePercent must be from 0 to 100")
     .ValidateOnStart();
 
-builder.Services.AddOptions<InsertBatchingOptions>()
-    .Bind(builder.Configuration.GetSection("InsertBatching"))
-    .Validate(o => o.IsValid, $"InsertBatching: Window must be from 0 to {InsertBatchingOptions.MaxWindow}, " +
-        "MaxBatchSize positive, QueueCapacity not less than MaxBatchSize")
-    .ValidateOnStart();
-
 // Validated by MerchantQuotas, not here: see its remarks.
 builder.Services.AddOptions<MerchantRateLimitOptions>()
     .Bind(builder.Configuration.GetSection("RateLimiting:Merchant"));
@@ -96,16 +90,13 @@ builder.Services.AddSingleton<PaymentCompletion>();
 // Transient, like the typed HTTP clients of the bank and the antifraud it takes (see PaymentSaga).
 builder.Services.AddTransient<PaymentSaga>();
 builder.Services.AddSingleton<PaymentsMetrics>();
-builder.Services.AddSingleton<InsertBatchingMetrics>();
-builder.Services.AddSingleton<PaymentIntake>();
-builder.Services.AddSingleton<PaymentInsertBatcher>();
 builder.Services.AddSingleton<IMerchantRateLimitStore, RedisTokenBucket>();
 builder.Services.AddSingleton<RedisCircuitBreaker>();
 builder.Services.AddSingleton<LocalMerchantLimiter>();
 builder.Services.AddSingleton<MerchantQuotas>();
 builder.Services.AddSingleton(TimeProvider.System);
 
-builder.Services.AddHostedService(services => services.GetRequiredService<PaymentInsertBatcher>());
+builder.Services.AddPaymentIntake(builder.Configuration.GetSection("InsertBatching"));
 builder.Services.AddHostedService<OutboxRelay>();
 builder.Services.AddHostedService<PaymentRecovery>();
 // VALIDATE CONSTRAINT of the stage 4 migration and the indexes built CONCURRENTLY, after the start: see SchemaAfterStart.

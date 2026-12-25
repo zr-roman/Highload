@@ -213,6 +213,7 @@ public static class MatrixRunner
             // Before the outcomes: they are a scan of payments, and the scan is not a price of the payments.
             var loadCost = await cost.StopAsync(ct);
             var outcomes = await table.ReadOutcomesAsync(k6Result.Started, k6Result.Finished, settings.StaleAfter, K6.HotMerchant, ct);
+            var inserts = await table.ReadInsertSizesAsync(k6Result.Started, k6Result.Finished, ct);
 
             var check = await CheckLedgerAsync(label);
             var updatesAfter = await table.ReadUpdatesAsync(ct);
@@ -237,6 +238,7 @@ public static class MatrixRunner
                 HotShare: UpdateCounts.HotShare(updatesBefore, updatesAfter),
                 StaleSearch: staleSearch,
                 Outcomes: outcomes,
+                Inserts: inserts,
                 Queue: queueWait,
                 Antifraud: stand.Antifraud is null ? null : stand.AntifraudEvents(k6Result.Started, k6Result.Finished),
                 AntifraudCores: antifraudCores,
@@ -283,7 +285,8 @@ public static class MatrixRunner
         var cost = result.Cost;
         var line = $"  sent {result.SentPerSecond:0}/s of {result.Run.Rate}, final {result.FinalPerSecond:0}/s; " +
             $"per payment: Postgres {Ms(PaymentCost.Postgres)}, Payments.Api {Ms(PaymentCost.PaymentsApi)}, Ledger {Ms(PaymentCost.Ledger)}, " +
-            $"k6 {Ms(PaymentCost.K6)}, commits {(cost.PaymentsCommits is { } commits ? $"{commits:0.00}" : "unknown")}; processors busy {(cost.BusyShare is { } busy ? $"{busy:0%}" : "unknown")}, " +
+            $"k6 {Ms(PaymentCost.K6)}, commits {(cost.PaymentsCommits is { } commits ? $"{commits:0.00}" : "unknown")}; " +
+            $"payments per insert {(result.Inserts.Average is { } average ? $"{average:0.0}, p95 {result.Inserts.P95}" : "unknown")}; processors busy {(cost.BusyShare is { } busy ? $"{busy:0%}" : "unknown")}, " +
             $"outside the stand {(cost.ForeignCores is { } foreign ? $"{foreign:0.00} of {Environment.ProcessorCount}" : "unknown")}\n" +
             $"  p99 other {result.K6.P99Other:0} ms, 202 other {result.K6.Other202Share:0.#%}";
         if (result.Run.HasHotMerchant)

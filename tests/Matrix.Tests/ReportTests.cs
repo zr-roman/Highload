@@ -62,6 +62,28 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void Price_Has_How_Many_Payments_One_Insert_Wrote()
+    {
+        RunResult Repeat(int repeat, InsertSizes inserts) =>
+            Samples.Repeat(Mix, repeat, Samples.Outcomes(captured: 10_000), Samples.Cost(40, 10_000), inserts: inserts);
+
+        var report = Write(
+            Repeat(0, new InsertSizes(Inserts: 2500, Payments: 10_000, P95: 9)),
+            Repeat(1, new InsertSizes(Inserts: 1600, Payments: 10_000, P95: 12)),
+            Repeat(2, new InsertSizes(Inserts: 0, Payments: 0, P95: 0)));     // nothing was written: not a size of zero
+
+        Assert.Equal(("5,1", "11"), Sizes("1000"));                           // of the two that have it: 4 and 6.25, 9 and 12
+        Assert.Equal(("4,0", "9"), Sizes("1000a"));
+        Assert.Equal(("—", "—"), Sizes("1000c"));
+
+        (string, string) Sizes(string name)
+        {
+            var row = Row(report, name == "1000" ? Prices : "Те же цифры по повторам", name);
+            return (row["Платежей в одном INSERT"], row["Платежей в одном INSERT, p95"]);
+        }
+    }
+
+    [Fact]
     public void Series_Says_What_The_Foreign_Processes_May_Use()
     {
         var repeat = MixRepeat(0, postgres: 40);

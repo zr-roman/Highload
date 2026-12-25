@@ -1,6 +1,4 @@
 using Microsoft.Extensions.Options;
-using Npgsql;
-using Payments.Api.Telemetry;
 
 namespace Payments.Api.Payments;
 
@@ -15,16 +13,16 @@ namespace Payments.Api.Payments;
 /// </remarks>
 public sealed class PaymentIntake(
     PaymentStore store,
+    PaymentInserter inserter,
     PaymentInsertBatcher batcher,
     IOptions<InsertBatchingOptions> options,
-    InsertBatchingMetrics metrics,
     ILogger<PaymentIntake> logger)
 {
     public async Task<Intake> TakeAsync(Payment payment, CancellationToken cancellationToken)
     {
         bool inserted;
         if (!options.Value.Enabled)
-            inserted = await InsertAloneAsync(payment, cancellationToken);
+            inserted = await inserter.TryInsertAsync(payment, cancellationToken);
         else if (batcher.TryInsert(payment, cancellationToken, out var batched))
             inserted = await batched;
         else
@@ -41,23 +39,6 @@ public sealed class PaymentIntake(
         PaymentIntakeLog.OwnRowFound(logger, payment.Id);
         return new Intake(IntakeResult.Own, existing);
     }
-
-    private async Task<bool> InsertAloneAsync(Payment payment, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await UnknownOutcome.RetryOnceAsync(() => store.TryInsertAsync(payment, cancellationToken), e =>
-            {
-                metrics.OutcomeUnknown();
-                PaymentIntakeLog.Retrying(logger, e, payment.Id);
-            });
-        }
-        catch (PostgresException e) when (e is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "payments_pkey" })
-        {
-            // The first attempt committed while the second was checking the key: the id is ours, so is the row.
-            return false;
-        }
-    }
 }
 
 public enum IntakeResult
@@ -68,7 +49,7 @@ public enum IntakeResult
     /// <summary>The Idempotency-Key has a payment of another request, or had one a moment ago (no payment then).</summary>
     Existing,
 
-    /// <summary>The queue of the group insert is full: nothing is written.</summary>
+    /// <summary>The group insert takes no more payments, its queue full or its writer stopped: nothing is written.</summary>
     Overloaded,
 }
 
@@ -77,9 +58,6 @@ public sealed record Intake(IntakeResult Result, Payment? Payment);
 
 internal static partial class PaymentIntakeLog
 {
-    [LoggerMessage(EventId = 1064, Level = LogLevel.Warning, Message = "The insert of payment {PaymentId} ended without an answer, sending it once more")]
-    internal static partial void Retrying(ILogger logger, Exception exception, Guid paymentId);
-
     [LoggerMessage(EventId = 1065, Level = LogLevel.Warning, Message = "Payment {PaymentId} was written by the attempt whose answer was lost, going on with it")]
     internal static partial void OwnRowFound(ILogger logger, Guid paymentId);
 }

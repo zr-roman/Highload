@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using Contracts;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -35,8 +37,7 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         await db.ResetAsync(Ct);
-        var address = new NpgsqlConnectionStringBuilder(db.ConnectionString);
-        proxy = new LossyProxy(address.Host!, address.Port);
+        proxy = new LossyProxy(db.ConnectionString);
     }
 
     public async ValueTask DisposeAsync()
@@ -127,7 +128,7 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
     [Fact]
     public async Task Full_Queue_Is_Answered_503_With_Retry_After_And_Nothing_Is_Written()
     {
-        using var client = await StartAsync(batching: true, queueCapacity: 1);
+        using var client = await StartAsync(batching: true);
         var batcher = app!.Services.GetRequiredService<PaymentInsertBatcher>();
         await batcher.StopAsync(Ct);                                    // it takes no more payments, as a full one
 
@@ -139,19 +140,57 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(0L, await ScalarAsync("SELECT count(*) FROM payments"));
     }
 
-    // The endpoint as Program.cs maps it, on a port of its own, with the database behind the proxy.
-    private async Task<HttpClient> StartAsync(bool batching, int queueCapacity = 1000)
+    [Fact]
+    public async Task Client_Gone_While_Its_Batch_Is_Being_Written_Leaves_A_Payment_That_Is_Finished()
     {
-        var address = new NpgsqlConnectionStringBuilder(db.ConnectionString) { Host = "127.0.0.1", Port = proxy.Port, MaxPoolSize = 10 };
-        dataSource = NpgsqlDataSource.Create(address);
+        using var client = await StartAsync(batching: true);
+        await using var other = await db.DataSource.OpenConnectionAsync(Ct);
+        await using var transaction = await other.BeginTransactionAsync(Ct);
+        await using (var hold = new NpgsqlCommand("LOCK TABLE payments", other, transaction))
+            await hold.ExecuteNonQueryAsync(Ct);
+        using var patience = new CancellationTokenSource();
+
+        var request = PayAsync(client, "order-1", cancellationToken: patience.Token);
+        await Eventually.WaitUntilAsync(async () => await ScalarAsync(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO payments%' AND pid <> pg_backend_pid()") == 1);
+        await patience.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        await Task.Delay(100, Ct);                                      // for the server to notice
+        await transaction.RollbackAsync(Ct);
+
+        await Eventually.WaitUntilAsync(async () => await ScalarAsync("SELECT count(*) FROM payments WHERE status = 'captured'") == 1);
+        Assert.Equal(1, bank.Authorizations);
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Writer_That_Dies_Answers_Its_Requests_At_Once_And_Does_Not_Hold_Back_The_Stop()
+    {
+        using var client = await StartAsync(batching: true, new ClockWithoutShortTimers());
+        var started = Stopwatch.GetTimestamp();
+
+        using var response = await PayAsync(client, "order-1");
+        await app!.StopAsync(Ct);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.True(app.Lifetime.ApplicationStopping.IsCancellationRequested);
+        Assert.InRange(Stopwatch.GetElapsedTime(started).TotalSeconds, 0, 10);      // not the 30 s of the timeout of the host
+        Assert.Equal(0L, await ScalarAsync("SELECT count(*) FROM payments"));
+    }
+
+    // The endpoint as Program.cs maps it, on a port of its own, with the database behind the proxy.
+    private async Task<HttpClient> StartAsync(bool batching, TimeProvider? clock = null)
+    {
+        dataSource = NpgsqlDataSource.Create(proxy.ConnectionString);
 
         var builder = WebApplication.CreateSlimBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["InsertBatching:Enabled"] = $"{batching}" });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services
             .AddMetrics()
             .AddSingleton(dataSource)
-            .AddSingleton(TimeProvider.System)
+            .AddSingleton(clock ?? TimeProvider.System)
             .AddSingleton<IAcquirer>(bank)
             .AddSingleton<IAntifraud>(new ScriptedAntifraud(otherwise: AntifraudOutcome.Allow))
             .AddSingleton<IMerchantRateLimitStore, NoLimitStore>()
@@ -162,20 +201,11 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
             .AddSingleton<MerchantQuotas>()
             .AddSingleton<PaymentCompletion>()
             .AddSingleton<PaymentsMetrics>()
-            .AddSingleton<InsertBatchingMetrics>()
-            .AddSingleton<PaymentIntake>()
-            .AddSingleton<PaymentInsertBatcher>()
-            .AddHostedService(services => services.GetRequiredService<PaymentInsertBatcher>())
+            .AddPaymentIntake(builder.Configuration.GetSection("InsertBatching"))
             .AddTransient<PaymentSaga>();
         builder.Services.AddOptions<FeeOptions>();
         builder.Services.AddOptions<AntifraudOptions>();
         builder.Services.Configure<MerchantRateLimitOptions>(options => options.Enabled = false);
-        builder.Services.Configure<InsertBatchingOptions>(options =>
-        {
-            options.Enabled = batching;
-            options.MaxBatchSize = Math.Min(options.MaxBatchSize, queueCapacity);
-            options.QueueCapacity = queueCapacity;
-        });
 
         app = builder.Build();
         app.MapPaymentEndpoints();
@@ -183,14 +213,15 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
         return new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
     }
 
-    private static async Task<HttpResponseMessage> PayAsync(HttpClient client, string key, long amount = 150_000)
+    private static async Task<HttpResponseMessage> PayAsync(
+        HttpClient client, string key, long amount = 150_000, CancellationToken? cancellationToken = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/payments")
         {
             Content = JsonContent.Create(new CreatePaymentRequest(42, amount, "RUB")),
             Headers = { { "Idempotency-Key", key } },
         };
-        return await client.SendAsync(request, Ct);
+        return await client.SendAsync(request, cancellationToken ?? Ct);
     }
 
     private async Task<long> ScalarAsync(string sql)
@@ -216,6 +247,15 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
         public Task<AcquirerDecision?> FindDecisionAsync(Guid paymentId, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<VoidOutcome> VoidAsync(Payment payment, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    /// <summary>The window of a batch cannot be waited for, everything else of the service can.</summary>
+    private sealed class ClockWithoutShortTimers : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            dueTime > TimeSpan.Zero && dueTime <= InsertBatchingOptions.MaxWindow
+                ? throw new InvalidOperationException("No timer")
+                : base.CreateTimer(callback, state, dueTime, period);
     }
 
     private sealed class NoLimitStore : IMerchantRateLimitStore

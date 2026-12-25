@@ -14,22 +14,23 @@ internal sealed class BatchWindow : IDisposable
     private readonly TimeProvider timeProvider;
     private readonly WaitableTimer? timer;
 
+    /// <param name="longest">The longest wait there will be. Zero: none, and no timer of the system is asked for.</param>
     /// <param name="timeProvider">Anything but the system clock, a fake one in tests, is waited on as it is.</param>
-    public BatchWindow(TimeProvider timeProvider)
+    public BatchWindow(TimeSpan longest, TimeProvider timeProvider)
     {
         this.timeProvider = timeProvider;
-        if (OperatingSystem.IsWindows() && timeProvider == TimeProvider.System)
+        if (longest > TimeSpan.Zero && OperatingSystem.IsWindows() && timeProvider == TimeProvider.System)
             timer = new WaitableTimer();
     }
 
-    /// <summary>One wait at a time. It does not throw: cancelled, it ends early (on Windows at its time, it is short).</summary>
+    /// <summary>One wait at a time. Cancelled, it ends early and does not throw.</summary>
     public async Task WaitAsync(TimeSpan duration, CancellationToken cancellationToken)
     {
         if (duration <= TimeSpan.Zero)
             return;
 
         if (timer is not null)
-            await timer.WaitAsync(duration);
+            await timer.WaitAsync(duration, cancellationToken);
         else
             await Task.Delay(duration, timeProvider, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
@@ -50,16 +51,18 @@ internal sealed class BatchWindow : IDisposable
             SafeWaitHandle = handle;
         }
 
-        public async Task WaitAsync(TimeSpan duration)
+        public async Task WaitAsync(TimeSpan duration, CancellationToken cancellationToken)
         {
+            // Setting the timer also clears a signal that a cancelled wait has left.
             var dueTime = -duration.Ticks;              // negative: from now on, in units of 100 ns, as a tick is
             if (!SetWaitableTimer(SafeWaitHandle, in dueTime, 0, IntPtr.Zero, IntPtr.Zero, false))
                 throw new Win32Exception(Marshal.GetLastPInvokeError());
 
             var due = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var registration = ThreadPool.UnsafeRegisterWaitForSingleObject(
-                this, static (state, _) => ((TaskCompletionSource)state!).SetResult(), due, Timeout.Infinite, executeOnlyOnce: true);
-            await due.Task;
+                this, static (state, _) => ((TaskCompletionSource)state!).TrySetResult(), due, Timeout.Infinite, executeOnlyOnce: true);
+            await using (cancellationToken.UnsafeRegister(static state => ((TaskCompletionSource)state!).TrySetResult(), due))
+                await due.Task;
             registration.Unregister(null);
         }
 

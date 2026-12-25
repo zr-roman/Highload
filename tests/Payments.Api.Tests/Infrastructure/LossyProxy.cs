@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using Npgsql;
 
 namespace Payments.Api.Tests.Infrastructure;
 
@@ -14,21 +15,27 @@ public sealed class LossyProxy : IAsyncDisposable
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);
     private readonly ConcurrentBag<TcpClient> clients = [];
     private readonly CancellationTokenSource stop = new();
-    private readonly string host;
-    private readonly int port;
+    private readonly NpgsqlConnectionStringBuilder postgres;
     private readonly Task accepting;
     private byte[] marker = [];
     private int toLose;
     private int lost;
 
-    public LossyProxy(string host, int port)
+    /// <param name="postgres">The connection string of the server behind the proxy.</param>
+    public LossyProxy(string postgres)
     {
-        (this.host, this.port) = (host, port);
+        this.postgres = new NpgsqlConnectionStringBuilder(postgres);
         listener.Start();
         accepting = AcceptAsync();
     }
 
-    public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
+    /// <summary>The same database through the proxy, with a small pool: the server has 100 connections for all the tests.</summary>
+    public string ConnectionString => new NpgsqlConnectionStringBuilder(postgres.ConnectionString)
+    {
+        Host = "127.0.0.1",
+        Port = ((IPEndPoint)listener.LocalEndpoint).Port,
+        MaxPoolSize = 10,
+    }.ConnectionString;
 
     /// <summary>Answers lost so far.</summary>
     public int Lost => Volatile.Read(ref lost);
@@ -50,7 +57,7 @@ public sealed class LossyProxy : IAsyncDisposable
                 var server = new TcpClient();
                 clients.Add(client);
                 clients.Add(server);
-                await server.ConnectAsync(host, port, stop.Token);
+                await server.ConnectAsync(postgres.Host!, postgres.Port, stop.Token);
                 _ = RelayAsync(client, server);
             }
         }

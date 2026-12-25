@@ -19,10 +19,13 @@ namespace Payments.Api.Payments;
 /// left out of it, and from then on its cancellation is not looked at, because the row may be written already.
 /// On shutdown the web server stops first and waits for its requests, then this service (hosted services stop in the
 /// reverse order): the queue takes nothing more, and what is in it is written without waiting for the window.
+/// A writer that dies stops the service, and the web server would wait for the requests in the queue until the timeout
+/// of the shutdown, 30 s: they get the error at once instead.
 /// </remarks>
 public sealed class PaymentInsertBatcher : BackgroundService
 {
     private readonly PaymentStore store;
+    private readonly PaymentInserter inserter;
     private readonly InsertBatchingOptions settings;
     private readonly TimeProvider timeProvider;
     private readonly InsertBatchingMetrics metrics;
@@ -30,24 +33,38 @@ public sealed class PaymentInsertBatcher : BackgroundService
     private readonly Channel<Waiting> queue;
 
     public PaymentInsertBatcher(
-        PaymentStore store, IOptions<InsertBatchingOptions> options, TimeProvider timeProvider,
+        PaymentStore store, PaymentInserter inserter, IOptions<InsertBatchingOptions> options, TimeProvider timeProvider,
         InsertBatchingMetrics metrics, ILogger<PaymentInsertBatcher> logger)
     {
         this.store = store;
+        this.inserter = inserter;
         settings = options.Value;
         this.timeProvider = timeProvider;
         this.metrics = metrics;
         this.logger = logger;
         queue = Channel.CreateBounded<Waiting>(new BoundedChannelOptions(settings.QueueCapacity) { SingleReader = true });
+
+        // Switched off, there is no writer: a payment is refused from the start and does not wait for an answer in vain.
+        if (!settings.Enabled)
+            queue.Writer.TryComplete();
+
+        metrics.ObserveQueue(() => queue.Reader.Count);
     }
 
     /// <summary>
-    /// Queues the payment for the next batch. False if the queue is full, or the service is stopping: nothing is written,
-    /// and the client may repeat the request.
+    /// Queues the payment for the next batch. False if the queue is full, the writer has stopped or the group insert is
+    /// off: nothing is written, and the client may repeat the request.
     /// </summary>
     /// <param name="inserted">As <see cref="PaymentStore.TryInsertAsync"/>: false if its idempotency key was taken.</param>
     public bool TryInsert(Payment payment, CancellationToken cancellationToken, [NotNullWhen(true)] out Task<bool>? inserted)
     {
+        // The client has gone already: no place in the queue for nobody.
+        if (cancellationToken.IsCancellationRequested)
+        {
+            inserted = Task.FromCanceled<bool>(cancellationToken);
+            return true;
+        }
+
         var waiting = new Waiting(payment, timeProvider.GetTimestamp(), Activity.Current?.Context ?? default, cancellationToken);
         if (!queue.Writer.TryWrite(waiting))
         {
@@ -65,9 +82,26 @@ public sealed class PaymentInsertBatcher : BackgroundService
         if (!settings.Enabled)
             return;
 
-        using var window = new BatchWindow(timeProvider);
-        await using var stopping = stoppingToken.Register(() => queue.Writer.TryComplete());
         var batch = new List<Waiting>(settings.MaxBatchSize);
+        try
+        {
+            await WriteBatchesAsync(batch, stoppingToken);
+        }
+        catch (Exception e)
+        {
+            // The host logs the error and stops. Completed first: a payment that comes now is refused, not left behind.
+            queue.Writer.TryComplete(e);
+            Fail(batch, e);
+            while (queue.Reader.TryRead(out var waiting))
+                waiting.Inserted.TrySetException(e);
+            throw;
+        }
+    }
+
+    private async Task WriteBatchesAsync(List<Waiting> batch, CancellationToken stoppingToken)
+    {
+        using var window = new BatchWindow(settings.Window, timeProvider);
+        await using var stopping = stoppingToken.Register(() => queue.Writer.TryComplete());
 
         // Without the token: once the queue is completed, the loop ends when it is empty.
         while (await queue.Reader.WaitToReadAsync(CancellationToken.None))
@@ -94,13 +128,10 @@ public sealed class PaymentInsertBatcher : BackgroundService
         }
     }
 
-    // It never throws: whatever happens is the answer to the requests of the batch, and the writer goes on.
+    // An error of the database is the answer to the requests of the batch, and the writer goes on.
     private async Task InsertAsync(List<Waiting> batch)
     {
-        metrics.Batch(batch.Count);
-        foreach (var waiting in batch)
-            metrics.Waited(timeProvider.GetElapsedTime(waiting.Queued));
-
+        var sent = timeProvider.GetTimestamp();
         try
         {
             using var _ = Trace(batch, out var activity);
@@ -113,19 +144,29 @@ public sealed class PaymentInsertBatcher : BackgroundService
                 foreach (var waiting in batch)
                     waiting.Inserted.TrySetResult(inserted.Contains(waiting.Payment.Id));
             }
+
+            metrics.Batch(batch.Count);
+        }
+        catch (PostgresException e) when (batch.Count == 1 && PaymentInserter.IsWrittenAlready(e))
+        {
+            batch[0].Inserted.TrySetResult(false);
         }
         catch (PostgresException e) when (batch.Count > 1 && IsOfOneRow(e))
         {
             // One row the database refuses fails the statement, and with it the payments of others: each on its own then.
+            metrics.Split();
             PaymentInsertBatcherLog.Split(logger, e, batch.Count);
             foreach (var waiting in batch)
                 await InsertAloneAsync(waiting);
+            return;
         }
         catch (Exception e)
         {
-            foreach (var waiting in batch)
-                waiting.Inserted.TrySetException(e);
+            Fail(batch, e);
         }
+
+        foreach (var waiting in batch)
+            metrics.Waited(timeProvider.GetElapsedTime(waiting.Queued, sent));
 
         void Retrying(Exception e)
         {
@@ -136,14 +177,23 @@ public sealed class PaymentInsertBatcher : BackgroundService
 
     private async Task InsertAloneAsync(Waiting waiting)
     {
+        var sent = timeProvider.GetTimestamp();
         try
         {
-            waiting.Inserted.TrySetResult(await store.TryInsertAsync(waiting.Payment, CancellationToken.None));
+            waiting.Inserted.TrySetResult(await inserter.TryInsertAsync(waiting.Payment, CancellationToken.None));
         }
         catch (Exception e)
         {
             waiting.Inserted.TrySetException(e);
         }
+
+        metrics.Waited(timeProvider.GetElapsedTime(waiting.Queued, sent));
+    }
+
+    private static void Fail(List<Waiting> batch, Exception e)
+    {
+        foreach (var waiting in batch)
+            waiting.Inserted.TrySetException(e);
     }
 
     // Data exceptions and broken constraints. Not a timeout or a lack of resources: those would come again for every row.

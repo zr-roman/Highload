@@ -130,6 +130,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(resets
             ? "Npgsql сбрасывает соединение из пула командой `DISCARD ALL`, и это ещё одна транзакция на команду, без записи на диск.\n"
             : "Соединения из пула не сбрасываются (`No Reset On Close=true`), поэтому команда даёт один коммит.\n");
+        text.Append("- **Платежей в одном INSERT** — сколько строк записала одна команда, среднее и p95 (95 % команд записали столько или меньше). Считается по базе payments: `created_at` — начало транзакции, у платежей одной команды он одинаковый. ");
+        text.Append("Команды, не записавшие ни одной строки (все ключи идемпотентности повторные), не видны, а две команды, начатые в одну микросекунду, считаются одной: на 1000 в секунду это около 0,1 %.\n");
         text.Append("- **Процессор ноутбука** — доля времени, когда логические процессоры были заняты чем угодно, пока работал k6. «—» — цифра не измерена.\n");
         text.Append("- **Посторонние процессы** — сколько логических процессоров в среднем за окно нагрузки заняло всё, что не относится к стенду: браузер, антивирус, сама Windows. Фон не вычтен: занятое ими стенду не досталось. " +
             "Процессы различаются по имени: другой PostgreSQL, приложения в WSL и лишние контейнеры сюда не попадают.\n");
@@ -216,6 +218,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         new("k6, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.K6), Hundredths),
         new("Коммитов payments на платёж", r => r.Cost.PaymentsCommits, Hundredths),
         new("Коммитов ledger на платёж", r => r.Cost.LedgerCommits, value => value is { } v ? v.ToString("0.0000", Numbers) : "—"),
+        new("Платежей в одном INSERT", r => r.Inserts.Average, value => value is { } v ? v.ToString("0.0", Numbers) : "—"),
+        new("Платежей в одном INSERT, p95", r => r.Inserts.Inserts > 0 ? r.Inserts.P95 : null, Count),
         new("Процессор ноутбука", r => r.Cost.BusyShare, Percent),
         new("Посторонние процессы, логических процессоров", r => r.Cost.ForeignCores, Hundredths),
     ];

@@ -142,6 +142,27 @@ public sealed class PaymentsTable(NpgsqlDataSource payments)
             reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7));
     }
 
+    /// <summary>
+    /// How many payments made from <paramref name="from"/> to <paramref name="to"/> one INSERT wrote. Their created_at is
+    /// now(), the start of the transaction, so the payments of one statement share it to the microsecond. Two statements
+    /// that began in the same microsecond count as one: about one in a thousand at 1000 a second. A statement that wrote
+    /// nothing, every key of it taken, is not seen.
+    /// </summary>
+    public async Task<InsertSizes> ReadInsertSizesAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await using var command = new NpgsqlCommand("""
+            SELECT count(*), coalesce(sum(size), 0)::bigint, coalesce(percentile_disc(0.95) WITHIN GROUP (ORDER BY size), 0)
+            FROM (SELECT count(*) AS size FROM payments WHERE created_at >= $1 AND created_at < $2 GROUP BY created_at) AS inserts
+            """, connection) { CommandTimeout = 0 };
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from.UtcDateTime });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to.UtcDateTime });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+
+        return new InsertSizes(Inserts: reader.GetInt64(0), Payments: reader.GetInt64(1), P95: reader.GetInt64(2));
+    }
+
     /// <summary>The search of PaymentRecovery once, with EXPLAIN ANALYZE: how long it took and how it read payments.</summary>
     public async Task<StaleSearchPlan> ExplainStaleSearchAsync(CancellationToken ct)
     {
@@ -202,6 +223,13 @@ public sealed record PaymentOutcomes(
 
     /// <summary>The successful payments of stage 7: those that reached a final status, whichever it is.</summary>
     public long Final => Captured + Declined + Voided;
+}
+
+/// <summary>The INSERTs of a repeat that wrote anything, and their payments; 95 % of them wrote P95 or fewer.</summary>
+public sealed record InsertSizes(long Inserts, long Payments, long P95)
+{
+    /// <summary>Payments of one INSERT on average; null if there were none.</summary>
+    public double? Average => Inserts > 0 ? (double)Payments / Inserts : null;
 }
 
 /// <summary>One search of stale payments: its time, the node that read payments, the pages it touched (8 KB each).</summary>
