@@ -84,7 +84,10 @@ builder.Services.Configure<FeeOptions>(builder.Configuration.GetSection("Fees"))
 builder.Services.Configure<AcquirerOptions>(builder.Configuration.GetSection("Acquirer"));
 builder.Services.Configure<OutboxOptions>(builder.Configuration.GetSection("Outbox"));
 
-builder.Services.Configure<PaymentStoreOptions>(builder.Configuration.GetSection("PaymentStore"));
+// No rules to check beyond the type: a value that is not a bool fails the start.
+builder.Services.AddOptions<PaymentStoreOptions>()
+    .Bind(builder.Configuration.GetSection("PaymentStore"))
+    .ValidateOnStart();
 builder.Services.AddSingleton<PaymentStore>();
 builder.Services.AddSingleton<PaymentList>();
 builder.Services.AddSingleton<PaymentCompletion>();

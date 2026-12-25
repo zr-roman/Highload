@@ -47,7 +47,7 @@ public sealed class CrashingPostgres : IAsyncLifetime
             try
             {
                 Db.DataSource.Clear();
-                return await WalWriterAsync(cancellationToken) is var another && another != 0 && another != killed;
+                return await FindWalWriterAsync(cancellationToken) is { } another && another != killed;
             }
             catch (NpgsqlException)
             {
@@ -56,10 +56,16 @@ public sealed class CrashingPostgres : IAsyncLifetime
         }, timeout: TimeSpan.FromSeconds(30));
     }
 
-    private async Task<int> WalWriterAsync(CancellationToken cancellationToken)
+    // Fails here, not in kill: to 'kill -STOP 0' the zero is the backend that runs it, and the test would hang on that
+    // connection until the command times out.
+    private async Task<int> WalWriterAsync(CancellationToken cancellationToken) =>
+        await FindWalWriterAsync(cancellationToken) ?? throw new InvalidOperationException(
+            "No 'walwriter' in pg_stat_activity: this Postgres names its processes differently, or is not up yet");
+
+    private async Task<int?> FindWalWriterAsync(CancellationToken cancellationToken)
     {
-        await using var command = Db.DataSource.CreateCommand("SELECT coalesce(min(pid), 0) FROM pg_stat_activity WHERE backend_type = 'walwriter'");
-        return (int)(await command.ExecuteScalarAsync(cancellationToken))!;
+        await using var command = Db.DataSource.CreateCommand("SELECT pid FROM pg_stat_activity WHERE backend_type = 'walwriter'");
+        return (int?)await command.ExecuteScalarAsync(cancellationToken);
     }
 
     // From the inside: a superuser may start a program on the server, and it runs as the user Postgres itself runs as.

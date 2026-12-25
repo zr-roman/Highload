@@ -68,6 +68,22 @@ public sealed class AuthorizedCommitTests(CrashingPostgres postgres) : IClassFix
     }
 
     [Fact]
+    public async Task Voided_Survives_A_Crash_Although_Its_Authorized_Did_Not_Wait()
+    {
+        var store = Store(asyncAuthorizedCommit: true);
+        var id = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
+        await postgres.HoldWalWriterAsync(Ct);
+
+        Assert.True(await store.MarkAuthorizedAsync(id, Ct));
+        Assert.True(await store.MarkVoidedAsync(id, messageKey: "42", Ct));
+        await postgres.CrashAsync(Ct);
+
+        Assert.Equal("voided", await db.GetStatusAsync(id, Ct));
+        Assert.Equal(1L, await db.CountOutboxAsync(Topics.PaymentsFinalized, Ct));
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+    }
+
+    [Fact]
     public async Task Authorized_That_Waits_For_The_Disk_Survives_A_Crash()
     {
         var id = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
