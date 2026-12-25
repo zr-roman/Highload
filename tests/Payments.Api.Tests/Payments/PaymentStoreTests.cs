@@ -1,5 +1,7 @@
 ﻿using System.Text.Json;
 using Contracts;
+using Microsoft.Extensions.Options;
+using Npgsql;
 using Payments.Api.Payments;
 using Payments.Api.Tests.Infrastructure;
 
@@ -52,6 +54,28 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
 
         Assert.Equal(status, await db.GetStatusAsync(id, Ct));
         Assert.Equal(pending, await db.CountPendingAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Commit_That_Does_Not_Wait_For_The_Disk_Is_That_Of_Authorized_Alone()
+    {
+        // One connection, and nobody resets it between its users: as in Payments.Api, where a setting left behind would
+        // reach the insert and the final statuses. Testcontainers starts Postgres with synchronous_commit off.
+        await using var connection = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+        {
+            MaxPoolSize = 1,
+            NoResetOnClose = true,
+            Options = "-c synchronous_commit=on",
+        }.ConnectionString);
+        var hurried = new PaymentStore(connection, Options.Create(new PaymentStoreOptions { AsyncAuthorizedCommit = true }));
+        var id = await db.InsertPaymentAsync(Age, "created", Ct);
+
+        Assert.True(await hurried.MarkAuthorizedAsync(id, Ct));
+        Assert.False(await hurried.MarkAuthorizedAsync(id, Ct));       // it tells the same as the one that waits
+
+        Assert.Equal("authorized", await db.GetStatusAsync(id, Ct));
+        await using var setting = connection.CreateCommand("SHOW synchronous_commit");
+        Assert.Equal("on", await setting.ExecuteScalarAsync(Ct));
     }
 
     [Fact]

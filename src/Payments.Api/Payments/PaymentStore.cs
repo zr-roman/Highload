@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Contracts;
+using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace Payments.Api.Payments;
@@ -8,8 +9,11 @@ namespace Payments.Api.Payments;
 /// All SQL of the payments database. Every method is a single statement: one round trip and one implicit
 /// transaction, so no transaction ever stays open between calls.
 /// </summary>
-public sealed partial class PaymentStore(NpgsqlDataSource dataSource)
+/// <param name="options">Without them every statement waits for the disk.</param>
+public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<PaymentStoreOptions>? options = null)
 {
+    private readonly bool asyncAuthorizedCommit = options?.Value.AsyncAuthorizedCommit ?? false;
+
     private const string SelectColumns = "id, merchant_id, idempotency_key, request_hash, amount, currency, fee, status, created_at";
 
     // The same columns of payments joined to pending_payments, which has an id and a created_at of its own.
@@ -70,12 +74,19 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource)
     /// dies before the decision, recovery finds the payment there and goes on from the antifraud, without asking the
     /// bank again.
     /// </summary>
+    /// <remarks>
+    /// The one status that may be lost, if <see cref="PaymentStoreOptions.AsyncAuthorizedCommit"/> allows it. Lost alone:
+    /// the statuses after it wait for the disk, and the WAL goes there in order, so what they rest on is there as well.
+    /// set_config with true is SET LOCAL: it holds until the end of the transaction, which is this statement, and the next
+    /// one to use the connection waits for the disk again.
+    /// </remarks>
     public async Task<bool> MarkAuthorizedAsync(Guid paymentId, CancellationToken cancellationToken)
     {
-        await using var command = dataSource.CreateCommand("""
+        await using var command = dataSource.CreateCommand($"""
             UPDATE payments
             SET status = 'authorized', updated_at = now()
             WHERE id = $1 AND status = 'created'
+            {(asyncAuthorizedCommit ? "RETURNING set_config('synchronous_commit', 'off', true)" : "")}
             """);
 
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = paymentId });

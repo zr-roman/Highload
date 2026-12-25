@@ -57,8 +57,18 @@ public sealed class ReportTests : IDisposable
     {
         var repeat = MixRepeat(0, postgres: 40);
 
-        Assert.Contains("каждый платёж вставляется своим `INSERT`. ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("каждый платёж вставляется своим `INSERT`; ", Write(repeat), StringComparison.Ordinal);
         Assert.Contains("один `INSERT` на пачку — задано параметром `--insert-batching`", WriteWith(["--rates", "1000", "--insert-batching", "on"], repeat), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Series_Says_Whether_Authorized_Waits_For_The_Disk()
+    {
+        var repeat = MixRepeat(0, postgres: 40);
+
+        Assert.Contains("все команды ждут записи на диск. ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("переход в `authorized` не ждёт записи на диск (`synchronous_commit = off` на одну команду) — задано параметром `--async-authorized`",
+            WriteWith(["--rates", "1000", "--async-authorized", "on"], repeat), StringComparison.Ordinal);
     }
 
     [Fact]

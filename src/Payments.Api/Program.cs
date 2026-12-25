@@ -84,6 +84,7 @@ builder.Services.Configure<FeeOptions>(builder.Configuration.GetSection("Fees"))
 builder.Services.Configure<AcquirerOptions>(builder.Configuration.GetSection("Acquirer"));
 builder.Services.Configure<OutboxOptions>(builder.Configuration.GetSection("Outbox"));
 
+builder.Services.Configure<PaymentStoreOptions>(builder.Configuration.GetSection("PaymentStore"));
 builder.Services.AddSingleton<PaymentStore>();
 builder.Services.AddSingleton<PaymentList>();
 builder.Services.AddSingleton<PaymentCompletion>();

@@ -229,6 +229,8 @@ public sealed class Stand(string repository, string reports, StandSettings stand
             settings["ConnectionStrings__Payments"] = stand.PaymentsDatabaseWith(reset);
         if (options.InsertBatching is { } batches)
             settings["InsertBatching__Enabled"] = batches ? "true" : "false";
+        if (options.AsyncAuthorized is { } async)
+            settings["PaymentStore__AsyncAuthorizedCommit"] = async ? "true" : "false";
 
         // --outcomes voided: the fake antifraud denies every payment the bank approved, and the saga voids it.
         if (run.Outcome == RunOutcome.Voided)

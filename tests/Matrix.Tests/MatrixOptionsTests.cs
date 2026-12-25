@@ -78,6 +78,14 @@ public class MatrixOptionsTests
     }
 
     [Fact]
+    public void Wait_Of_Authorized_For_The_Disk_Is_As_In_The_Settings_Unless_The_Option_Is_Given()
+    {
+        Assert.Null(MatrixOptions.Parse(["--rates", "1000"]).AsyncAuthorized);
+        Assert.True(MatrixOptions.Parse(["--rates", "1000", "--async-authorized", "on"]).AsyncAuthorized);
+        Assert.False(MatrixOptions.Parse(["--rates", "1000", "--async-authorized", "off"]).AsyncAuthorized);
+    }
+
+    [Fact]
     public void Limit_Of_The_Foreign_Processes_Is_0_7_Unless_The_Option_Is_Given()
     {
         Assert.Equal(0.7, MatrixOptions.Parse(["--rates", "1000"]).MaxForeignCores);

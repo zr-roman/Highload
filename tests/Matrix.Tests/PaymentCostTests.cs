@@ -31,6 +31,21 @@ public class PaymentCostTests
         Assert.Equal(0.01, cost.LedgerCommits!.Value, 6);
     }
 
+    [Theory]
+    [InlineData(84L, 200_324L, 2.0)]                                       // 2 a second on the idle stand, 324 in the 162 s of the load
+    [InlineData(84L, null, null)]
+    [InlineData(null, 200_324L, null)]
+    public void Writes_Of_The_Wal_Lose_Their_Background_As_The_Commits_Do(long? background, long? load, double? perPayment)
+    {
+        var cost = new PaymentCost(
+            Background: Samples.Window(42, commits: 0) with { WalWrites = background },
+            Load: Samples.Window(162, commits: 0) with { WalWrites = load },
+            BusyShare: null,
+            FinalPayments: 100_000);
+
+        Assert.Equal(perPayment, cost.WalWrites);
+    }
+
     [Fact]
     public void Process_That_Was_Not_In_The_Background_Is_Priced_Whole()
     {

@@ -10,6 +10,15 @@ namespace Matrix;
 /// </summary>
 public sealed record CostWindow(TimeSpan Length, ProcessorUsage? Processor, TimeSpan CommitsLength, long PaymentsCommits, long? LedgerCommits)
 {
+    /// <summary>
+    /// How many times Postgres, the whole server, wrote its WAL to the disk; null where pg_stat_wal does not tell (18 and
+    /// later). A commit is counted whether it waits for the disk or not: what a commit without waiting saves is seen here.
+    /// Commits that come at once share a write.
+    /// </summary>
+    public long? WalWrites { get; init; }
+
+    public double? WalWritesPerSecond => WalWrites / CommitsLength.TotalSeconds;
+
     public double PaymentsCommitsPerSecond => PaymentsCommits / CommitsLength.TotalSeconds;
 
     public double? LedgerCommitsPerSecond => LedgerCommits / CommitsLength.TotalSeconds;
@@ -31,11 +40,11 @@ public sealed class CostMeter : IDisposable
 
     private readonly NpgsqlDataSource payments;
     private readonly StandSettings settings;
-    private readonly (long Payments, long? Ledger) before;
+    private readonly (long Payments, long? Ledger, long? WalWrites) before;
     private readonly ProcessorMeter? processor;
     private readonly long started;
 
-    private CostMeter(NpgsqlDataSource payments, StandSettings settings, (long Payments, long? Ledger) before)
+    private CostMeter(NpgsqlDataSource payments, StandSettings settings, (long Payments, long? Ledger, long? WalWrites) before)
     {
         this.payments = payments;
         this.settings = settings;
@@ -46,7 +55,7 @@ public sealed class CostMeter : IDisposable
 
     /// <summary>The counters of the commits must have settled before: <see cref="SettleTime"/> after any load.</summary>
     public static async Task<CostMeter> StartAsync(NpgsqlDataSource payments, StandSettings settings, CancellationToken ct) =>
-        new(payments, settings, await ReadCommitsAsync(payments, settings, ct));
+        new(payments, settings, await ReadCountersAsync(payments, settings, ct));
 
     /// <summary>The share of the processors in use from the start to the end of the load; null if it is not known.</summary>
     public async Task<double?> BusyUntilAsync(Task load)
@@ -60,25 +69,31 @@ public sealed class CostMeter : IDisposable
         var used = processor?.Read();
         var length = TimeProvider.System.GetElapsedTime(started);
         await Task.Delay(SettleTime, ct);
-        var after = await ReadCommitsAsync(payments, settings, ct);
-        return new CostWindow(length, used, TimeProvider.System.GetElapsedTime(started), after.Payments - before.Payments, after.Ledger - before.Ledger);
+        var after = await ReadCountersAsync(payments, settings, ct);
+        return new CostWindow(length, used, TimeProvider.System.GetElapsedTime(started), after.Payments - before.Payments, after.Ledger - before.Ledger)
+        {
+            WalWrites = after.WalWrites - before.WalWrites,
+        };
     }
 
     public void Dispose() => processor?.Dispose();
 
     // A command without BEGIN is a transaction of its own, a read as well, and Npgsql makes two of it: it resets a
     // connection taken from the pool with DISCARD ALL, sent along with the first command, and that is a transaction too.
-    private static async Task<(long Payments, long? Ledger)> ReadCommitsAsync(NpgsqlDataSource payments, StandSettings settings, CancellationToken ct)
+    // The backends report their writes of the WAL as they do the commits. Postgres 18 has moved the column to pg_stat_io: through
+    // JSON a column that is not there is a null and not an error.
+    private static async Task<(long Payments, long? Ledger, long? WalWrites)> ReadCountersAsync(NpgsqlDataSource payments, StandSettings settings, CancellationToken ct)
     {
         await using var command = payments.CreateCommand("""
             SELECT (SELECT xact_commit FROM pg_stat_database WHERE datname = $1),
-                   (SELECT xact_commit FROM pg_stat_database WHERE datname = $2)
+                   (SELECT xact_commit FROM pg_stat_database WHERE datname = $2),
+                   (SELECT (to_jsonb(wal) ->> 'wal_write')::bigint FROM pg_stat_wal AS wal)
             """);
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = Database(settings.PaymentsDatabase) });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = Database(settings.LedgerDatabase) });
         await using var reader = await command.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
-        return (reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
+        return (reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetInt64(2));
     }
 
     private static string Database(string connectionString) => new NpgsqlConnectionStringBuilder(connectionString).Database!;
@@ -120,6 +135,12 @@ public sealed record PaymentCost(CostWindow Background, CostWindow Load, double?
 
     public double? LedgerCommits =>
         Load.LedgerCommits is { } load && Background.LedgerCommitsPerSecond is { } background
+            ? PerPayment(load, background, Load.CommitsLength)
+            : null;
+
+    /// <summary>Writes of the WAL to the disk per payment, of the services together: both databases are on one server.</summary>
+    public double? WalWrites =>
+        Load.WalWrites is { } load && Background.WalWritesPerSecond is { } background
             ? PerPayment(load, background, Load.CommitsLength)
             : null;
 

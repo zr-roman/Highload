@@ -9,7 +9,7 @@ public sealed record MatrixOptions(
     bool Antifraud = false, int? AntifraudWorkers = null, int? AntifraudVelocity = null, bool Grpc = false, int GrpcChannels = 1,
     int? Rate = null, bool GrpcTrace = false,
     IReadOnlyList<int>? Rates = null, IReadOnlyList<RunOutcome>? Outcomes = null, int BackgroundSeconds = 30,
-    bool? ResetOnClose = null, bool? InsertBatching = null, double MaxForeignCores = RepeatFlaw.DefaultMaxForeignCores)
+    bool? ResetOnClose = null, bool? InsertBatching = null, bool? AsyncAuthorized = null, double MaxForeignCores = RepeatFlaw.DefaultMaxForeignCores)
 {
     /// <summary>uvicorn processes of the antifraud container: four, as the second measurement of the antifraud held 1000 a second with.</summary>
     public int Workers => AntifraudWorkers ?? 4;
@@ -88,6 +88,9 @@ public sealed record MatrixOptions(
                           of its own, or does not, No Reset On Close=true (default: as in appsettings.json)
           --insert-batching on|off  Payments.Api inserts the payments of a few milliseconds with one statement, one commit
                           for all of them, or every payment with its own (default: as in appsettings.json)
+          --async-authorized on|off  Payments.Api commits the status authorized without waiting for the disk,
+                          synchronous_commit = off for that statement alone, or waits as with the others
+                          (default: as in appsettings.json)
           --prefill N     write N captured payments a day old into payments before the warm-up, as on a stand
                           that has worked for days; needs --fresh (default: 0)
           --stale-index on|off  put the partial index of the first measurement of the search for stale payments
@@ -151,6 +154,7 @@ public sealed record MatrixOptions(
                 "--max-foreign-cores" => options with { MaxForeignCores = ParseCores(name, Value()) },
                 "--reset-on-close" => options with { ResetOnClose = ParseOnOff(name, Value()) },
                 "--insert-batching" => options with { InsertBatching = ParseOnOff(name, Value()) },
+                "--async-authorized" => options with { AsyncAuthorized = ParseOnOff(name, Value()) },
                 "--prefill" => options with { PrefillRows = ParseNumber(name, Value(), min: 1) },
                 "--antifraud-grpc" => options with { Antifraud = true, Grpc = true },
                 "--grpc-channels" => options with { GrpcChannels = ParseNumber(name, Value(), min: 1) },

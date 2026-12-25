@@ -100,6 +100,7 @@ public static class MatrixRunner
                 (options.Ledgers > 1 ? $", {options.Ledgers} instances of Ledger" : "") +
                 (options.ResetOnClose is { } reset ? $", No Reset On Close={(reset ? "false" : "true")}" : "") +
                 (options.InsertBatching is { } batches ? $", the group insert {(batches ? "on" : "off")}" : "") +
+                (options.AsyncAuthorized is { } async ? $", authorized {(async ? "does not wait" : "waits")} for the disk" : "") +
                 (options.Antifraud ? $", the antifraud in a container with {options.Workers} processes" : ""));
             await stand.StartAsync(group.First(), ct);
             await backlog.WaitLedgerAssignedAsync(options.Ledgers, ct);
@@ -285,7 +286,7 @@ public static class MatrixRunner
         var cost = result.Cost;
         var line = $"  sent {result.SentPerSecond:0}/s of {result.Run.Rate}, final {result.FinalPerSecond:0}/s; " +
             $"per payment: Postgres {Ms(PaymentCost.Postgres)}, Payments.Api {Ms(PaymentCost.PaymentsApi)}, Ledger {Ms(PaymentCost.Ledger)}, " +
-            $"k6 {Ms(PaymentCost.K6)}, commits {(cost.PaymentsCommits is { } commits ? $"{commits:0.00}" : "unknown")}; " +
+            $"k6 {Ms(PaymentCost.K6)}, commits {(cost.PaymentsCommits is { } commits ? $"{commits:0.00}" : "unknown")}, WAL writes {(cost.WalWrites is { } writes ? $"{writes:0.00}" : "unknown")}; " +
             $"payments per insert {(result.Inserts.Average is { } average ? $"{average:0.0}, p95 {result.Inserts.P95}" : "unknown")}; processors busy {(cost.BusyShare is { } busy ? $"{busy:0%}" : "unknown")}, " +
             $"outside the stand {(cost.ForeignCores is { } foreign ? $"{foreign:0.00} of {Environment.ProcessorCount}" : "unknown")}\n" +
             $"  p99 other {result.K6.P99Other:0} ms, 202 other {result.K6.Other202Share:0.#%}";

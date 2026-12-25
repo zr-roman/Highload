@@ -20,6 +20,9 @@ public sealed record StandSettings(
     /// <summary>Whether Payments.Api inserts the payments of a few milliseconds with one statement.</summary>
     public bool BatchesInserts { get; init; }
 
+    /// <summary>Whether Payments.Api commits 'authorized' without waiting for the disk.</summary>
+    public bool AsyncAuthorized { get; init; }
+
     public static StandSettings Read(string repository)
     {
         var paymentsApi = ReadAppSettings(repository, "Payments.Api");
@@ -39,6 +42,7 @@ public sealed record StandSettings(
             StaleAfter: TimeSpan.Parse(paymentsApi.GetProperty("Recovery").GetProperty(nameof(StaleAfter)).GetString()!, System.Globalization.CultureInfo.InvariantCulture))
         {
             BatchesInserts = paymentsApi.GetProperty("InsertBatching").GetProperty("Enabled").GetBoolean(),
+            AsyncAuthorized = paymentsApi.GetProperty("PaymentStore").GetProperty("AsyncAuthorizedCommit").GetBoolean(),
         };
     }
 

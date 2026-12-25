@@ -230,6 +230,56 @@ public sealed class PaymentSagaTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(0L, await db.CountOutboxAsync(Ct));            // the saga wrote no second event
     }
 
+    [Fact]
+    public async Task Payment_Whose_Authorized_Is_Lost_During_The_Check_Is_Captured_By_Recovery_With_One_Event()
+    {
+        var payment = await NewPaymentAsync();
+        bank.AnswerAuthorization(payment.Id, AcquirerOutcome.Approved);
+        bank.Answer(payment.Id, AcquirerOutcome.Approved);
+        LoseAuthorizedDuringTheCheck(payment.Id, AntifraudOutcome.Allow);
+        var saga = Saga();
+
+        var answered = await saga.RunAsync(payment, Ct);
+
+        Assert.Equal(PaymentStatus.Created, answered.Status);       // 202: a capture goes only from 'authorized'
+        Assert.Equal(0L, await db.CountOutboxAsync(Ct));
+        Assert.Equal(1L, await db.CountPendingAsync(Ct));
+
+        antifraud.Answer(payment.Id, AntifraudOutcome.Allow);
+        var recovered = await saga.ContinueAsync(answered, Ct);
+
+        Assert.Equal(PaymentStatus.Captured, recovered.Payment.Status);
+        Assert.Equal(1, bank.LookupsFor(payment.Id));               // asked for its decision, not authorized again
+        Assert.Equal(1L, await db.CountOutboxAsync(Topics.PaymentsCaptured, Ct));
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Payment_Whose_Authorized_Is_Lost_During_The_Check_Is_Voided_If_Denied()
+    {
+        var payment = await NewPaymentAsync();
+        bank.AnswerAuthorization(payment.Id, AcquirerOutcome.Approved);
+        bank.AnswerVoid(payment.Id, VoidOutcome.Voided);
+        LoseAuthorizedDuringTheCheck(payment.Id, AntifraudOutcome.Deny);
+
+        var result = await Saga().RunAsync(payment, Ct);
+
+        Assert.Equal(PaymentStatus.Voided, result.Status);
+        Assert.Equal("voided", await db.GetStatusAsync(payment.Id, Ct));
+        Assert.Equal(1, bank.VoidsFor(payment.Id));
+        Assert.Equal(1L, await db.CountOutboxAsync(Topics.PaymentsFinalized, Ct));
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+    }
+
+    // Postgres crashes and takes back an 'authorized' that did not wait for the disk (PaymentStoreOptions), and the request
+    // outlives it. AuthorizedCommitTests do it with a real crash.
+    private void LoseAuthorizedDuringTheCheck(Guid paymentId, AntifraudOutcome outcome) => antifraud.Script(paymentId, async () =>
+    {
+        Assert.Equal("authorized", await db.GetStatusAsync(paymentId, Ct));
+        await db.SetStatusAsync(paymentId, "created", Ct);
+        return ScriptedAntifraud.Decision(outcome);
+    });
+
     // The saga as Program.cs registers it, with the bank and the antifraud scripted.
     private PaymentSaga Saga(long failOpenBelowAmount = FailOpenBelowAmount)
     {

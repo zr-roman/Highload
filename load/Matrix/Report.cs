@@ -24,6 +24,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         var text = new StringBuilder();
         var resets = options.ResetOnClose ?? settings.ResetsOnClose;
         var batches = options.InsertBatching ?? settings.BatchesInserts;
+        var asyncAuthorized = options.AsyncAuthorized ?? settings.AsyncAuthorized;
 
         text.Append("# Матрица этапа 3\n\n");
         text.Append(Numbers, $"{started:dd.MM.yyyy}, {started:HH:mm}–{DateTimeOffset.Now:HH:mm}. ");
@@ -38,7 +39,9 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(resets ? "соединения сбрасываются (`DISCARD ALL`)" : "без сброса соединений (`No Reset On Close=true`)");
         text.Append(options.ResetOnClose is null ? "; " : " — задано параметром `--reset-on-close`; ");
         text.Append(batches ? "платежи вставляются пачками, один `INSERT` на пачку" : "каждый платёж вставляется своим `INSERT`");
-        text.Append(options.InsertBatching is null ? ". " : " — задано параметром `--insert-batching`. ");
+        text.Append(options.InsertBatching is null ? "; " : " — задано параметром `--insert-batching`; ");
+        text.Append(asyncAuthorized ? "переход в `authorized` не ждёт записи на диск (`synchronous_commit = off` на одну команду)" : "все команды ждут записи на диск");
+        text.Append(options.AsyncAuthorized is null ? ". " : " — задано параметром `--async-authorized`. ");
         text.Append(stand.Containers is { } containers ? $"Контейнеры Docker во время серии: {string.Join(", ", containers)}.\n\n" : "Какие контейнеры Docker работали, неизвестно.\n\n");
         text.Append(options.Fresh
             ? "Перед матрицей базы payments и ledger очищены, топики payments.captured и payments.finalized и группа Ledger удалены (`--fresh`).\n\n"
@@ -130,6 +133,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(resets
             ? "Npgsql сбрасывает соединение из пула командой `DISCARD ALL`, и это ещё одна транзакция на команду, без записи на диск.\n"
             : "Соединения из пула не сбрасываются (`No Reset On Close=true`), поэтому команда даёт один коммит.\n");
+        text.Append("- **Записей WAL** — сколько раз PostgreSQL записал журнал на диск (`wal_write` в `pg_stat_wal`) на платёж, без фона. Считается весь сервер: и Payments.Api, и Ledger. Коммиты, пришедшие одновременно, делят одну запись. ");
+        text.Append("Коммит, который не ждёт диска, в «Коммитах» остаётся, а запись экономит. С PostgreSQL 18 этого счётчика нет, и в столбце прочерк.\n");
         text.Append("- **Платежей в одном INSERT** — сколько строк записала одна команда, среднее и p95 (95 % команд записали столько или меньше). Считается по базе payments: `created_at` — начало транзакции, у платежей одной команды он одинаковый. ");
         text.Append("Команды, не записавшие ни одной строки (все ключи идемпотентности повторные), не видны, а две команды, начатые в одну микросекунду, считаются одной: на 1000 в секунду это около 0,1 %.\n");
         text.Append("- **Процессор ноутбука** — доля времени, когда логические процессоры были заняты чем угодно, пока работал k6. «—» — цифра не измерена.\n");
@@ -217,6 +222,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         new("Ledger, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.Ledger), Hundredths),
         new("k6, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.K6), Hundredths),
         new("Коммитов payments на платёж", r => r.Cost.PaymentsCommits, Hundredths),
+        new("Записей WAL на платёж", r => r.Cost.WalWrites, Hundredths),
         new("Коммитов ledger на платёж", r => r.Cost.LedgerCommits, value => value is { } v ? v.ToString("0.0000", Numbers) : "—"),
         new("Платежей в одном INSERT", r => r.Inserts.Average, value => value is { } v ? v.ToString("0.0", Numbers) : "—"),
         new("Платежей в одном INSERT, p95", r => r.Inserts.Inserts > 0 ? r.Inserts.P95 : null, Count),
