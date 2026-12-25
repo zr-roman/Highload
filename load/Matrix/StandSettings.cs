@@ -26,6 +26,9 @@ public sealed record StandSettings(
     /// <summary>Whether Payments.Api commits 'authorized' without waiting for the disk.</summary>
     public bool AsyncAuthorized { get; init; }
 
+    /// <summary>How long the relay of the outbox waits after a batch it has published; 0, as OutboxOptions has it, if not set.</summary>
+    public int RelayPauseMs { get; init; }
+
     public static StandSettings Read(string repository)
     {
         var paymentsApi = ReadAppSettings(repository, "Payments.Api");
@@ -47,6 +50,7 @@ public sealed record StandSettings(
             BatchesInserts = paymentsApi.GetProperty("InsertBatching").GetProperty("Enabled").GetBoolean(),
             BatchesTransitions = paymentsApi.GetProperty("TransitionBatching").GetProperty("Enabled").GetBoolean(),
             AsyncAuthorized = paymentsApi.GetProperty("PaymentStore").GetProperty("AsyncAuthorizedCommit").GetBoolean(),
+            RelayPauseMs = paymentsApi.GetProperty("Outbox").TryGetProperty("BusyDelayMs", out var pause) ? pause.GetInt32() : 0,
         };
     }
 

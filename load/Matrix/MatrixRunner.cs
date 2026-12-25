@@ -39,6 +39,7 @@ public static class MatrixRunner
         // With the reset, whatever Payments.Api does: PaymentsTable lifts statement_timeout with a SET of the session, and
         // the next user of the connection must not get it.
         await using var payments = NpgsqlDataSource.Create(settings.PaymentsDatabaseWith(resetOnClose: true));
+        await using var ledgerDatabase = NpgsqlDataSource.Create(settings.LedgerDatabase);
 
         // A container of the antifraud left by a matrix that was killed would hold its port for the checks.
         if (options.Antifraud)
@@ -102,6 +103,7 @@ public static class MatrixRunner
                 (options.InsertBatching is { } batches ? $", the group insert {(batches ? "on" : "off")}" : "") +
                 (options.TransitionBatching is { } transitions ? $", the group write of transitions {(transitions ? "on" : "off")}" : "") +
                 (options.AsyncAuthorized is { } async ? $", authorized {(async ? "does not wait" : "waits")} for the disk" : "") +
+                (options.RelayPauseMs is { } relayPause ? $", a pause of the relay of {relayPause} ms" : "") +
                 (options.Antifraud ? $", the antifraud in a container with {options.Workers} processes" : ""));
             await stand.StartAsync(group.First(), ct);
             await backlog.WaitLedgerAssignedAsync(options.Ledgers, ct);
@@ -217,6 +219,7 @@ public static class MatrixRunner
             var outcomes = await table.ReadOutcomesAsync(k6Result.Started, k6Result.Finished, settings.StaleAfter, K6.HotMerchant, ct);
             var inserts = await table.ReadInsertSizesAsync(k6Result.Started, k6Result.Finished, ct);
             var captures = await table.ReadCaptureSizesAsync(k6Result.Started, k6Result.Finished, ct);
+            var delay = await LedgerDelay.ReadAsync(payments, ledgerDatabase, k6Result.Started, k6Result.Finished, ct);
 
             var check = await CheckLedgerAsync(label);
             var updatesAfter = await table.ReadUpdatesAsync(ct);
@@ -243,6 +246,7 @@ public static class MatrixRunner
                 Outcomes: outcomes,
                 Inserts: inserts,
                 Captures: captures,
+                Delay: delay,
                 Queue: queueWait,
                 Antifraud: stand.Antifraud is null ? null : stand.AntifraudEvents(k6Result.Started, k6Result.Finished),
                 AntifraudCores: antifraudCores,
@@ -289,10 +293,10 @@ public static class MatrixRunner
         var cost = result.Cost;
         var line = $"  sent {result.SentPerSecond:0}/s of {result.Run.Rate}, final {result.FinalPerSecond:0}/s; " +
             $"per payment: Postgres {Ms(PaymentCost.Postgres)}, Payments.Api {Ms(PaymentCost.PaymentsApi)}, Ledger {Ms(PaymentCost.Ledger)}, " +
-            $"k6 {Ms(PaymentCost.K6)}, commits {(cost.PaymentsCommits is { } commits ? $"{commits:0.00}" : "unknown")}, WAL writes {(cost.WalWrites is { } writes ? $"{writes:0.00}" : "unknown")}; " +
+            $"k6 {Ms(PaymentCost.K6)}, Docker {Price(cost.DockerMilliseconds)}, the whole stand {Price(cost.StandMilliseconds)}, commits {(cost.PaymentsCommits is { } commits ? $"{commits:0.00}" : "unknown")}, WAL writes {(cost.WalWrites is { } writes ? $"{writes:0.00}" : "unknown")}; " +
             $"payments per insert {(result.Inserts.Average is { } average ? $"{average:0.0}, p95 {result.Inserts.P95}" : "unknown")}, per capture {(result.Captures.Average is { } captures ? $"{captures:0.0}" : "unknown")}; processors busy {(cost.BusyShare is { } busy ? $"{busy:0%}" : "unknown")}, " +
             $"outside the stand {(cost.ForeignCores is { } foreign ? $"{foreign:0.00} of {Environment.ProcessorCount}" : "unknown")}\n" +
-            $"  p99 other {result.K6.P99Other:0} ms, 202 other {result.K6.Other202Share:0.#%}";
+            $"  p50 other {result.K6.P50Other:0.0} ms, p99 other {result.K6.P99Other:0} ms, 202 other {result.K6.Other202Share:0.#%}";
         if (result.Run.HasHotMerchant)
         {
             line += $", hot 201 {result.K6.P99Hot201:0} ms, 202 hot {result.K6.Hot202Share:0.#%}; hot accepted {(double)result.HotAccepted / result.DurationSeconds:0}/s";
@@ -315,12 +319,14 @@ public static class MatrixRunner
 
         return line +
             $"; dropped {result.K6.Dropped}; outbox max {result.Backlog.OutboxMaxAgeSeconds:0.0} s; lag max {result.Backlog.LagMax.Max()}" +
-            $"; caught up in {result.Backlog.CaughtUpSeconds:0} s; samples at most {result.Backlog.LongestGapSeconds:0} s apart" +
+            $"; caught up in {result.Backlog.CaughtUpSeconds:0} s; in the ledger after {(result.Delay is { } delay ? $"{delay.P50:0} ms, p99 {delay.P99:0} ms" : "unknown")}; samples at most {result.Backlog.LongestGapSeconds:0} s apart" +
             $"; thresholds {(result.K6.CrossedThresholds.Count == 0 ? "ok" : "CROSSED")}" +
             (result.Ledger is { } check ? $"; invariants {(check.Ok ? "ok" : "BROKEN")} in {check.Took.TotalSeconds:0} s" : "; invariants not checked") +
             string.Concat(result.Flaws.Select(flaw => $"\n  INVALID, out of the medians: {flaw.Log}"));
 
-        string Ms(string process) => cost.Milliseconds(process) is { } ms ? $"{ms:0.00} ms" : "unknown";
+        string Ms(string process) => Price(cost.Milliseconds(process));
+
+        static string Price(double? milliseconds) => milliseconds is { } ms ? $"{ms:0.00} ms" : "unknown";
     }
 
     private static IAdminClient KafkaClient(StandSettings settings) =>

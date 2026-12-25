@@ -35,7 +35,7 @@ internal static class Samples
 
     public static RunResult Repeat(MatrixRun run, int repeat, PaymentOutcomes outcomes, PaymentCost cost, QueueWait? queue = null, bool invariants = true,
         double maxForeignCores = RepeatFlaw.DefaultMaxForeignCores,
-        StatementSizes? inserts = null, StatementSizes? captures = null) => new(
+        StatementSizes? inserts = null, StatementSizes? captures = null, LedgerDelay? delay = null) => new(
         run,
         run.Label(repeat),
         DurationSeconds: 100,
@@ -51,6 +51,7 @@ internal static class Samples
         outcomes,
         inserts ?? new StatementSizes(Statements: outcomes.Made, Payments: outcomes.Made, P95: 1),
         captures ?? new StatementSizes(Statements: outcomes.Captured, Payments: outcomes.Captured, P95: 1),
+        delay,
         queue ?? EmptyQueue,
         Antifraud: null,
         AntifraudCores: null,

@@ -79,6 +79,24 @@ public class PaymentCostTests
     }
 
     [Fact]
+    public void Docker_And_The_Whole_Stand_Are_Priced_Without_The_Foreign_Processes()
+    {
+        // 100 s of load after an idle stand: Docker took 0.1 a second there, the browser 0.2.
+        var cost = new PaymentCost(
+            Samples.Window(50, commits: 0, ("vmmemWSL", 4), ("com.docker.backend.exe", 1), ("chrome.exe", 10)),
+            Samples.Window(100, commits: 0, (PaymentCost.Postgres, 300), ("bank-emulator.exe", 30), ("vmmemWSL", 180), ("com.docker.backend.exe", 40), ("chrome.exe", 90)),
+            BusyShare: null,
+            FinalPayments: 100_000);
+
+        Assert.Equal(2.1, cost.DockerMilliseconds!.Value, 6);
+        Assert.Equal(5.4, cost.StandMilliseconds!.Value, 6);
+    }
+
+    [Fact]
+    public void Docker_That_Was_Not_Seen_Has_No_Price_Rather_Than_A_Zero() =>
+        Assert.Null(Samples.Cost(postgresSeconds: 100, finalPayments: 1000).DockerMilliseconds);
+
+    [Fact]
     public void Foreign_Processes_Are_All_But_The_Stand_With_Its_Docker()
     {
         var cost = new PaymentCost(

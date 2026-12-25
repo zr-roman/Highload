@@ -233,6 +233,8 @@ public sealed class Stand(string repository, string reports, StandSettings stand
             settings["TransitionBatching__Enabled"] = transitions ? "true" : "false";
         if (options.AsyncAuthorized is { } async)
             settings["PaymentStore__AsyncAuthorizedCommit"] = async ? "true" : "false";
+        if (options.RelayPauseMs is { } relayPause)
+            settings["Outbox__BusyDelayMs"] = $"{relayPause}";
 
         // --outcomes voided: the fake antifraud denies every payment the bank approved, and the saga voids it.
         if (run.Outcome == RunOutcome.Voided)

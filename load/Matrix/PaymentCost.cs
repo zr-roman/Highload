@@ -113,22 +113,36 @@ public sealed record PaymentCost(CostWindow Background, CostWindow Load, double?
     public const string Ledger = "Ledger.Service.exe";
     public const string K6 = "k6.exe";
 
-    // What the stand is made of: the services, the load, the matrix, and Docker with its virtual machine, where Kafka and
-    // Redis run. The names of Docker and WSL are those of Windows 10 and 11.
-    private static readonly HashSet<string> StandProcesses = new(StringComparer.OrdinalIgnoreCase)
+    // Docker with its virtual machine, where Kafka and Redis run: from Windows one container cannot be told from another.
+    // The names of Docker and WSL are those of Windows 10 and 11.
+    private static readonly HashSet<string> DockerProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
-        Postgres, PaymentsApi, Ledger, K6, "bank-emulator.exe", "Matrix.exe",
         "vmmem", "vmmemWSL", "wsl.exe", "wslservice.exe", "wslrelay.exe", "wslhost.exe",
         "com.docker.backend.exe", "com.docker.build.exe", "Docker Desktop.exe",
     };
+
+    // What the stand is made of: the services, the load, the matrix and Docker.
+    private static readonly HashSet<string> StandProcesses = new(
+        [Postgres, PaymentsApi, Ledger, K6, "bank-emulator.exe", "Matrix.exe", .. DockerProcesses], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Processor time per payment, all processes of the name together, without the background. Null if no such process
     /// was seen: a zero would pass for a free one.
     /// </summary>
-    public double? Milliseconds(string process) =>
-        Load.Processor is { } load && load.Seconds.TryGetValue(process, out var seconds)
-            ? PerPayment(seconds, BackgroundCores(process) ?? 0, Load.Length) * 1000
+    public double? Milliseconds(string process) => Milliseconds([process]);
+
+    /// <summary>The same of Docker as a whole: Kafka, Redis and every other container.</summary>
+    public double? DockerMilliseconds => Milliseconds(DockerProcesses);
+
+    /// <summary>
+    /// The same of the whole stand. What one process saves another may take: the relay and the ledger, for one, write
+    /// smaller batches on a freer processor, and Kafka works more. A payment has become cheaper only if this went down.
+    /// </summary>
+    public double? StandMilliseconds => Milliseconds(StandProcesses);
+
+    private double? Milliseconds(IReadOnlyCollection<string> processes) =>
+        Load.Processor is { } load && processes.Any(load.Seconds.ContainsKey)
+            ? PerPayment(processes.Sum(process => load.Seconds.GetValueOrDefault(process)), processes.Sum(process => BackgroundCores(process) ?? 0), Load.Length) * 1000
             : null;
 
     public double? PaymentsCommits => PerPayment(Load.PaymentsCommits, Background.PaymentsCommitsPerSecond, Load.CommitsLength);

@@ -57,6 +57,7 @@ public class MatrixOptionsTests
     [InlineData("--insert-batching takes on or off, got 1", "--insert-batching", "1")]
     [InlineData("--transition-batching takes on or off, got 1", "--transition-batching", "1")]
     [InlineData("--stale-index takes on or off, got yes", "--stale-index", "yes")]
+    [InlineData("--relay-pause takes a whole number from 0, got -1", "--relay-pause", "-1")]
     [InlineData("--prefill needs --fresh", "--prefill", "100")]
     [InlineData("Unknown option --step", "--step", "1000")]
     public void Wrong_Options_Stop_The_Matrix_With_The_Reason(string reason, params string[] args) =>
@@ -92,6 +93,14 @@ public class MatrixOptionsTests
         Assert.Null(MatrixOptions.Parse(["--rates", "1000"]).AsyncAuthorized);
         Assert.True(MatrixOptions.Parse(["--rates", "1000", "--async-authorized", "on"]).AsyncAuthorized);
         Assert.False(MatrixOptions.Parse(["--rates", "1000", "--async-authorized", "off"]).AsyncAuthorized);
+    }
+
+    [Fact]
+    public void Pause_Of_The_Relay_Is_As_In_The_Settings_Unless_The_Option_Is_Given()
+    {
+        Assert.Null(MatrixOptions.Parse(["--rates", "1000"]).RelayPauseMs);
+        Assert.Equal(20, MatrixOptions.Parse(["--rates", "1000", "--relay-pause", "20"]).RelayPauseMs);
+        Assert.Equal(0, MatrixOptions.Parse(["--rates", "1000", "--relay-pause", "0"]).RelayPauseMs);
     }
 
     [Fact]

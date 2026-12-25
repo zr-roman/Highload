@@ -84,9 +84,47 @@ public sealed class ReportTests : IDisposable
     {
         var repeat = MixRepeat(0, postgres: 40);
 
-        Assert.Contains("все команды ждут записи на диск. ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("все команды ждут записи на диск; ", Write(repeat), StringComparison.Ordinal);
         Assert.Contains("переход в `authorized` не ждёт записи на диск (`synchronous_commit = off` на одну команду) — задано параметром `--async-authorized`",
             WriteWith(["--rates", "1000", "--async-authorized", "on"], repeat), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Series_Says_How_Long_The_Relay_Waits_After_A_Batch()
+    {
+        var repeat = MixRepeat(0, postgres: 40);
+
+        Assert.Contains("relay отправляет пачки без пауз. ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("relay отправляет пачки без пауз — задано параметром `--relay-pause`. ", WriteWith(["--rates", "1000", "--relay-pause", "0"], repeat), StringComparison.Ordinal);
+        Assert.Contains("relay ждёт 20 мс после каждой отправленной пачки (`Outbox:BusyDelayMs`) — задано параметром `--relay-pause`. ",
+            WriteWith(["--rates", "1000", "--relay-pause", "20"], repeat), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Price_Has_Docker_And_The_Whole_Stand()
+    {
+        var cost = new PaymentCost(
+            Samples.Window(100, commits: 0),
+            Samples.Window(100, commits: 0, (PaymentCost.Postgres, 20), ("vmmemWSL", 18), ("chrome.exe", 50)),
+            BusyShare: null,
+            FinalPayments: 10_000);
+
+        var row = Row(Write(Samples.Repeat(Mix, 0, Samples.Outcomes(captured: 10_000), cost)), Prices, "1000");
+
+        Assert.Equal(("1,80", "3,80"), (row["Docker, мс на платёж"], row["Весь стенд, мс на платёж"]));
+    }
+
+    [Fact]
+    public void Delay_Of_The_Ledger_Is_The_Median_Of_The_Repeats()
+    {
+        RunResult Repeat(int repeat, LedgerDelay? delay) =>
+            Samples.Repeat(Mix, repeat, Samples.Outcomes(captured: 10_000), Samples.Cost(40, 10_000), delay: delay);
+
+        var report = Write(Repeat(0, new LedgerDelay(P50: 40, P99: 90)), Repeat(1, new LedgerDelay(P50: 44, P99: 130)), Repeat(2, new LedgerDelay(P50: 43, P99: 100)));
+
+        var row = Row(report, Medians, "1000");
+        Assert.Equal(("43", "100"), (row["Задержка журнала p50, мс"], row["Задержка журнала p99, мс"]));
+        Assert.Equal("—", Row(Write(Repeat(0, null)), Medians, "1000")["Задержка журнала p99, мс"]);
     }
 
     [Fact]

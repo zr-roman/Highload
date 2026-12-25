@@ -26,6 +26,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         var batches = options.InsertBatching ?? settings.BatchesInserts;
         var transitionBatches = options.TransitionBatching ?? settings.BatchesTransitions;
         var asyncAuthorized = options.AsyncAuthorized ?? settings.AsyncAuthorized;
+        var relayPause = options.RelayPauseMs ?? settings.RelayPauseMs;
 
         text.Append("# Матрица этапа 3\n\n");
         text.Append(Numbers, $"{started:dd.MM.yyyy}, {started:HH:mm}–{DateTimeOffset.Now:HH:mm}. ");
@@ -44,7 +45,9 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(transitionBatches ? "переходы в `authorized` и `captured` пишутся пачками, одна команда на пачку" : "каждый переход статуса пишется своей командой");
         text.Append(options.TransitionBatching is null ? "; " : " — задано параметром `--transition-batching`; ");
         text.Append(asyncAuthorized ? "переход в `authorized` не ждёт записи на диск (`synchronous_commit = off` на одну команду)" : "все команды ждут записи на диск");
-        text.Append(options.AsyncAuthorized is null ? ". " : " — задано параметром `--async-authorized`. ");
+        text.Append(options.AsyncAuthorized is null ? "; " : " — задано параметром `--async-authorized`; ");
+        text.Append(relayPause > 0 ? $"relay ждёт {relayPause} мс после каждой отправленной пачки (`Outbox:BusyDelayMs`)" : "relay отправляет пачки без пауз");
+        text.Append(options.RelayPauseMs is null ? ". " : " — задано параметром `--relay-pause`. ");
         text.Append(stand.Containers is { } containers ? $"Контейнеры Docker во время серии: {string.Join(", ", containers)}.\n\n" : "Какие контейнеры Docker работали, неизвестно.\n\n");
         text.Append(options.Fresh
             ? "Перед матрицей базы payments и ledger очищены, топики payments.captured и payments.finalized и группа Ledger удалены (`--fresh`).\n\n"
@@ -117,7 +120,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
             results.Select(RepeatRow));
 
         text.Append("## Окна повторов\n\n");
-        text.Append("Время — для `ledger.payment.delay` и `ledger.batch.size` с фильтром `partition` в дашборде: эти гистограммы есть только там.\n\n");
+        text.Append("Время — для `ledger.payment.delay` и `ledger.batch.size` с фильтром `partition` в дашборде: по партициям эти цифры есть только там.\n\n");
         Table(text,
             ["Повтор", "Время", "Горячая партиция", "Сообщений в секунду: горячая / прочие в среднем", "Партиции экземпляров Ledger: сообщений в секунду",
              "Самый долгий промежуток между замерами, с", "Платежей в журнале", "Поиск зависших: как читал payments"],
@@ -128,7 +131,9 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("202 — ещё не итог. **captured, declined, voided** — доли этих исходов среди дошедших.\n");
         text.Append("- **мс на платёж** — процессорное время всех процессов с этим именем на один платёж, дошедший до итога, без фона. Окно — от старта k6 до момента, когда outbox, lag и очередь восстановления пусты: relay, журнал и восстановление входят в цену. ");
         text.Append("Фон — что те же процессы тратят за секунду без нагрузки: он снят перед повтором и вычтен за всю длину окна. Стоимость ответов 429 и незавершённых платежей делится на завершённые. ");
-        text.Append("Эмулятор банка, Docker (Kafka, Redis) и сама матрица в эти столбцы не входят, они — в `run-<повтор>-cpu.csv`.\n");
+        text.Append("**Docker** — `vmmemWSL` и процессы Docker Desktop: Kafka, Redis и остальные контейнеры, снаружи их не различить. ");
+        text.Append("**Весь стенд** — столбцы слева вместе с эмулятором банка и самой матрицей, без посторонних процессов. ");
+        text.Append("Он показывает, стал ли платёж дешевле: сэкономленное одним процессом может забрать другой. Все процессы по отдельности — в `run-<повтор>-cpu.csv`.\n");
         text.Append("- **Коммитов** — рост `xact_commit` в `pg_stat_database` на платёж, тоже без фона. Каждая команда без `BEGIN` — своя транзакция, поэтому считаются и чтения, и команды relay. ");
         text.Append((batches, transitionBatches) switch
         {
@@ -176,6 +181,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("- **Outbox** — возраст самой старой строки outbox, **lag** — сообщения партиции, ещё не закоммиченные Ledger; максимум замеров раз в секунду. ");
         text.Append("Горячая партиция — та, в которую за прогон пришло больше всего сообщений.\n");
         text.Append("- **Догнал за** — сколько после конца нагрузки outbox пустел, а lag всех партиций становился 0. Замер раз в секунду, поэтому «≤ 1» — догнал сразу.\n");
+        text.Append("- **Задержка журнала** — от команды, которая перевела платёж в `captured`, до команды Ledger, которая записала его проводки: outbox, relay, Kafka и пачка Ledger. ");
+        text.Append("По проведённым платежам повтора; время — начало обеих транзакций в PostgreSQL.\n");
         text.Append(Numbers, $"- **Запись, пик** — быстрее всего Ledger записывал горячую партицию и весь журнал: на сколько продвинулись закоммиченные смещения за {Count(BacklogSummary.PeakWindow.TotalSeconds)} с замеров, в секунду. ");
         text.Append("Пока партиция отстаёт, это скорость её писателя; пока не отстаёт — только то, что в неё приходит.\n");
         text.Append("- **`/invariants`** — проверка журнала после повтора: двойная запись, балансы равны проводкам, сумма всех балансов — ноль. ");
@@ -229,6 +236,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         new("Payments.Api, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.PaymentsApi), Hundredths),
         new("Ledger, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.Ledger), Hundredths),
         new("k6, мс на платёж", r => r.Cost.Milliseconds(PaymentCost.K6), Hundredths),
+        new("Docker, мс на платёж", r => r.Cost.DockerMilliseconds, Hundredths),
+        new("Весь стенд, мс на платёж", r => r.Cost.StandMilliseconds, Hundredths),
         new("Коммитов payments на платёж", r => r.Cost.PaymentsCommits, Hundredths),
         new("Записей WAL на платёж", r => r.Cost.WalWrites, Hundredths),
         new("Коммитов ledger на платёж", r => r.Cost.LedgerCommits, value => value is { } v ? v.ToString("0.0000", Numbers) : "—"),
@@ -342,6 +351,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         new("Запись горячей партиции, пик /с", r => r.HotPartitionPeakWrite, Count),
         new("Запись журнала, пик /с", r => r.Backlog.PeakWriteTotal, Count),
         new("Догнал за, с", r => r.Backlog.CaughtUpSeconds, CatchUp),
+        new("Задержка журнала p50, мс", r => r.Delay?.P50, Milliseconds),
+        new("Задержка журнала p99, мс", r => r.Delay?.P99, Milliseconds),
         new("HOT-обновлений", r => r.HotShare, share => share is { } v ? $"{(v * 100).ToString("0.#", Numbers)} %" : "—"),
         new("Поиск зависших, мс", r => r.StaleSearch.Milliseconds, Milliseconds),
         new("Через восстановление", r => Share(r.Outcomes.Recovered, r.Outcomes.Made), Percent),
