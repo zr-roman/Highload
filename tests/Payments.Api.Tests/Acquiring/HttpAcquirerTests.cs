@@ -1,5 +1,4 @@
-﻿using System.Diagnostics;
-using System.Net;
+﻿using System.Net;
 using System.Text.Json;
 using Payments.Api.Acquiring;
 using Payments.Api.Payments;
@@ -9,8 +8,8 @@ namespace Payments.Api.Tests.Acquiring;
 
 /// <summary>
 /// HttpAcquirer with the real resilience pipeline over a stub bank, without the network: what each answer
-/// of the bank becomes, and how retries, timeouts and the circuit breaker treat failures. Time is real here,
-/// which is why the attempt timeout is shortened; the expected counts come from the service's settings.
+/// of the bank becomes, and how retries, timeouts and the circuit breaker treat failures. The expected counts come from
+/// the service's settings. The clock of the pipeline moves only in <see cref="RunIntoTheTimeoutsAsync"/>.
 /// </summary>
 public sealed class HttpAcquirerTests : IDisposable
 {
@@ -100,14 +99,13 @@ public sealed class HttpAcquirerTests : IDisposable
     public async Task Hanging_Bank_Gives_Unknown_Before_The_Total_Timeout()
     {
         bank.Hang();
-        var started = Stopwatch.GetTimestamp();
 
-        var decision = await host.Acquirer.AuthorizeAsync(NewPayment(), Ct);
+        var (decision, elapsed) = await RunIntoTheTimeoutsAsync(host.Acquirer.AuthorizeAsync(NewPayment(), Ct));
 
         // Every attempt ran into the attempt timeout and was retried; the whole call stayed within the total timeout.
         Assert.Equal(AcquirerOutcome.Unknown, decision.Outcome);
         Assert.Equal(host.Attempts, bank.Requests.Count);
-        Assert.True(Stopwatch.GetElapsedTime(started) < host.TotalTimeout);
+        Assert.True(elapsed < host.TotalTimeout);
     }
 
     [Theory]
@@ -139,7 +137,7 @@ public sealed class HttpAcquirerTests : IDisposable
 
         var call = host.Acquirer.AuthorizeAsync(NewPayment(), caller.Token);
         await bank.FirstRequest.WaitAsync(Ct);
-        caller.Cancel();                                            // well before the attempt timeout
+        caller.Cancel();                                            // before the attempt timeout: the clock stands still
 
         // The caller went away: the call is cancelled, not answered with Unknown, and nothing is retried.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
@@ -279,11 +277,12 @@ public sealed class HttpAcquirerTests : IDisposable
     public async Task Hanging_Void_Gives_Unknown_Within_The_Total_Timeout()
     {
         bank.Hang();
-        var started = Stopwatch.GetTimestamp();
 
-        Assert.Equal(VoidOutcome.Unknown, await host.Acquirer.VoidAsync(NewPayment(), Ct));
+        var (outcome, elapsed) = await RunIntoTheTimeoutsAsync(host.Acquirer.VoidAsync(NewPayment(), Ct));
+
+        Assert.Equal(VoidOutcome.Unknown, outcome);
         Assert.Equal(host.Attempts, bank.Requests.Count);
-        Assert.True(Stopwatch.GetElapsedTime(started) < host.TotalTimeout);
+        Assert.True(elapsed < host.TotalTimeout);
     }
 
     [Fact]
@@ -312,6 +311,22 @@ public sealed class HttpAcquirerTests : IDisposable
         // The voids went through the merchant's pipeline, not the shared one: the others still reach the bank.
         Assert.Equal(VoidOutcome.Voided, await host.Acquirer.VoidAsync(NewPayment(), Ct));
         Assert.Equal(host.CircuitMinimumThroughput + 1, bank.Requests.Count);
+    }
+
+    /// <summary>
+    /// For a call to a bank that hangs: each attempt reaches the bank, and only then its timeout passes. In real time a
+    /// machine busy for as long as the total timeout would spend all of it on the first attempt.
+    /// </summary>
+    private async Task<(T Outcome, TimeSpan Elapsed)> RunIntoTheTimeoutsAsync<T>(Task<T> call)
+    {
+        var started = host.Time.GetTimestamp();
+        for (var attempt = 1; attempt <= host.Attempts; attempt++)
+        {
+            await Eventually.WaitUntilAsync(() => bank.Requests.Count == attempt || call.IsCompleted);
+            host.Time.Advance(host.AttemptTimeout);
+        }
+
+        return (await call.WaitAsync(Eventually.DefaultTimeout, Ct), host.Time.GetElapsedTime(started));
     }
 
     private static Payment NewPayment(long merchantId = 42) =>

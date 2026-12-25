@@ -1,5 +1,6 @@
 ﻿using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Payments.Api.Acquiring;
 using Payments.Api.RateLimiting;
 
@@ -7,13 +8,12 @@ namespace Payments.Api.Tests.Infrastructure;
 
 /// <summary>
 /// HttpAcquirer registered the way Program.cs does it (AddHttpAcquirer), over StubBankHandler instead of the network,
-/// with the resilience settings from the service's appsettings.json. Only the attempt timeout is shortened,
-/// so a hanging bank costs a test a fraction of a second, and <see cref="LargeMerchant"/> gets a quota of its own.
+/// with the resilience settings from the service's appsettings.json. Its timeouts run on <see cref="Time"/>, so a slow
+/// machine cannot use them up. Two settings differ: the retries come without a delay, which would wait for that clock,
+/// and <see cref="LargeMerchant"/> gets a quota of its own.
 /// </summary>
 public sealed class AcquirerHost : IDisposable
 {
-    public static readonly TimeSpan AttemptTimeout = TimeSpan.FromMilliseconds(100);
-
     /// <summary>A merchant with a quota of its own, and so with a bank pipeline of its own (BankPipeline).</summary>
     public const long LargeMerchant = 7;
 
@@ -27,7 +27,7 @@ public sealed class AcquirerHost : IDisposable
             .AddJsonFile("appsettings.json")
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Acquirer:Resilience:AttemptTimeout:Timeout"] = AttemptTimeout.ToString(),
+                ["Acquirer:Resilience:Retry:Delay"] = "00:00:00",
                 [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:TokensPerSecond"] = "1000",
                 [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:Burst"] = "2000",
             })
@@ -35,10 +35,12 @@ public sealed class AcquirerHost : IDisposable
 
         var acquirer = configuration.GetSection("Acquirer");
         Attempts = 1 + acquirer.GetValue<int>("Resilience:Retry:MaxRetryAttempts");
+        AttemptTimeout = acquirer.GetValue<TimeSpan>("Resilience:AttemptTimeout:Timeout");
         TotalTimeout = acquirer.GetValue<TimeSpan>("Resilience:TotalRequestTimeout:Timeout");
         CircuitMinimumThroughput = acquirer.GetValue<int>("Resilience:CircuitBreaker:MinimumThroughput");
 
         var collection = new ServiceCollection();
+        collection.AddSingleton<TimeProvider>(Time);        // the resilience pipeline takes its clock from the container
         collection.AddOptions<MerchantRateLimitOptions>().Bind(configuration.GetSection("RateLimiting:Merchant"));
         collection.AddSingleton<MerchantQuotas>();
         collection.AddHttpAcquirer(acquirer).ConfigurePrimaryHttpMessageHandler(() => bank);
@@ -49,8 +51,13 @@ public sealed class AcquirerHost : IDisposable
 
     public IAcquirer Acquirer { get; }
 
+    /// <summary>The clock of the pipeline. It stands still until the test moves it.</summary>
+    public FakeTimeProvider Time { get; } = new();
+
     /// <summary>The first try plus the retries, from the service's settings.</summary>
     public int Attempts { get; }
+
+    public TimeSpan AttemptTimeout { get; }
 
     public TimeSpan TotalTimeout { get; }
 
