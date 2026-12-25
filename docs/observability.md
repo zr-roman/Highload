@@ -171,6 +171,12 @@ History.Service экспортирует метрики чтения через 
 - `payments.insert.overflow` — платежи, которым ответили 503: очередь полна, сервис останавливается или его писатель упал;
 - `payments.insert.outcome_unknown` — вставки, отправленные второй раз, потому что ответ базы не пришёл.
 
+Запись переходов статусов пачкой (этап 7, `TransitionBatching:Enabled`, по умолчанию выключена) показывают четыре метрики с тегом `status`: `authorized` или `captured`. Панелей для них тоже пока нет:
+- `payments.transition.batch.size` — сколько платежей в команде, которую база выполнила;
+- `payments.transition.wait` — сколько переход ждал своей команды, то есть конца предыдущей;
+- `payments.transition.alone` — переходы, которые пачка не записала, и сага записала их сама: строку держала другая транзакция или база отвергла пачку. Платёж, который уже перевёл кто-то другой, сюда не входит;
+- `payments.transition.outcome_unknown` — пачки, отправленные второй раз, потому что ответ базы не пришёл.
+
 Отставание Ledger глазами брокера, по закоммиченным смещениям:
 ```powershell
 docker exec payments-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group ledger
