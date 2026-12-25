@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using Payments.Api.Acquiring;
@@ -10,7 +9,8 @@ namespace Payments.Api.Tests.Antifraud;
 
 /// <summary>
 /// HttpAntifraud with the real resilience pipeline over a stub service, without the network: what each answer
-/// becomes, the contract of the request, and how retries, timeouts and the circuit breaker treat failures.
+/// becomes, the contract of the request, and how retries, timeouts and the circuit breaker treat failures. The clock of
+/// the pipeline moves only where a test moves it.
 /// </summary>
 public sealed class HttpAntifraudTests : IDisposable
 {
@@ -113,17 +113,14 @@ public sealed class HttpAntifraudTests : IDisposable
     public async Task Hanging_Antifraud_Gives_Unknown_Within_The_Total_Timeout()
     {
         antifraud.Hang();
-        var started = Stopwatch.GetTimestamp();
+        var started = host.Time.GetTimestamp();
 
-        Assert.Equal(AntifraudOutcome.Unknown, (await host.Antifraud.CheckAsync(NewPayment(), Ct)).Outcome);
+        var decision = await RunIntoTheTimeoutsAsync(host.Antifraud.CheckAsync(NewPayment(), Ct));
 
-        // The budget is tight on purpose: two attempts of 50 ms and the pause take 110 of the 150 ms. On a busy machine
-        // (a cold pipeline, containers starting next to the tests) the total timeout may end the check before the retry
-        // reaches antifraud. The outcome is Unknown either way, and the retry itself is checked with room to spare in
-        // Failed_Attempt_Is_Retried_With_The_Same_Payment. What matters here: a fraction of a second, not the 100 s
-        // of HttpClient's own default.
-        Assert.InRange(antifraud.Requests.Count, 1, host.Attempts);
-        Assert.True(Stopwatch.GetElapsedTime(started) < host.TotalTimeout + TimeSpan.FromSeconds(1));
+        // Every attempt ran into the attempt timeout and was retried; the whole check stayed within the total timeout.
+        Assert.Equal(AntifraudOutcome.Unknown, decision.Outcome);
+        Assert.Equal(host.Attempts, antifraud.Requests.Count);
+        Assert.True(host.Time.GetElapsedTime(started) < host.TotalTimeout);
     }
 
     [Fact]
@@ -141,23 +138,26 @@ public sealed class HttpAntifraudTests : IDisposable
     {
         antifraud.Decide("review");
 
-        // Contract validation is not a timeout test. A cold pipeline on a loaded runner can otherwise time out
-        // before the stub responds, returning Unknown instead of reaching the contract check.
-        using var contractHost = new AntifraudHost(antifraud, bank, relaxedTimeouts: true);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => contractHost.Antifraud.CheckAsync(NewPayment(), Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Antifraud.CheckAsync(NewPayment(), Ct));
         Assert.Single(antifraud.Requests);
     }
 
     [Fact]
     public async Task Slow_Invalid_Decision_Is_Unknown_On_Timeout_But_Rejected_When_Received()
     {
-        antifraud.DecideAfter(TimeSpan.FromMilliseconds(250), "review");
-        Assert.Equal(AntifraudOutcome.Unknown, (await host.Antifraud.CheckAsync(NewPayment(), Ct)).Outcome);
+        var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        antifraud.DecideAfter(decided.Task, "review");
 
-        var slowerAntifraud = new StubAntifraudHandler().DecideAfter(TimeSpan.FromMilliseconds(250), "review");
-        using var contractHost = new AntifraudHost(slowerAntifraud, new StubBankHandler(), relaxedTimeouts: true);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => contractHost.Antifraud.CheckAsync(NewPayment(), Ct));
-        Assert.Single(slowerAntifraud.Requests);
+        // Slower than an attempt waits: nobody has seen the decision, so there is nothing to reject.
+        Assert.Equal(AntifraudOutcome.Unknown, (await RunIntoTheTimeoutsAsync(host.Antifraud.CheckAsync(NewPayment(), Ct))).Outcome);
+
+        // Slow, but in time.
+        var check = host.Antifraud.CheckAsync(NewPayment(), Ct);
+        await WaitForAttemptAsync(host.Attempts + 1, check);
+        host.Time.Advance(host.AttemptTimeout / 2);
+        decided.SetResult();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => check.WaitAsync(Eventually.DefaultTimeout, Ct));
+        Assert.Equal(host.Attempts + 1, antifraud.Requests.Count);
     }
 
     [Fact]
@@ -183,6 +183,24 @@ public sealed class HttpAntifraudTests : IDisposable
         Assert.Equal(AcquirerOutcome.Approved, (await host.Acquirer.AuthorizeAsync(NewPayment(), Ct)).Outcome);
         Assert.Single(bank.Requests);
     }
+
+    /// <summary>
+    /// For the first check of a test, one that gets no answer in time: each attempt reaches antifraud, and only then its
+    /// timeout passes.
+    /// </summary>
+    private async Task<AntifraudDecision> RunIntoTheTimeoutsAsync(Task<AntifraudDecision> check)
+    {
+        for (var attempt = 1; attempt <= host.Attempts; attempt++)
+        {
+            await WaitForAttemptAsync(attempt, check);
+            host.Time.Advance(host.AttemptTimeout);
+        }
+
+        return await check.WaitAsync(Eventually.DefaultTimeout, Ct);
+    }
+
+    private Task WaitForAttemptAsync(int number, Task check) =>
+        Eventually.WaitUntilAsync(() => antifraud.Requests.Count == number || check.IsCompleted);
 
     private static Payment NewPayment(long merchantId = 42) =>
         new(Guid.NewGuid(), merchantId, "key", "hash", 150000, "RUB", Fee: null, PaymentStatus.Authorized,

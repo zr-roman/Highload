@@ -26,10 +26,10 @@ public sealed class StubAntifraudHandler : HttpMessageHandler
             Content = JsonContent.Create(new { paymentId = Guid.Empty, decision, score, reasons = reasons ?? [], modelVersion }),
         }));
 
-    /// <summary>A delayed response, for testing the boundary between timeouts and contract validation.</summary>
-    public StubAntifraudHandler DecideAfter(TimeSpan delay, string decision) => Then(async cancellationToken =>
+    /// <summary>A decision that leaves when the test lets it go, for the boundary between timeouts and contract validation.</summary>
+    public StubAntifraudHandler DecideAfter(Task letGo, string decision) => Then(async cancellationToken =>
     {
-        await Task.Delay(delay, cancellationToken);
+        await letGo.WaitAsync(cancellationToken);
         return new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = JsonContent.Create(new { paymentId = Guid.Empty, decision, score = 0, reasons = Array.Empty<string>(), modelVersion = "rules-2" }),

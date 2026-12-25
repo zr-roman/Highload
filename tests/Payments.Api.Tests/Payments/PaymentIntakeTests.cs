@@ -273,9 +273,14 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
         public Task<VoidOutcome> VoidAsync(Payment payment, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
-    /// <summary>The window of a batch cannot be waited for, everything else of the service can.</summary>
+    /// <summary>
+    /// The window of a batch cannot be waited for, everything else of the service can. And its time stands still: a writer
+    /// that comes to a payment late would find the window over already, and would not wait.
+    /// </summary>
     private sealed class ClockWithoutShortTimers : TimeProvider
     {
+        public override long GetTimestamp() => 0;
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
             dueTime > TimeSpan.Zero && dueTime <= InsertBatchingOptions.MaxWindow
                 ? throw new InvalidOperationException("No timer")

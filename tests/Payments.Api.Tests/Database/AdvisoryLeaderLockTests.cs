@@ -86,6 +86,8 @@ public sealed class AdvisoryLeaderLockTests(PostgresFixture db)
 
             await leader.DisposeAsync();
 
+            // The server frees the lock when it ends the session, a moment after the client has closed it.
+            await Eventually.WaitUntilAsync(async () => await CountOwnerSessionsAsync() == 0);
             await using var next = await TakeOverAsync(FirstTry);
         }
         finally

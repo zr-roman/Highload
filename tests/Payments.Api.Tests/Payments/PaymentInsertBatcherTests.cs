@@ -515,9 +515,14 @@ public sealed class PaymentInsertBatcherTests(PostgresFixture db) : IAsyncLifeti
         public async ValueTask DisposeAsync() => await batcher.StopAsync(CancellationToken.None);
     }
 
-    /// <summary>It tells the time, but no timer of it works.</summary>
+    /// <summary>
+    /// No timer of it works. And its time stands still: a writer that starts late would find the window over already, and
+    /// would not need a timer.
+    /// </summary>
     private sealed class BrokenClock : TimeProvider
     {
+        public override long GetTimestamp() => 0;
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
             throw new InvalidOperationException("No timer");
     }
