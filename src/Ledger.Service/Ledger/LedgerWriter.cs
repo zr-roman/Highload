@@ -3,11 +3,20 @@ using Npgsql;
 
 namespace Ledger.Service.Ledger;
 
+/// <summary>What the writers of the partitions need of the ledger. An interface for the tests: a ledger that is slow or fails.</summary>
+public interface ILedgerWriter
+{
+    /// <summary>
+    /// Writes the payments of one partition, all or none; returns how many of them were new, not written before.
+    /// </summary>
+    Task<int> WriteBatchAsync(int partition, IReadOnlyList<PaymentCaptured> payments, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// Applies a batch of captured payments with a single SQL statement: one round trip and one implicit
 /// transaction for the whole batch (experiment 5: about 25-33 times faster than an UPDATE per payment).
 /// </summary>
-public sealed class LedgerWriter(NpgsqlDataSource dataSource)
+public sealed class LedgerWriter(NpgsqlDataSource dataSource) : ILedgerWriter
 {
     // 1. batch        — the payments of the batch, without repeats inside the batch;
     // 2. fresh        — the ones not applied before (processed_payments filters out redelivered messages);

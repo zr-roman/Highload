@@ -51,6 +51,7 @@ public sealed record MatrixOptions(
           dotnet run --project load\Matrix -c Release -- --fresh --runs 3,5 --repeats 3 --hot-quota 1000
           dotnet run --project load\Matrix -c Release -- --fresh --runs 3 --repeats 1 --hot-quota 1000 --bank-fails-hot
           dotnet run --project load\Matrix -c Release -- --fresh --runs 1,3 --repeats 1 --duration 60 --hot-quota 1000 --ledger-batch 1 --ledgers 2
+          dotnet run --project load\Matrix -c Release -- --fresh --runs 6 --repeats 1 --duration 60 --ledger-batch 1
           dotnet run --project load\Matrix -c Release -- --fresh --prefill 5000000 --stale-index off --runs 1,4 --repeats 3
           dotnet run --project load\Matrix -c Release -- --fresh --runs 1,4 --repeats 3 --antifraud --antifraud-velocity 1000000
 
@@ -81,8 +82,8 @@ public sealed record MatrixOptions(
                           (BANK_ERROR_MERCHANT) and serves the others as usual
           --ledgers N     instances of Ledger.Service, on ports 5200, 5201, ...; Kafka splits the partitions
                           between them (default: 1)
-          --ledger-batch B at most B payments in a batch of the ledger, Consumer:BatchSize; 1: a statement and
-                          a commit of offsets per payment (default: 0, the value of appsettings.json)
+          --ledger-batch B at most B payments in a batch of the ledger, Consumer:BatchSize; 1: a statement per
+                          payment, a slow writer (default: 0, the value of appsettings.json)
           --max-foreign-cores C  a repeat is invalid when the processes outside the stand used more than C logical
                           processors (default: 0.7, measured on a laptop with 8 of them)
           --reset-on-close on|off  Payments.Api resets a connection taken from the pool again with DISCARD ALL, a commit

@@ -295,7 +295,7 @@ public sealed class Stand(string repository, string reports, StandSettings stand
     {
         var settings = new Dictionary<string, string>(ServiceSettings);
 
-        // --ledger-batch: Consumer:BatchSize, the most payments of a partition in one statement and one commit of offsets.
+        // --ledger-batch: Consumer:BatchSize, the most payments of a partition in one statement.
         if (options.LedgerBatch > 0)
             settings["Consumer__BatchSize"] = $"{options.LedgerBatch}";
 

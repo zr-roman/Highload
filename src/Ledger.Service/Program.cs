@@ -23,11 +23,9 @@ var kafka = builder.Configuration.GetConnectionString("Kafka")
     ?? throw new InvalidOperationException("Connection string 'Kafka' is not configured.");
 
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgres));
-builder.Services.Configure<ConsumerOptions>(builder.Configuration.GetSection("Consumer"));
-builder.Services.AddSingleton<LedgerWriter>();
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<LedgerQueries>();
-builder.Services.AddSingleton<LedgerMetrics>();
-builder.Services.AddHostedService<PaymentsConsumer>();
+builder.Services.AddPaymentsConsumer(builder.Configuration.GetSection("Consumer"));
 
 builder.Services.AddHealthChecks()
     .AddCheck<PostgresHealthCheck>("postgres", tags: [HealthCheckEndpoints.ReadyTag], timeout: TimeSpan.FromSeconds(2));

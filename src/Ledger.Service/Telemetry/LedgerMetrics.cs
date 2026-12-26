@@ -16,7 +16,7 @@ public sealed class LedgerMetrics
     private readonly Histogram<double> _paymentDelay;
 
     // Written by the consume loop, read by the metrics exporter on its own thread.
-    private readonly ConcurrentDictionary<int, long> _lag = new();
+    private readonly ConcurrentDictionary<int, (long Lag, int Unwritten)> _partitions = new();
 
     public LedgerMetrics(IMeterFactory meterFactory)
     {
@@ -29,8 +29,10 @@ public sealed class LedgerMetrics
         _batchDuration = meter.CreateHistogram<double>("ledger.batch.duration", unit: "ms");
         _paymentDelay = meter.CreateHistogram<double>("ledger.payment.delay", unit: "ms",
             description: "From the capture of a payment in Payments.Api to its write to the ledger");
-        meter.CreateObservableGauge("ledger.consumer.lag", ObserveLag, unit: "{message}",
+        meter.CreateObservableGauge("ledger.consumer.lag", () => Observe(partition => partition.Lag), unit: "{message}",
             description: "Messages of a partition that are not in the ledger yet");
+        meter.CreateObservableGauge("ledger.consumer.unwritten", () => Observe(partition => partition.Unwritten), unit: "{message}",
+            description: "Those of them already read from Kafka and held in memory; at the limit the partition is paused");
     }
 
     /// <summary>
@@ -75,15 +77,15 @@ public sealed class LedgerMetrics
 
     public void MalformedMessage() => _malformed.Add(1);
 
-    public void ConsumerLag(int partition, long messages) => _lag[partition] = messages;
+    public void ConsumerLag(int partition, long messages, int unwritten) => _partitions[partition] = (messages, unwritten);
 
     /// <summary>Revoked partitions belong to another consumer now: their last lag would stay on the chart.</summary>
     public void PartitionsRevoked(IEnumerable<int> partitions)
     {
         foreach (var partition in partitions)
-            _lag.TryRemove(partition, out _);
+            _partitions.TryRemove(partition, out _);
     }
 
-    private IEnumerable<Measurement<long>> ObserveLag() =>
-        _lag.Select(lag => new Measurement<long>(lag.Value, new KeyValuePair<string, object?>("partition", lag.Key)));
+    private IEnumerable<Measurement<long>> Observe(Func<(long Lag, int Unwritten), long> value) =>
+        _partitions.Select(partition => new Measurement<long>(value(partition.Value), new KeyValuePair<string, object?>("partition", partition.Key)));
 }

@@ -22,7 +22,7 @@ spec:
   postgresql:
     parameters:
       shared_buffers: 256MB
-      # Payments.Api: up to 4 replicas x 16 connections, Ledger.Service 8, plus the operator and the replicas.
+      # Payments.Api: up to 4 replicas x 16 connections, Ledger.Service 2 x 16, plus the operator and the replicas.
       max_connections: "150"
       # A WAL segment goes to the archive when it is full, 16 MB. Under a light load that can take hours, and all that
       # time the transactions in it are not in the backup. archive_timeout closes the segment after a minute at most,

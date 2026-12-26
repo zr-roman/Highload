@@ -72,8 +72,10 @@ spec:
             # packets are dropped, not refused: without them a query on an open connection waits 30 s (the default
             # Command Timeout), and opening one waits 15 s; statement_timeout cannot help, the server is gone. With them
             # a request fails within seconds and frees its connection (docs/postgres-failover.md, «Опыт 3»).
+            # Up to 16 connections: a writer for each of the 8 partitions, when the other replica is gone, and as many
+            # for the requests and the health check (src/Ledger.Service/appsettings.json).
             - name: ConnectionStrings__Ledger
-              value: Host=pg-rw;Port=5432;Database=ledger;Username=app;Password=$(PG_PASSWORD);Maximum Pool Size=8;Minimum Pool Size=8;Timeout=3;Command Timeout=10;Options=-c idle_in_transaction_session_timeout=15s -c statement_timeout=10s
+              value: Host=pg-rw;Port=5432;Database=ledger;Username=app;Password=$(PG_PASSWORD);Maximum Pool Size=16;Minimum Pool Size=8;Timeout=3;Command Timeout=10;Options=-c idle_in_transaction_session_timeout=15s -c statement_timeout=10s
             - name: ConnectionStrings__Kafka
               value: kafka-kafka-bootstrap:9092
             # To the OpenTelemetry Collector (otel-collector.yaml), which sends metrics on to Prometheus and everything

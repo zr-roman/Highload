@@ -79,7 +79,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
             text.Append(Numbers, $"Экземпляров Ledger — {options.Ledgers}, в одной группе: Kafka делит между ними партиции. ");
         if (options.LedgerBatch > 0)
             text.Append(options.LedgerBatch == 1
-                ? "Пачка Ledger — один платёж: одна SQL-команда и один коммит смещения на платёж (`--ledger-batch 1`). "
+                ? "Пачка Ledger — один платёж: своя SQL-команда на каждый (`--ledger-batch 1`). "
                 : $"Пачка Ledger — не больше {options.LedgerBatch} платежей (`--ledger-batch`). ");
         if (options.PrefillRows > 0)
             text.Append(Numbers, $"До прогрева в `payments` записано {Count(options.PrefillRows)} проведённых платежей суточной давности (`--prefill`). ");
