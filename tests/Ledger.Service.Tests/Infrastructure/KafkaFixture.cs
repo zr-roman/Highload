@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
 using Contracts;
+using Payments.Api.Tests.Infrastructure;
 using Testcontainers.Kafka;
 using static Ledger.Service.Tests.Infrastructure.LedgerData;
 
@@ -28,6 +30,19 @@ public sealed class KafkaFixture : IAsyncLifetime
         producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = BootstrapServers, Acks = Acks.All }).Build();
         await admin.CreateTopicsAsync(
             [new TopicSpecification { Name = Topics.PaymentsCaptured, NumPartitions = Topics.PaymentsCapturedPartitions, ReplicationFactor = 1 }]);
+
+        // The topic is created before each of its partitions has a leader.
+        await Eventually.WaitUntilAsync(async () =>
+        {
+            try
+            {
+                return (await EndsAsync()).Length == Partitions.Count;
+            }
+            catch (KafkaException)
+            {
+                return false;
+            }
+        }, TimeSpan.FromSeconds(30));
     }
 
     public async ValueTask DisposeAsync()
@@ -42,8 +57,21 @@ public sealed class KafkaFixture : IAsyncLifetime
     {
         var group = $"ledger_{Guid.NewGuid():N}";
         var ends = (await EndsAsync()).Select((end, partition) => new TopicPartitionOffset(Partitions[partition], end)).ToList();
-        await admin.AlterConsumerGroupOffsetsAsync([new ConsumerGroupTopicPartitionOffsets(group, ends)]);
-        return group;
+
+        // Kafka may not have a coordinator ready for a group it has never heard of.
+        var started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            try
+            {
+                await admin.AlterConsumerGroupOffsetsAsync([new ConsumerGroupTopicPartitionOffsets(group, ends)]);
+                return group;
+            }
+            catch (KafkaException) when (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(30))
+            {
+                await Task.Delay(100);
+            }
+        }
     }
 
     /// <summary>New payments of merchant 42, one after another to one partition; returns their ids in that order.</summary>

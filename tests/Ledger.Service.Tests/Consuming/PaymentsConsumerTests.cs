@@ -32,6 +32,12 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
         ["Consumer:MaxUnwritten"] = "160",
     };
 
+    /// <summary>However slow the machine is, the test releases the batch in time.</summary>
+    private static readonly Dictionary<string, string?> LongRevokeWait = new() { ["Consumer:RevokeWaitMs"] = "10000" };
+
+    /// <summary>Less than <see cref="LongRevokeWait"/>, and plenty for a rebalance that waits for no writer.</summary>
+    private static readonly TimeSpan NoWait = TimeSpan.FromSeconds(9);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public async ValueTask InitializeAsync() => await db.ResetAsync(Ct);
@@ -43,9 +49,7 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
     {
         // Another transaction has the clearing account of partition 0: whatever the partition writes waits for it.
         await using var other = await db.DataSource.OpenConnectionAsync(Ct);
-        await using var transaction = await other.BeginTransactionAsync(Ct);
-        await using (var insert = new NpgsqlCommand("INSERT INTO accounts (id, balance) VALUES ('clearing:p0', 0)", other, transaction))
-            await insert.ExecuteNonQueryAsync(Ct);
+        await using var transaction = await LockClearingAccountAsync(other, partition: 0);
 
         var group = await kafka.NewGroupAsync();
         await using var service = Start(group, new()
@@ -126,28 +130,107 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
     }
 
     [Fact]
-    public async Task Writer_That_Finishes_After_Its_Partition_Left_And_Came_Back_Does_Not_Touch_The_Offset()
+    public async Task Partition_That_Goes_Takes_Its_Last_Batch_And_Its_Offset_With_It()
+    {
+        const int partition = 2;
+        var group = await kafka.NewGroupAsync();
+        await using var service = Start(group, LongRevokeWait);
+
+        // 1. The payments are on their way to the database when another member joins: it gets nothing until they are there.
+        var held = service.Ledger.Hold(partition);
+        var payments = await kafka.SendAsync(partition, count: 5);
+        await held.Reached.WaitAsync(CatchUp, Ct);
+        var rebalance = kafka.JoinAndLeaveAsync(group, Ct);
+        await Eventually.WaitUntilAsync(() => service.Kafka.ConsumingFor > TimeSpan.FromSeconds(1), CatchUp);
+        Assert.False(rebalance.IsCompleted);
+
+        // 2. They are, and nobody reads them again.
+        held.Release();
+        await rebalance.WaitAsync(CatchUp, Ct);
+        await service.WaitUntilCommittedAsync();
+        Assert.Equal(payments, service.Ledger.WrittenOf(partition));
+        Assert.Single(service.Ledger.Attempts);
+        Assert.Single(service.Kafka.CommitsOf(partition));
+        Assert.Single(service.Kafka.HandedOver);
+    }
+
+    [Fact]
+    public async Task Service_That_Stops_Finishes_The_Batch_It_Is_Writing_And_Commits_It()
+    {
+        const int partition = 2;
+        var group = await kafka.NewGroupAsync();
+        await using var service = Start(group, LongRevokeWait);
+        var held = service.Ledger.Hold(partition);
+        await kafka.SendAsync(partition, count: 5);
+        await held.Reached.WaitAsync(CatchUp, Ct);
+
+        var stop = service.StopAsync();
+        await Task.Delay(200, Ct);
+        Assert.False(stop.IsCompleted);
+        held.Release();
+        await stop.WaitAsync(CatchUp, Ct);
+
+        Assert.Equal(5, await db.CountProcessedPaymentsAsync(Ct));
+        Assert.Equal(0, (await kafka.UncommittedAsync(group)).Sum());
+    }
+
+    [Fact]
+    public async Task Service_That_Stops_Interrupts_A_Stuck_Batch_And_The_Next_One_Writes_It()
+    {
+        const int partition = 2;
+        await using var other = await db.DataSource.OpenConnectionAsync(Ct);
+        await using var transaction = await LockClearingAccountAsync(other, partition);
+        var group = await kafka.NewGroupAsync();
+        var payments = await kafka.SendAsync(partition, count: 5);
+
+        await using (var first = Start(group, new() { ["Consumer:RevokeWaitMs"] = "200" }))
+        {
+            await Eventually.WaitUntilAsync(async () => await StuckStatementsAsync() == 1, CatchUp);
+
+            // The account stays locked: only the interruption ends the statement.
+            await first.StopAsync().WaitAsync(CatchUp, Ct);
+            Assert.Empty(first.Ledger.Written);
+        }
+
+        Assert.Equal(0, await StuckStatementsAsync());
+        Assert.Equal(5, (await kafka.UncommittedAsync(group)).Sum());
+        await transaction.RollbackAsync(Ct);
+
+        await using var second = Start(group);
+        await second.WaitUntilCommittedAsync();
+        Assert.Equal(payments, second.Ledger.WrittenOf(partition));
+        Assert.Equal(0, second.Total("ledger.payments.duplicates"));
+    }
+
+    [Fact]
+    public async Task Writers_That_Finish_After_Their_Partition_Left_And_Came_Back_Do_Not_Touch_The_Offset()
     {
         const int partition = 3;
         var group = await kafka.NewGroupAsync();
-        await using var service = Start(group);
+        await using var service = Start(group, new() { ["Consumer:RevokeWaitMs"] = "100" });
 
-        // 1. The first payments of the partition are on their way to the database, for long.
-        var late = service.Ledger.Hold(partition);
+        // 1. The first payments of the partition are on their way to the database, for long, and the database will not hear
+        //    that nobody waits for them any more. The partition is revoked and given back, and its next writer gets no
+        //    further with the same payments, nor does the one after it.
+        var late = Enumerable.Range(0, 3).Select(_ => service.Ledger.Hold(partition, deaf: true)).ToList();
         await kafka.SendAsync(partition, count: 5);
-        await late.Reached.WaitAsync(CatchUp, Ct);
+        foreach (var writer in late)
+        {
+            await writer.Reached.WaitAsync(CatchUp, Ct);
+            await kafka.JoinAndLeaveAsync(group, Ct);
+        }
 
-        // 2. Meanwhile the partition is revoked and given back. Its new writer reads the same payments again, and more,
-        //    and writes them.
-        await kafka.JoinAndLeaveAsync(group, Ct);
+        // 2. The fourth reads the same payments again, and more, and writes them.
         await kafka.SendAsync(partition, count: 5);
         await service.WaitUntilCommittedAsync();
         Assert.Equal(10, await db.CountProcessedPaymentsAsync(Ct));
         var offsets = service.Kafka.CommitsOf(partition);
 
-        // 3. The old one gets through at last. Its payments are booked already, and its offset is behind the committed one.
-        late.Release();
-        await Eventually.WaitUntilAsync(() => service.Ledger.WrittenOf(partition).Count == 15);
+        // 3. The old ones get through at last. Their payments are booked already, and their offsets are behind the committed one.
+        Assert.Equal(10, service.Ledger.WrittenOf(partition).Count);
+        late.ForEach(writer => writer.Release());
+        await service.Ledger.WaitUntilQuietAsync(CatchUp);
+        Assert.Empty(service.Ledger.Failed);
         await kafka.SendAsync(partition, count: 1);
         await service.WaitUntilCommittedAsync();
 
@@ -158,30 +241,75 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
     }
 
     [Fact]
-    public async Task Partition_That_Leaves_Again_And_Again_While_Its_Writes_Are_Stuck_Loses_Nothing()
+    public async Task Partition_That_Kafka_Took_Without_Asking_Is_Not_Committed_And_Its_Writer_Keeps_Nobody_Waiting()
     {
-        const int partition = 4;
+        // 1. Kafka gives a consumer up that has not asked for messages for 6 s. This one is stuck in a commit, while one batch
+        //    gets to the ledger and another does not. The statement that is stuck hears no interruption: whoever waits for
+        //    it waits 13 s.
+        const int written = 1, stuck = 3;
         var group = await kafka.NewGroupAsync();
-        await using var service = Start(group);
+        await using var service = Start(group, LongRevokeWait, givenUpAfter: TimeSpan.FromSeconds(6));
+        var onTheWay = service.Ledger.Hold(written);
+        var late = service.Ledger.Hold(stuck, deaf: true);
+        await kafka.SendAsync(written, count: 5);
+        await kafka.SendAsync(stuck, count: 5);
+        await onTheWay.Reached.WaitAsync(CatchUp, Ct);
+        await late.Reached.WaitAsync(CatchUp, Ct);
+        var commit = service.Kafka.HoldCommits();
+        await kafka.SendAsync(partition: 0, count: 5);
+        await commit.Reached.WaitAsync(CatchUp, Ct);
+        onTheWay.Release();
+        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        Assert.Equal(5, service.Ledger.WrittenOf(written).Count);
 
-        // Whoever gets the partition gets as far as the database and is stuck there. A rebalance may give it away twice.
-        var stuck = Enumerable.Range(0, 20).Select(_ => service.Ledger.Hold(partition)).ToList();
+        // 2. The partitions are lost and come back at once, and their new writers read everything again: the batch that got
+        //    to the ledger too, for its offset may not be committed any more.
+        commit.Release();
+        await Eventually.WaitUntilAsync(
+            () => service.Ledger.WrittenOf(written).Count == 10 && service.Ledger.WrittenOf(stuck).Count == 5, NoWait);
+        Assert.Empty(service.Kafka.HandedOver);
+        await service.WaitUntilCommittedAsync();
+
+        // 3. The old writer is still at it. The partitions go again, and nobody waits for it now either.
+        await service.StopAsync().WaitAsync(NoWait, Ct);
+        Assert.Equal(5, service.Ledger.WrittenOf(stuck).Count);
+        Assert.Equal(15, await db.CountProcessedPaymentsAsync(Ct));
+
+        // 4. Nor does it add anything when it gets through at last.
+        late.Release();
+        await service.Ledger.WaitUntilQuietAsync(CatchUp);
+        Assert.Empty(service.Ledger.Failed);
+        Assert.Equal(15, await db.CountProcessedPaymentsAsync(Ct));
+        Assert.Equal(3 * 15, await db.CountPostingsAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Partition_That_Leaves_Again_And_Again_While_The_Database_Is_Stuck_Takes_One_Connection_And_Loses_Nothing()
+    {
+        // 1. Another transaction has the clearing account: whoever gets the partition gets as far as that.
+        const int partition = 4;
+        await using var other = await db.DataSource.OpenConnectionAsync(Ct);
+        await using var transaction = await LockClearingAccountAsync(other, partition);
+
+        var group = await kafka.NewGroupAsync();
+        await using var service = Start(group, new() { ["Consumer:RevokeWaitMs"] = "200" });
         var payments = await kafka.SendAsync(partition, count: 20);
+
+        // 2. A rebalance may give the partition away twice.
         for (var owners = 1; owners <= 3; owners++)
         {
             await Eventually.WaitUntilAsync(() => service.Ledger.Attempts.Count >= owners, CatchUp);
             await kafka.JoinAndLeaveAsync(group, Ct);
         }
 
-        // The database is free, and the late ones are written with the last one, in no particular order.
-        foreach (var late in Enumerable.Reverse(stuck))
-            late.Release();
-        await service.WaitUntilCommittedAsync();
-        await Eventually.WaitUntilAsync(() => service.Ledger.Attempts.Count == service.Ledger.Written.Count, CatchUp);
+        // 3. Those who had to leave have let their connections go.
+        Assert.InRange(await StuckStatementsAsync(), 0, 1);
 
-        var offsets = service.Kafka.CommitsOf(partition);
-        Assert.Equal(offsets.Order(), offsets);
-        Assert.Equal(payments.Length, await db.CountProcessedPaymentsAsync(Ct));
+        // 4. The account is free, and the last owner writes the payments: nobody else is left to do it.
+        await transaction.RollbackAsync(Ct);
+        await service.WaitUntilCommittedAsync();
+        Assert.Equal(payments, service.Ledger.WrittenOf(partition));
+        Assert.Equal(0, service.Total("ledger.payments.duplicates"));
         Assert.Equal(3 * payments.Length, await db.CountPostingsAsync(Ct));
     }
 
@@ -298,14 +426,15 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
         var payments = await kafka.SendAsync(partition, count: 100);
         await question.Reached.WaitAsync(CatchUp, Ct);
 
-        // The rebalance does not wait for the answer, nor do the payments. The answer finds a partition that is read again.
+        // The rebalance does not wait for the answer, nor do the payments. The answer finds the partition with another owner.
         await kafka.JoinAndLeaveAsync(group, Ct);
         held.Release();
         await service.WaitUntilCommittedAsync();
         question.Release();
 
-        await service.WaitForGaugeAsync("ledger.consumer.lag", partition, value: 0);
-        Assert.Equal(payments.Length, await db.CountProcessedPaymentsAsync(Ct));
+        await kafka.SendAsync(partition, count: 1);
+        await service.WaitUntilCommittedAsync();
+        Assert.Equal(payments.Length + 1, await db.CountProcessedPaymentsAsync(Ct));
     }
 
     [Fact]
@@ -313,9 +442,9 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
     {
         const int partition = 6;
         var group = await kafka.NewGroupAsync();
-        await using var service = Start(group, SmallLimit);
+        await using var service = Start(group, new(SmallLimit) { ["Consumer:RevokeWaitMs"] = "0" });
 
-        // 1. The partition is stuck and paused, and its end is being asked for.
+        // 1. The partition is stuck and paused, and its end is being asked for. Nobody waits for its batch.
         var question = service.Ends.Hold();
         service.Ledger.Hold(partition);
         await kafka.SendAsync(partition, count: 100);
@@ -325,7 +454,7 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
 
         // 2. The client must not go away under the question: the consumer waits for the answer, and then leaves in order.
         var stop = service.StopAsync();
-        await Task.Delay(200, Ct);
+        await Task.Delay(500, Ct);
         Assert.False(stop.IsCompleted);
         question.Release();
         await stop.WaitAsync(CatchUp, Ct);
@@ -335,19 +464,22 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
     }
 
     [Theory]
-    [InlineData("ledger", 500, 20, 50, 10_000, 40_000, true)]
-    [InlineData("ledger", 1, 0, 1, 1, 8, true)]                     // a statement for every payment
-    [InlineData("ledger", 1, 0, 1, 1, 7, false)]                    // less than a message for each of the 8 partitions
-    [InlineData("", 500, 20, 50, 10_000, 40_000, false)]
-    [InlineData("ledger", 0, 20, 50, 10_000, 40_000, false)]
-    [InlineData("ledger", 500, -1, 50, 10_000, 40_000, false)]
-    [InlineData("ledger", 500, 1001, 50, 10_000, 40_000, false)]
-    [InlineData("ledger", 500, 20, 0, 10_000, 40_000, false)]       // Kafka would never hear of the offsets
-    [InlineData("ledger", 500, 20, 1001, 10_000, 40_000, false)]
-    [InlineData("ledger", 500, 20, 50, 499, 40_000, false)]         // a batch would never be full
-    [InlineData("ledger", 500, 20, 50, 10_000, 9_999, false)]       // one partition could not get its limit
+    [InlineData("ledger", 500, 20, 50, 10_000, 40_000, 2_000, true)]
+    [InlineData("ledger", 1, 0, 1, 1, 8, 2_000, true)]                    // a statement for every payment
+    [InlineData("ledger", 1, 0, 1, 1, 7, 2_000, false)]                   // less than a message for each of the 8 partitions
+    [InlineData("", 500, 20, 50, 10_000, 40_000, 2_000, false)]
+    [InlineData("ledger", 0, 20, 50, 10_000, 40_000, 2_000, false)]
+    [InlineData("ledger", 500, -1, 50, 10_000, 40_000, 2_000, false)]
+    [InlineData("ledger", 500, 1001, 50, 10_000, 40_000, 2_000, false)]
+    [InlineData("ledger", 500, 20, 0, 10_000, 40_000, 2_000, false)]      // Kafka would never hear of the offsets
+    [InlineData("ledger", 500, 20, 1001, 10_000, 40_000, 2_000, false)]
+    [InlineData("ledger", 500, 20, 50, 499, 40_000, 2_000, false)]        // a batch would never be full
+    [InlineData("ledger", 500, 20, 50, 10_000, 40_000, 0, true)]          // a batch being written is interrupted at once
+    [InlineData("ledger", 500, 20, 50, 10_000, 40_000, -1, false)]
+    [InlineData("ledger", 500, 20, 50, 10_000, 40_000, 10_001, false)]
+    [InlineData("ledger", 500, 20, 50, 10_000, 9_999, 2_000, false)]      // one partition could not get its limit
     public void Settings_Out_Of_Range_Stop_The_Service_At_Start(
-        string group, int batchSize, int batchDelay, int commitInterval, int perPartition, int perInstance, bool valid)
+        string group, int batchSize, int batchDelay, int commitInterval, int perPartition, int perInstance, int revokeWait, bool valid)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -357,6 +489,7 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
             ["Consumer:CommitIntervalMs"] = $"{commitInterval}",
             ["Consumer:MaxUnwrittenPerPartition"] = $"{perPartition}",
             ["Consumer:MaxUnwritten"] = $"{perInstance}",
+            ["Consumer:RevokeWaitMs"] = $"{revokeWait}",
         }).Build();
         using var provider = new ServiceCollection().AddPaymentsConsumer(configuration.GetSection("Consumer")).BuildServiceProvider();
 
@@ -374,7 +507,25 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
     public void Partitions_Share_The_Limit_Of_The_Instance_Equally(int partitions, int limit) =>
         Assert.Equal(limit, new ConsumerOptions().UnwrittenLimit(partitions));
 
-    private RunningConsumer Start(string group, Dictionary<string, string?>? settings = null, bool failsCommits = false)
+    /// <summary>Whatever the partition writes waits until the transaction ends.</summary>
+    private static async Task<NpgsqlTransaction> LockClearingAccountAsync(NpgsqlConnection connection, int partition)
+    {
+        var transaction = await connection.BeginTransactionAsync(Ct);
+        await using var insert = new NpgsqlCommand($"INSERT INTO accounts (id, balance) VALUES ('clearing:p{partition}', 0)", connection, transaction);
+        await insert.ExecuteNonQueryAsync(Ct);
+        return transaction;
+    }
+
+    /// <summary>How many statements wait for a lock in the ledger now: each has a connection.</summary>
+    private async Task<long> StuckStatementsAsync()
+    {
+        await using var command = db.DataSource.CreateCommand(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+        return (long)(await command.ExecuteScalarAsync(Ct))!;
+    }
+
+    private RunningConsumer Start(
+        string group, Dictionary<string, string?>? settings = null, bool failsCommits = false, TimeSpan? givenUpAfter = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(settings ?? [])
@@ -397,7 +548,7 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
             .AddSingleton<ILedgerWriter>(provider => provider.GetRequiredService<ScriptedLedger>())
             .BuildServiceProvider();
 
-        return new RunningConsumer(services, kafka, group, failsCommits);
+        return new RunningConsumer(services, kafka, group, failsCommits, givenUpAfter);
     }
 
     private sealed class RunningConsumer : IAsyncDisposable
@@ -408,7 +559,7 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
         private readonly ObservedConsumer consumer;
         private readonly Dictionary<string, MetricCollector<long>> metrics;
 
-        public RunningConsumer(ServiceProvider services, KafkaFixture kafka, string group, bool failsCommits)
+        public RunningConsumer(ServiceProvider services, KafkaFixture kafka, string group, bool failsCommits, TimeSpan? givenUpAfter)
         {
             this.services = services;
             this.kafka = kafka;
@@ -419,12 +570,16 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
 
             consumer = ActivatorUtilities.CreateInstance<ObservedConsumer>(services);
             consumer.FailsCommits = failsCommits;
+            consumer.GivenUpAfter = givenUpAfter;
             _ = consumer.StartAsync(CancellationToken.None);
         }
 
         public ScriptedLedger Ledger => services.GetRequiredService<ScriptedLedger>();
 
-        public ObservedKafka Kafka => consumer.Client ?? throw new InvalidOperationException("The consumer has not started.");
+        /// <summary>The consumer makes its client on a thread of its own: there may be none yet right after the start.</summary>
+        public ObservedKafka Kafka => SpinWait.SpinUntil(() => consumer.Client is not null, CatchUp)
+            ? consumer.Client!
+            : throw new TimeoutException("The consumer has not started.");
 
         /// <summary>How the ends of the paused partitions are asked for.</summary>
         public AskedEnds Ends => consumer.Ends;
@@ -450,9 +605,15 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
             await consumer.ExecuteTask!;
         }
 
+        // A test that has failed may have left something hanging, and the consumer would never stop.
         public async ValueTask DisposeAsync()
         {
-            await consumer.StopAsync(CancellationToken.None);
+            Ledger.LetGo();
+            Ends.LetGo();
+            consumer.Client?.LetGo();
+            await consumer.StopAsync(CancellationToken.None).WaitAsync(CatchUp);
+            await Ledger.WaitUntilQuietAsync(CatchUp);
+
             consumer.Dispose();
             await services.DisposeAsync();
         }
@@ -466,9 +627,23 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
 
         public bool FailsCommits { get; set; }
 
+        /// <summary>How long the consumer may go without asking for messages before it loses its partitions; 5 minutes by default.</summary>
+        public TimeSpan? GivenUpAfter { get; set; }
+
         public AskedEnds Ends { get; } = new();
 
         public ObservedKafka? Client => client;
+
+        protected override ConsumerConfig NewConfig()
+        {
+            var config = base.NewConfig();
+
+            // The client does not take a limit below the session timeout.
+            if (GivenUpAfter is { } limit)
+                config.MaxPollIntervalMs = config.SessionTimeoutMs = (int)limit.TotalMilliseconds;
+
+            return config;
+        }
 
         protected override IConsumer<string, string> Build(ConsumerBuilder<string, string> builder)
         {
@@ -499,6 +674,9 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
 
         /// <summary>The next questions wait until the gate is released.</summary>
         public HeldBatch Hold() => held = new HeldBatch();
+
+        /// <summary>No question waits any more.</summary>
+        public void LetGo() => held?.Release();
 
         public async Task AskAsync()
         {

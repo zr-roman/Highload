@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Contracts;
 using Ledger.Service.Ledger;
+using Payments.Api.Tests.Infrastructure;
 
 namespace Ledger.Service.Tests.Infrastructure;
 
@@ -10,10 +11,11 @@ namespace Ledger.Service.Tests.Infrastructure;
 /// </summary>
 public sealed class ScriptedLedger(ILedgerWriter? database = null) : ILedgerWriter
 {
-    private readonly ConcurrentDictionary<int, ConcurrentQueue<Func<CancellationToken, Task>>> script = new();
+    private readonly ConcurrentDictionary<int, ConcurrentQueue<Step>> script = new();
     private readonly ConcurrentQueue<Batch> attempts = new();
     private readonly ConcurrentQueue<Batch> written = new();
     private readonly ConcurrentQueue<Batch> failed = new();
+    private readonly ConcurrentQueue<HeldBatch> holds = new();
 
     /// <summary>Every batch the writers brought, in the order they came, a failed one as many times as it was tried.</summary>
     public IReadOnlyList<Batch> Attempts => [.. attempts];
@@ -29,15 +31,33 @@ public sealed class ScriptedLedger(ILedgerWriter? database = null) : ILedgerWrit
 
     /// <summary>The next batch of the partition that is not in the script yet does not get through.</summary>
     public void Fail(int partition) =>
-        Steps(partition).Enqueue(_ => Task.FromException(new InvalidOperationException("The ledger does not answer.")));
+        Steps(partition).Enqueue(new Step(_ => Task.FromException(new InvalidOperationException("The ledger does not answer."))));
 
-    /// <summary>The next batch of the partition that is not in the script yet waits for the test.</summary>
-    public HeldBatch Hold(int partition)
+    /// <summary>
+    /// The next batch of the partition that is not in the script yet waits for the test. An interruption cuts it off, unless
+    /// it is <paramref name="deaf"/>, as a statement on a server that did not get the word.
+    /// </summary>
+    public HeldBatch Hold(int partition, bool deaf = false)
     {
         var held = new HeldBatch();
-        Steps(partition).Enqueue(held.WaitAsync);
+        holds.Enqueue(held);
+        Steps(partition).Enqueue(new Step(held.WaitAsync, deaf));
         return held;
     }
+
+    /// <summary>No batch waits for the test any more.</summary>
+    public void LetGo()
+    {
+        foreach (var held in holds)
+            held.Release();
+    }
+
+    /// <summary>
+    /// Ends when no batch is on its way. A writer that nobody waits for may still be at it after the service has stopped, and
+    /// would write into the database of the next test.
+    /// </summary>
+    public Task WaitUntilQuietAsync(TimeSpan timeout) =>
+        Eventually.WaitUntilAsync(() => attempts.Count == written.Count + failed.Count, timeout);
 
     public async Task<int> WriteBatchAsync(int partition, IReadOnlyList<PaymentCaptured> payments, CancellationToken cancellationToken)
     {
@@ -47,7 +67,11 @@ public sealed class ScriptedLedger(ILedgerWriter? database = null) : ILedgerWrit
         try
         {
             if (Steps(partition).TryDequeue(out var step))
-                await step(cancellationToken);
+            {
+                if (step.Deaf)
+                    cancellationToken = CancellationToken.None;
+                await step.RunAsync(cancellationToken);
+            }
 
             var applied = database is null ? payments.Count : await database.WriteBatchAsync(partition, payments, cancellationToken);
             written.Enqueue(batch);
@@ -60,9 +84,11 @@ public sealed class ScriptedLedger(ILedgerWriter? database = null) : ILedgerWrit
         }
     }
 
-    private ConcurrentQueue<Func<CancellationToken, Task>> Steps(int partition) => script.GetOrAdd(partition, _ => new());
+    private ConcurrentQueue<Step> Steps(int partition) => script.GetOrAdd(partition, _ => new());
 
     public sealed record Batch(int Partition, IReadOnlyList<Guid> Payments);
+
+    private sealed record Step(Func<CancellationToken, Task> RunAsync, bool Deaf = false);
 }
 
 /// <summary>A batch on its way to the database, or a request on its way to Kafka: it is there once <see cref="Reached"/>, and goes on after <see cref="Release"/>.</summary>

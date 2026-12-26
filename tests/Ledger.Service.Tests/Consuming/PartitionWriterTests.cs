@@ -22,10 +22,10 @@ public sealed class PartitionWriterTests : IAsyncLifetime
     private const int Partition = 3;
 
     private static readonly TimeSpan BatchDelay = TimeSpan.FromMilliseconds(20);
+    private static readonly TimeSpan RevokeWait = TimeSpan.FromSeconds(2);
 
     private readonly FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
     private readonly ServiceProvider services = new ServiceCollection().AddMetrics().BuildServiceProvider();
-    private readonly CancellationTokenSource shutdown = new();
     private readonly ScriptedLedger ledger = new();
     private readonly List<PartitionWriter> writers = [];
 
@@ -35,9 +35,10 @@ public sealed class PartitionWriterTests : IAsyncLifetime
 
     public async ValueTask DisposeAsync()
     {
-        await shutdown.CancelAsync();
+        writers.ForEach(writer => writer.Stop());
+        clock.Advance(RevokeWait);
         await Task.WhenAll(writers.Select(writer => writer.Completion));
-        shutdown.Dispose();
+        writers.ForEach(writer => writer.Dispose());
         await services.DisposeAsync();
     }
 
@@ -154,6 +155,7 @@ public sealed class PartitionWriterTests : IAsyncLifetime
         await writer.Completion.WaitAsync(Eventually.DefaultTimeout, Ct);
         Assert.Equal(payments[..1], ledger.WrittenOf(Partition));
         Assert.Single(ledger.Attempts);
+        Assert.Equal(101, writer.Position.Value);           // what the consumer commits before the partition goes
     }
 
     [Fact]
@@ -209,30 +211,24 @@ public sealed class PartitionWriterTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Shutdown_Cuts_The_Statement_Off_And_Its_Offset_Stays()
+    public async Task Statement_That_Does_Not_Finish_In_Time_Is_Interrupted_And_Its_Offset_Stays()
     {
         var held = ledger.Hold(Partition);
         var writer = Writer(batchSize: 1);
         Add(writer, count: 1);
         await held.Reached.WaitAsync(Eventually.DefaultTimeout, Ct);
 
-        await shutdown.CancelAsync();
+        writer.Stop();
+        clock.Advance(RevokeWait - TimeSpan.FromMilliseconds(1));
+        writer.Stop();                                      // the statement gets no more time for it
+        await Task.Delay(50, Ct);
+        Assert.False(writer.Completion.IsCompleted);
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
 
         await writer.Completion.WaitAsync(Eventually.DefaultTimeout, Ct);
         Assert.Empty(ledger.Written);
         Assert.Equal(100, writer.Position.Value);
-    }
-
-    [Fact]
-    public async Task Writer_That_Has_Ended_Can_Be_Stopped_Again()
-    {
-        // The consumer leaves the group after the shutdown has ended the writers, and stops them then.
-        var ended = Writer();
-        await shutdown.CancelAsync();
-        await ended.Completion.WaitAsync(Eventually.DefaultTimeout, Ct);
-
-        ended.Stop();
-        ended.Stop();
     }
 
     private PartitionWriter Writer(int batchSize = 500, TimeProvider? time = null)
@@ -240,12 +236,11 @@ public sealed class PartitionWriterTests : IAsyncLifetime
         var writer = new PartitionWriter(
             new TopicPartition(Topics.PaymentsCaptured, Partition),
             ownership: writers.Count + 1,
-            new ConsumerOptions { BatchSize = batchSize, MaxBatchDelayMs = (int)BatchDelay.TotalMilliseconds },
+            new ConsumerOptions { BatchSize = batchSize, MaxBatchDelayMs = (int)BatchDelay.TotalMilliseconds, RevokeWaitMs = (int)RevokeWait.TotalMilliseconds },
             ledger,
             new LedgerMetrics(services.GetRequiredService<IMeterFactory>()),
             time ?? clock,
-            NullLogger.Instance,
-            shutdown.Token);
+            NullLogger.Instance);
         writers.Add(writer);
         return writer;
     }

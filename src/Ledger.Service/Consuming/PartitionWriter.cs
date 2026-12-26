@@ -13,10 +13,12 @@ namespace Ledger.Service.Consuming;
 /// <remarks>
 /// <para>
 /// One writer for one assignment of the partition, with an <see cref="Ownership"/> number of its own. A partition that
-/// is revoked and comes back gets a new writer, although the old one may still be in the middle of a batch. The consume
-/// loop commits the offsets of the writers of the current assignments alone, so the one that finishes late has nowhere
-/// to put its own: committed, it would move the partition back behind what the new writer, here or on
-/// another instance, has done since. Kafka would not object: it takes any offset from any member of the group.
+/// is revoked and comes back gets a new writer. The old one is given time to finish its batch before the partition goes
+/// (<see cref="Stop"/>), but it may be late all the same: Kafka may take the partition without asking, or the database may
+/// not hear the interruption. The consume loop commits the offsets of the writers of the current assignments alone, so
+/// the one that finishes late has nowhere to put its own: committed, it would move the partition back behind what the
+/// new writer, here or on another instance, has done since. Kafka would not object: it takes any offset from any member
+/// of the group.
 /// </para>
 /// <para>
 /// Two sides meet here. The consume loop adds messages, asks how many are unwritten and commits the position. The
@@ -24,7 +26,7 @@ namespace Ledger.Service.Consuming;
 /// one, and only then moves the position.
 /// </para>
 /// </remarks>
-public sealed class PartitionWriter
+public sealed class PartitionWriter : IDisposable
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
 
@@ -33,9 +35,12 @@ public sealed class PartitionWriter
     private readonly LedgerMetrics _metrics;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
-    private readonly CancellationToken _shutdown;
-    private readonly CancellationTokenSource _stop;
+
+    // The first says: no more batches. The second comes RevokeWaitMs later and cuts off the statement being run.
+    private readonly CancellationTokenSource _stop = new();
+    private readonly CancellationTokenSource _interrupt;
     private readonly CancellationToken _stopping;
+    private readonly CancellationToken _interrupted;
 
     // Two readers: the task, and Stop, which empties it.
     private readonly Channel<ReadPayment> _queue =
@@ -45,10 +50,9 @@ public sealed class PartitionWriter
     private int _unwritten;
     private long _position = Offset.Unset;
 
-    /// <param name="shutdown">Cancels the statement being run as well; <see cref="Stop"/> lets it finish.</param>
     public PartitionWriter(
         TopicPartition partition, int ownership, ConsumerOptions options, ILedgerWriter ledger, LedgerMetrics metrics,
-        TimeProvider time, ILogger logger, CancellationToken shutdown)
+        TimeProvider time, ILogger logger)
     {
         Partition = partition;
         Ownership = ownership;
@@ -57,9 +61,9 @@ public sealed class PartitionWriter
         _metrics = metrics;
         _time = time;
         _logger = logger;
-        _shutdown = shutdown;
-        _stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+        _interrupt = new CancellationTokenSource(Timeout.InfiniteTimeSpan, time);
         _stopping = _stop.Token;
+        _interrupted = _interrupt.Token;
         Completion = Task.Run(RunAsync, CancellationToken.None);
     }
 
@@ -68,7 +72,7 @@ public sealed class PartitionWriter
     /// <summary>The number of the assignment the writer works for. It tells the writers of one partition apart in the logs.</summary>
     public int Ownership { get; }
 
-    /// <summary>Ends after <see cref="Stop"/> or the shutdown and not before: a writer does not give up on its own.</summary>
+    /// <summary>Ends after <see cref="Stop"/> and not before: a writer does not give up on its own.</summary>
     public Task Completion { get; }
 
     /// <summary>Set by the consume loop: whether Kafka was told not to send more of the partition for now.</summary>
@@ -100,27 +104,32 @@ public sealed class PartitionWriter
     }
 
     /// <summary>
-    /// The partition is not this writer's any more. The statement being run is left to finish, for the ledger is right with
-    /// it and without it: the payments it writes are skipped when the next owner reads them again, the ones it does not
-    /// are written then. No other statement is started. What waits behind it is let go at once: while the database is stuck,
-    /// partitions may leave and come back many times, and every time a writer would stay with all it had read.
+    /// The partition goes to another owner, or the service stops. The statement being run has
+    /// <see cref="ConsumerOptions.RevokeWaitMs"/> to finish, and then it is interrupted: nobody waits for a stuck database for
+    /// long, and the writer does not hold its connection. No other statement is started. What waits behind it is let
+    /// go at once: the next owner reads it again. <see cref="Completion"/> tells when the writer is through.
     /// </summary>
+    /// <remarks>
+    /// The ledger is right with the interrupted statement and without it: the payments it has written after all are
+    /// skipped when the next owner reads them again, the ones it has not are written then.
+    /// </remarks>
     public void Stop()
     {
-        try
-        {
-            _stop.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // The writer has ended already: the shutdown came first, or this is not the first call.
-        }
+        // Once: the next call would give the statement the whole time again.
+        if (_stopping.IsCancellationRequested)
+            return;
 
+        _interrupt.CancelAfter(TimeSpan.FromMilliseconds(_options.RevokeWaitMs));
+        _stop.Cancel();
         while (_queue.Reader.TryRead(out _)) { }
     }
 
-    // Both: the first is linked to the second and follows it, a moment later.
-    private bool Stopping => _stopping.IsCancellationRequested || _shutdown.IsCancellationRequested;
+    /// <summary>After <see cref="Completion"/>, not before: a wait on a token whose source is being disposed of may never end.</summary>
+    public void Dispose()
+    {
+        _interrupt.Dispose();
+        _stop.Dispose();
+    }
 
     private async Task RunAsync()
     {
@@ -140,16 +149,9 @@ public sealed class PartitionWriter
                 batch.Clear();
             }
         }
-        catch (OperationCanceledException) when (Stopping)
+        catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
         {
             // Revoked or shut down. What is not written is not committed: the next owner reads it again.
-        }
-        finally
-        {
-            // Without it the shutdown token would keep a source for every assignment until the service stops. Here and not in
-            // Stop: a wait that begins while its source is being disposed of may never hear of the cancellation, and the
-            // writer would not end.
-            _stop.Dispose();
         }
     }
 
@@ -170,7 +172,7 @@ public sealed class PartitionWriter
     private async Task<bool> TryWriteAsync(List<ReadPayment> batch)
     {
         // Stopped since the batch was gathered, or while it was: it may even be empty. A partition revoked a moment
-        // later gets the statement all the same, which does no harm: see Stop.
+        // later gets the statement all the same, as one that was being run: see Stop.
         _stopping.ThrowIfCancellationRequested();
 
         var payments = new List<PaymentCaptured>(batch.Count);
@@ -185,7 +187,7 @@ public sealed class PartitionWriter
         try
         {
             var started = _time.GetTimestamp();
-            var applied = await _ledger.WriteBatchAsync(partition, payments, _shutdown);
+            var applied = await _ledger.WriteBatchAsync(partition, payments, _interrupted);
 
             // How long the payments took to get here. A batch with repeats in it is left out: the ledger does not say
             // which payments were repeats, and the delay of a repeat is its age, not its way to the ledger. Repeats come
@@ -194,20 +196,16 @@ public sealed class PartitionWriter
                 _metrics.PaymentsWritten(partition, payments, _time.GetUtcNow());
 
             _metrics.BatchWritten(partition, payments.Count, applied, _time.GetElapsedTime(started));
-
-            if (_stopping.IsCancellationRequested && !_shutdown.IsCancellationRequested)
-                PartitionWriterLog.WrittenLate(_logger, payments.Count, partition, Ownership);
-
             return true;
         }
-        catch (Exception e) when (!Stopping)
+        catch (Exception e) when (!_stopping.IsCancellationRequested)
         {
             PartitionWriterLog.WriteFailed(_logger, e, payments.Count, partition);
             return false;
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e)
         {
-            // Not this writer's to try again: the next owner of the partition reads the batch and writes it.
+            // Failed or interrupted, and not this writer's to try again: the next owner of the partition does it.
             PartitionWriterLog.GivenUp(_logger, e, partition, payments.Count, Ownership);
             throw new OperationCanceledException(_stopping);
         }
@@ -221,9 +219,6 @@ internal static partial class PartitionWriterLog
     [LoggerMessage(EventId = 1013, Level = LogLevel.Error, Message = "Failed to write a batch of {Count} payments for partition {Partition}, retrying")]
     internal static partial void WriteFailed(ILogger logger, Exception? exception, int count, int partition);
 
-    [LoggerMessage(EventId = 1014, Level = LogLevel.Information, Message = "Wrote the last {Count} payments of partition {Partition} after it was revoked (ownership {Ownership}): their offset is not committed, the next owner skips them")]
-    internal static partial void WrittenLate(ILogger logger, int count, int partition, int ownership);
-
-    [LoggerMessage(EventId = 1015, Level = LogLevel.Information, Message = "Gave partition {Partition} up without its last {Count} payments (ownership {Ownership}): the next owner reads them again")]
+    [LoggerMessage(EventId = 1015, Level = LogLevel.Warning, Message = "Gave partition {Partition} up before its last {Count} payments were written (ownership {Ownership}): the next owner reads them again")]
     internal static partial void GivenUp(ILogger logger, Exception? exception, int partition, int count, int ownership);
 }

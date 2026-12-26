@@ -38,6 +38,12 @@ public class PaymentsConsumer(
     // How often the consume loop reports the lag of its partitions; metrics are exported far less often anyway.
     private static readonly TimeSpan LagInterval = TimeSpan.FromSeconds(1);
 
+    // How long a partition waits besides RevokeWaitMs for a statement that was interrupted. The database cancels it in
+    // milliseconds. One that does not answer may take much longer, for Npgsql asks for the cancellation over a connection of
+    // its own: 30 s with the default Timeout of 15 s (docs/load-testing.md). Nobody waits for that: the writer ends when it
+    // ends, and the next owner starts meanwhile.
+    private static readonly TimeSpan InterruptWait = TimeSpan.FromSeconds(3);
+
     // The loop looks at its writers after every message; without messages, this often while there is something to write.
     private static readonly TimeSpan BusyWait = TimeSpan.FromMilliseconds(5);
     private static readonly TimeSpan IdleWait = TimeSpan.FromMilliseconds(100);
@@ -47,9 +53,6 @@ public class PaymentsConsumer(
     // The writers of the partitions the instance holds now. Accessed only from the consume loop; Kafka rebalance
     // callbacks run inside Consume() on the same thread.
     private readonly Dictionary<int, PartitionWriter> _writers = [];
-
-    // Of all the writers ever started and not finished yet, those of revoked partitions included.
-    private readonly List<Task> _running = [];
 
     private IConsumer<string, string> _consumer = null!; // these two are set before the loop
     private IAdminClient _admin = null!;
@@ -64,13 +67,12 @@ public class PaymentsConsumer(
 
     private void Run(CancellationToken stoppingToken)
     {
-        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         using var admin = _admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = KafkaServers }).Build();
-        using var consumer = _consumer = Build(NewBuilder(stopping.Token));
+        using var consumer = _consumer = Build(NewBuilder());
         consumer.Subscribe(Topics.PaymentsCaptured);
         try
         {
-            while (!stopping.IsCancellationRequested)
+            while (!stoppingToken.IsCancellationRequested)
             {
                 if (Consume() is { } message)
                     Add(message);
@@ -84,11 +86,10 @@ public class PaymentsConsumer(
         }
         finally
         {
-            // Shutdown, or the loop has failed. The statements being run are cancelled: what is not written is not
-            // committed and will be read again after restart.
-            stopping.Cancel();
-            Task.WhenAll([.. _running, _pausedEnds]).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
-            CommitWritten();
+            // Shutdown, or the loop has failed: the partitions go as at a rebalance, with the batches being written. What is
+            // not written is not committed and will be read again after restart.
+            HandOver([.. _writers.Values]);
+            ((Task)_pausedEnds).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
             consumer.Close(); // leave the group at once so the partitions are reassigned without waiting
         }
     }
@@ -99,9 +100,9 @@ public class PaymentsConsumer(
     /// <summary>For tests: a consumer that Kafka or the network lets down.</summary>
     protected virtual IConsumer<string, string> Build(ConsumerBuilder<string, string> builder) => builder.Build();
 
-    private ConsumerBuilder<string, string> NewBuilder(CancellationToken stopping)
-    {
-        var config = new ConsumerConfig
+    /// <summary>For tests: a consumer that Kafka gives up sooner.</summary>
+    protected virtual ConsumerConfig NewConfig() =>
+        new()
         {
             BootstrapServers = KafkaServers,
             GroupId = _options.GroupId,
@@ -124,23 +125,21 @@ public class PaymentsConsumer(
             FetchQueueBackoffMs = 10,
         };
 
-        return new ConsumerBuilder<string, string>(config)
-            .SetPartitionsAssignedHandler((_, partitions) => Assigned(partitions, stopping))
+    private ConsumerBuilder<string, string> NewBuilder() =>
+        new ConsumerBuilder<string, string>(NewConfig())
+            .SetPartitionsAssignedHandler((_, partitions) => Assigned(partitions))
             .SetPartitionsRevokedHandler((_, partitions) => Revoked(partitions))
             .SetPartitionsLostHandler((_, partitions) => Lost(partitions))
             .SetErrorHandler((_, error) => PaymentsConsumerLog.KafkaError(logger, error.Reason));
-    }
 
-    private void Assigned(List<TopicPartition> partitions, CancellationToken stopping)
+    private void Assigned(List<TopicPartition> partitions)
     {
-        _running.RemoveAll(writer => writer.IsCompleted);
         _ownership++;
 
         foreach (var partition in partitions)
         {
-            var writer = new PartitionWriter(partition, _ownership, _options, ledger, metrics, time, logger, stopping);
+            var writer = new PartitionWriter(partition, _ownership, _options, ledger, metrics, time, logger);
             _writers.Add(partition.Partition.Value, writer);
-            _running.Add(writer.Completion);
         }
 
         if (logger.IsEnabled(LogLevel.Information))
@@ -158,14 +157,35 @@ public class PaymentsConsumer(
             PaymentsConsumerLog.Revoked(logger, partitionList);
         }
 
-        // What is in the ledger by now is committed before the next owner starts. What is not, waiting or being written,
-        // the next owner reads again, and processed_payments skips anything that was applied after all.
+        HandOver(WritersOf(partitions));
+    }
+
+    /// <summary>
+    /// The next owner starts when this returns. The batches being written have <see cref="ConsumerOptions.RevokeWaitMs"/> to
+    /// finish and are committed with the rest. Then they are interrupted, and those that do not end at once are waited for
+    /// <see cref="InterruptWait"/> more: 5 s in all by default. The commit comes on top of that and takes as long as Kafka
+    /// does (<see cref="CommitWritten"/>). What is not written the next owner reads again, and processed_payments skips
+    /// anything that was applied after all.
+    /// </summary>
+    private void HandOver(List<PartitionWriter> writers)
+    {
+        Stop(writers);
+
+        // As a rule all of them are through when this ends, interrupted or not. Writers of partitions lost before are not
+        // waited for: whoever has those partitions now did not wait either.
+        Task.WhenAll(writers.Select(writer => writer.Completion))
+            .WaitAsync(TimeSpan.FromMilliseconds(_options.RevokeWaitMs) + InterruptWait, time)
+            .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
+        foreach (var writer in writers.Where(writer => !writer.Completion.IsCompleted))
+            PaymentsConsumerLog.StillWriting(logger, writer.Partition.Partition.Value, writer.Ownership);
+
         CommitWritten();
-        GiveUp(partitions);
+        GiveUp(writers);
     }
 
     // Kafka has not heard from the consumer for the session timeout and takes no offsets from it any more: what was
-    // written and not committed is read again too.
+    // written and not committed is read again too. The next owner may be at work already, so nobody waits for the batches
+    // being written, now or at the next rebalance; they are interrupted after the same time.
     private void Lost(List<TopicPartitionOffset> partitions)
     {
         if (logger.IsEnabled(LogLevel.Warning))
@@ -174,24 +194,39 @@ public class PaymentsConsumer(
             PaymentsConsumerLog.Lost(logger, partitionList);
         }
 
-        GiveUp(partitions);
+        var writers = WritersOf(partitions);
+        Stop(writers);
+        GiveUp(writers);
     }
 
-    private void GiveUp(List<TopicPartitionOffset> partitions)
-    {
-        foreach (var partition in partitions)
-        {
-            if (!_writers.Remove(partition.Partition.Value, out var writer))
-                continue;
+    private List<PartitionWriter> WritersOf(List<TopicPartitionOffset> partitions) =>
+        [.. partitions.Select(partition => _writers.GetValueOrDefault(partition.Partition.Value)).OfType<PartitionWriter>()];
 
+    private static void Stop(List<PartitionWriter> writers)
+    {
+        foreach (var writer in writers)
+        {
             writer.Stop();
+
+            // Whenever that is: nobody may be waiting for it any more.
+            _ = writer.Completion.ContinueWith(
+                static (_, writer) => ((PartitionWriter)writer!).Dispose(), writer,
+                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
+
+    private void GiveUp(List<PartitionWriter> writers)
+    {
+        foreach (var writer in writers)
+        {
+            _writers.Remove(writer.Partition.Partition.Value);
 
             // The client remembers the pause: a partition that came back would not be read.
             if (writer.Paused)
-                _consumer.Resume([partition.TopicPartition]);
+                _consumer.Resume([writer.Partition]);
         }
 
-        metrics.PartitionsRevoked(partitions.Select(p => p.Partition.Value));
+        metrics.PartitionsRevoked(writers.Select(writer => writer.Partition.Partition.Value));
     }
 
     private ConsumeResult<string, string>? Consume()
@@ -397,6 +432,9 @@ internal static partial class PaymentsConsumerLog
 
     [LoggerMessage(EventId = 1017, Level = LogLevel.Warning, Message = "Lost partitions: {Partitions}. Kafka has not heard from the consumer for too long")]
     internal static partial void Lost(ILogger logger, string partitions);
+
+    [LoggerMessage(EventId = 1014, Level = LogLevel.Warning, Message = "The last write of partition {Partition} has not ended although it was interrupted (ownership {Ownership}): the next owner starts meanwhile")]
+    internal static partial void StillWriting(ILogger logger, int partition, int ownership);
 
     [LoggerMessage(EventId = 1018, Level = LogLevel.Warning, Message = "Failed to ask Kafka for the ends of {Partitions} paused partitions, their lag is out of date")]
     internal static partial void EndsUnknown(ILogger logger, Exception? exception, int partitions);
