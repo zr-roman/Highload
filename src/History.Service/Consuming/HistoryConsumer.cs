@@ -39,7 +39,9 @@ public sealed class ConsumerOptions
 /// <para>
 /// While MongoDB fails, the batch is kept and written again every <see cref="ConsumerOptions.RetryDelayMs"/>, and the
 /// partitions are paused: nothing more is fetched, but the consumer keeps polling, so it stays in its group however
-/// long MongoDB is away. Once the batch is in, they are resumed and the consumer goes on from where it stopped.
+/// long MongoDB is away. Once the batch is in, they are resumed and the consumer goes on from where it stopped. A
+/// rebalance takes the batch away, and the pause with it: the partitions that come are read, and paused again if
+/// MongoDB still fails.
 /// </para>
 /// </remarks>
 public sealed class HistoryConsumer(
@@ -108,18 +110,15 @@ public sealed class HistoryConsumer(
         };
 
         return new ConsumerBuilder<string, string>(config)
-            .SetPartitionsAssignedHandler((consumer, partitions) =>
+            .SetPartitionsAssignedHandler((_, partitions) =>
             {
                 if (logger.IsEnabled(LogLevel.Information))
                 {
                     var partitionList = Describe(partitions);
                     HistoryConsumerLog.Assigned(logger, partitionList);
                 }
-                // A partition assigned while MongoDB fails waits with the others.
-                if (_paused)
-                    consumer.Pause(partitions);
             })
-            .SetPartitionsRevokedHandler((_, partitions) =>
+            .SetPartitionsRevokedHandler((consumer, partitions) =>
             {
                 // The documents of revoked partitions leave the batch: their offsets were not committed, so the next
                 // owner reads them again, and the upsert makes the second write harmless anyway.
@@ -130,6 +129,17 @@ public sealed class HistoryConsumer(
                     _next.Remove(partition);
                     _firstUnwritten.Remove(partition);
                 }
+
+                // Kafka takes all the partitions of the consumer at every rebalance, so there is no batch left to write,
+                // and no write after which they would be resumed. The client keeps the pause of a partition that comes
+                // back: without this nobody would read it until a restart.
+                if (_paused)
+                {
+                    consumer.Resume(revoked);
+                    _paused = false;
+                    _retryAt = 0;
+                }
+
                 metrics.PartitionsRevoked(revoked.Select(p => (p.Topic, p.Partition.Value)));
 
                 if (logger.IsEnabled(LogLevel.Information))

@@ -32,6 +32,31 @@ public sealed class KafkaFixture : IAsyncLifetime
         new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = BootstrapServers, Acks = Acks.All }).Build();
 
     /// <summary>
+    /// Another member of the group, as a second instance of the history: joined, with partitions of its own. Close makes
+    /// it leave, and Kafka gives its partitions back to the rest.
+    /// </summary>
+    public async Task<IConsumer<string, string>> JoinAsync(string group, CancellationToken cancellationToken)
+    {
+        var member = new ConsumerBuilder<string, string>(new ConsumerConfig
+        {
+            BootstrapServers = BootstrapServers,
+            GroupId = group,
+            EnableAutoCommit = false,
+        }).Build();
+        member.Subscribe([Topics.PaymentsCaptured, Topics.PaymentsFinalized]);
+
+        await Task.Run(() =>
+        {
+            while (member.Assignment.Count == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                member.Consume(TimeSpan.FromMilliseconds(100));
+            }
+        }, cancellationToken);
+        return member;
+    }
+
+    /// <summary>
     /// How many messages of the two topics the group has not committed: the end of each partition less its committed
     /// offset, or less nothing where the group has committed none.
     /// </summary>

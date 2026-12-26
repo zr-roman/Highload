@@ -9,7 +9,7 @@ using History.Service.Telemetry;
 using History.Service.Tests.Infrastructure;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -91,22 +91,65 @@ public sealed class HistoryConsumerTests(ConsumerFixture platform)
         await Eventually.WaitUntilAsync(async () => await platform.Kafka.UncommittedAsync(group) == 0, CatchUp);
     }
 
+    [Theory]
+    [InlineData(false)]     // the member comes while MongoDB does not answer: the partitions leave the history and come back
+    [InlineData(true)]      // it is there before: the history gets partitions it has never had
+    public async Task Partitions_That_Change_Hands_While_MongoDB_Does_Not_Answer_Are_Read_After(bool joinsBefore)
+    {
+        var group = $"history_{Guid.NewGuid():N}";
+        var store = platform.Mongo.NewStore(out _, TimeSpan.FromSeconds(2));
+        await using var consumer = await StartAsync(store, group);
+        using var producer = platform.Kafka.NewProducer();
+
+        var first = Captured();
+        await ProduceAsync(producer, first);
+        await Eventually.WaitUntilAsync(async () => await CountAsync(store, [first.PaymentId]) == 1, CatchUp);
+
+        var payments = Enumerable.Range(0, 100).Select(_ => Captured()).ToList();
+        var other = joinsBefore ? await platform.Kafka.JoinAsync(group, Ct) : null;
+        await platform.Mongo.PauseAsync();
+        try
+        {
+            foreach (var payment in payments)
+                await ProduceAsync(producer, payment);
+            await Eventually.WaitUntilAsync(() => consumer.FailedWrites > 0, CatchUp);
+
+            // The member leaves, and the history has all the partitions again.
+            using (other ??= await platform.Kafka.JoinAsync(group, Ct))
+                other.Close();
+            var failed = consumer.FailedWrites;
+            await Eventually.WaitUntilAsync(() => consumer.FailedWrites > failed, CatchUp);
+        }
+        finally
+        {
+            await platform.Mongo.UnpauseAsync();
+        }
+
+        payments.Add(Captured());
+        await ProduceAsync(producer, payments[^1]);
+
+        var ids = payments.Select(p => p.PaymentId).ToHashSet();
+        await Eventually.WaitUntilAsync(async () => await CountAsync(store, ids) == ids.Count, CatchUp);
+        await Eventually.WaitUntilAsync(async () => await platform.Kafka.UncommittedAsync(group) == 0, CatchUp);
+    }
+
     private async Task<RunningConsumer> StartAsync(HistoryStore store, string group)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Kafka"] = platform.Kafka.BootstrapServers })
             .Build();
         var services = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        var logger = new FailureCounter();
         var consumer = new HistoryConsumer(
             configuration,
             Options.Create(new ConsumerOptions { GroupId = group, MaxBatchDelayMs = 20, RetryDelayMs = 200 }),
             store,
             new HistoryMetrics(services.GetRequiredService<IMeterFactory>()),
-            NullLogger<HistoryConsumer>.Instance);
+            logger);
 
         await store.EnsureIndexesAsync(Ct);
         await consumer.StartAsync(Ct);
-        return new RunningConsumer(consumer, services);
+        return new RunningConsumer(consumer, services, logger);
     }
 
     private static async Task<long> CountAsync(HistoryStore store, IEnumerable<Guid> ids)
@@ -135,13 +178,33 @@ public sealed class HistoryConsumerTests(ConsumerFixture platform)
     private static PaymentFinalized Finalized(string status) =>
         new(Guid.CreateVersion7(), Random.Shared.Next(1, 50), 150_000, "RUB", status, DateTimeOffset.UtcNow.AddSeconds(-1), DateTimeOffset.UtcNow);
 
-    private sealed class RunningConsumer(HistoryConsumer consumer, ServiceProvider services) : IAsyncDisposable
+    private sealed class RunningConsumer(HistoryConsumer consumer, ServiceProvider services, FailureCounter logger) : IAsyncDisposable
     {
+        /// <summary>How many times a batch did not get into MongoDB.</summary>
+        public int FailedWrites => logger.Count;
+
         public async ValueTask DisposeAsync()
         {
             await consumer.StopAsync(CancellationToken.None);
             consumer.Dispose();
             await services.DisposeAsync();
+        }
+    }
+
+    private sealed class FailureCounter : ILogger<HistoryConsumer>
+    {
+        private int count;
+
+        public int Count => Volatile.Read(ref count);
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Id == 1007) // WriteFailed
+                Interlocked.Increment(ref count);
         }
     }
 }
