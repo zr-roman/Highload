@@ -1,182 +1,184 @@
-# Этап 4. Сравнение HTTP и gRPC в антифроде
+# Stage 4. Comparing HTTP and gRPC in the antifraud
 
-Дополнение к плану от 03.12.2026. Реализация появилась раньше плана, в коммите `5b5a40b` от 02.12.2026. HTTP/JSON остаётся режимом по умолчанию. [Первая серия](load-testing.md#сравнение-http-и-grpc-в-антифроде) завершена. Смена транспорта не обоснована.
+**English** | [Русский](antifraud-grpc-plan.ru.md)
 
-**Вопрос эксперимента.** При одинаковой нагрузке и бюджете времени успевает ли Payments.Api получить больше решений антифрода по gRPC? На [стенде с HTTP/1.1](load-testing.md#этап-4-антифрод-в-пути-платежа-на-стенде-в-kubernetes) после таймаутов уходило время на новые соединения. Проверим, помогает ли отмена отдельного потока HTTP/2 и как меняется расход CPU. Сравнение двух реализаций покажет их суммарный эффект, включая формат сообщений и серверную библиотеку.
+An addition to the plan of 3 Dec 2026. The implementation appeared before the plan, in commit `5b5a40b` of 2 Dec 2026. HTTP/JSON remains the default mode. [The first series](load-testing.md#http-and-grpc-compared-in-the-antifraud) is complete. Changing the transport is not justified.
 
-## Задачи
+**The question of the experiment.** With the same load and time budget, does Payments.Api manage to get more antifraud decisions over gRPC? On the [stand with HTTP/1.1](load-testing.md#stage-4-the-antifraud-in-the-payment-path-on-the-kubernetes-stand), time was spent on new connections after timeouts. We check whether cancelling a single HTTP/2 stream helps and how CPU usage changes. A comparison of the two implementations shows their combined effect, including the message format and the server library.
 
-1. **Готово. Добавить второй транспорт.** [GrpcAntifraud](../src/Payments.Api/Antifraud/GrpcAntifraud.cs) и [обработчик Python](../src/antifraud-service/antifraud/grpc_service.py) используют [общий контракт](../src/antifraud-service/antifraud/antifraud_v1.proto). Режим выбирается при старте через `Antifraud:Mode`. [Запуск обоих обработчиков](../src/antifraud-service/README.md#проверка-по-grpc).
-2. **Готово. Совместимость транспортов.** [AntifraudTransportTests](../tests/Payments.Api.Tests/Payments/AntifraudTransportTests.cs) запускает сагу с настоящими клиентами C#, Python-сервисом, PostgreSQL и Redis. Для HTTP и gRPC проверяются проведение платежа, отмена авторизации в тестовом банке, пауза Redis и продолжение саги после восстановления. Повтор через другой транспорт должен вернуть сохранённое решение без увеличения счётчика. Ошибка контракта на малой сумме должна исключать fail open. 03.12.2026 успешно прошли 21 тест C#, 1 сквозной тест и 55 тестов Python. Команды запуска см. в разделе [все три группы тестов](#проверка-совместимости).
-3. **Готово. Прямой замер.** Добавлены в [AntifraudBench](../load/AntifraudBench) выбор транспорта и сценарий k6 для `CheckPayment` по образцу [HTTP-сценария](../load/antifraud.js). Использовать один набор входных данных, переиспользовать соединения, отдельно считать решения, перегрузку и недоступность Redis. Проверять готовность выбранного порта до прогрева.
-4. **Диагностика добавлена, ожидается проверка в Docker.** Matrix собирает [отчёт по процессам](../load/Matrix/AntifraudSamples.cs). Сверить его с трассами и проверить распределение RPC.
-5. **Три пары выполнены, требуется повтор** по [методике](load-testing.md#сравнение-http-и-grpc-в-антифроде). Сохранить отчёты каждого повтора, включая неудачные. Если стенду не хватает CPU, повторить на стенде с запасом ресурсов.
-6. **Предварительные результаты опубликованы.** Внести в отчёт дату, SHA проверенной версии, конфигурацию стенда, команды и таблицу «HTTP / gRPC» с разбросом и медианами. Записать вывод в [таблицу решений](decisions.md) и обновить задачу 10.
+## Tasks
 
-## Диагностика Matrix
+1. **Done. Add a second transport.** [GrpcAntifraud](../src/Payments.Api/Antifraud/GrpcAntifraud.cs) and the [Python handler](../src/antifraud-service/antifraud/grpc_service.py) use a [shared contract](../src/antifraud-service/antifraud/antifraud_v1.proto). The mode is chosen at startup through `Antifraud:Mode`. [Running both handlers](../src/antifraud-service/README.md#checking-over-grpc).
+2. **Done. Compatibility of the transports.** [AntifraudTransportTests](../tests/Payments.Api.Tests/Payments/AntifraudTransportTests.cs) runs the saga with the real C# clients, the Python service, PostgreSQL and Redis. For HTTP and gRPC it checks a payment being captured, an authorization being cancelled at the test bank, a Redis pause and the saga continuing after recovery. A repeat through the other transport must return the saved decision without increasing the counter. A contract error on a small amount must rule out fail open. On 3 Dec 2026, 21 C# tests, 1 end-to-end test and 55 Python tests passed. For the commands, see the section [all three groups of tests](#compatibility-check).
+3. **Done. A direct measurement.** [AntifraudBench](../load/AntifraudBench) got a choice of transport and a k6 scenario for `CheckPayment` modeled on the [HTTP scenario](../load/antifraud.js). Use one set of input data, reuse connections, and count decisions, overload and Redis unavailability separately. Check that the chosen port is ready before the warm-up.
+4. **Diagnostics added, a check in Docker is pending.** Matrix collects a [report by process](../load/Matrix/AntifraudSamples.cs). Compare it with the traces and check the distribution of RPCs.
+5. **Three pairs completed, a repeat is needed** by the [method](load-testing.md#http-and-grpc-compared-in-the-antifraud). Save the reports of every repeat, including the failed ones. If the stand lacks CPU, repeat on a stand with a reserve of resources.
+6. **Preliminary results published.** Put into the report the date, the SHA of the version checked, the stand configuration, the commands and an "HTTP / gRPC" table with the spread and the medians. Record the conclusion in the [decision table](decisions.md) and update task 10.
 
-На выделенном стенде Compose выполнить один прогон. `--fresh` очищает тестовые данные PostgreSQL и Kafka. Для HTTP заменить `--antifraud-grpc` на `--antifraud`.
+## Matrix diagnostics
+
+Carry out one run on a dedicated Compose stand. `--fresh` clears the test data of PostgreSQL and Kafka. For HTTP, replace `--antifraud-grpc` with `--antifraud`.
 
 ```powershell
 dotnet run --project load/Matrix -c Release -- --fresh --runs 3 --repeats 1 --duration 60 --antifraud-grpc
 ```
 
-Matrix включает `MATRIX_AF_DIAGNOSTICS=1` при работе с реальным антифродом. В `load/reports/matrix-*/table.md` и `run-3a-antifraud.md` учитываются полные секунды UTC внутри окна k6. Исходные строки `AF_SAMPLE` остаются в логах. Проверить полноту секунд у клиента и всех четырёх PID.
+Matrix sets `MATRIX_AF_DIAGNOSTICS=1` when working with the real antifraud. `load/reports/matrix-*/table.md` and `run-3a-antifraud.md` count the full UTC seconds inside the k6 window. The original `AF_SAMPLE` lines stay in the logs. Check that the seconds are complete for the client and for all four PIDs.
 
-- Request и Recovery показывают (allow + deny) / (allow + deny + unknown) по завершённым проверкам саги. Открытый breaker входит в unknown. Исключения без результата исключены.
-- Попытки клиента включают повторы. Отказы breaker считаются отдельно. DeadlineExceeded относится к gRPC, таймаут pipeline учитывается при выходе из Polly. Отмена HTTP может иметь другие причины.
-- Пик HTTP/2 — максимум секундных снимков открытых соединений на порту 5401. Короткие соединения могут не попасть в снимок.
-- HTTP и RPC по PID считаются при входе в Python до проверки лимита. Длительность включает отказы и отмены, исключает ожидание до входа. Задержка event loop измеряется по отклонению от интервала 100 мс.
-- Один активный PID при одном соединении покажет неравномерность. Для установления причины таймаутов сопоставить её с задержками обработчика, event loop и трассами.
+- Request and Recovery show (allow + deny) / (allow + deny + unknown) over the completed checks of the saga. An open breaker counts as unknown. Exceptions without a result are excluded.
+- The client's attempts include retries. Breaker refusals are counted separately. DeadlineExceeded refers to gRPC, and a pipeline timeout is counted on leaving Polly. An HTTP cancellation may have other causes.
+- The HTTP/2 peak is the maximum over per-second snapshots of open connections on port 5401. Short connections may not get into a snapshot.
+- HTTP and RPC by PID are counted on entry to Python, before the limit check. The duration includes refusals and cancellations and excludes the wait before entry. The event loop delay is measured by the deviation from a 100 ms interval.
+- One active PID with one connection shows unevenness. To establish the cause of the timeouts, compare it with the handler delays, the event loop and the traces.
 
-### Результат диагностики 05.12.2026
+### Result of the diagnostics, 5 Dec 2026
 
-Прогон Matrix 3a с gRPC завершился и записал отчёт `load/reports/matrix-20261205-225603/table.md`. Нагрузка — 1000 платежей/с, 60 с, четыре процесса Python. Диагностика охватывает 61 полную секунду окна процесса k6, включая время его запуска и завершения. Сведения получены из незакоммиченного рабочего дерева.
+A Matrix 3a run with gRPC finished and wrote the report `load/reports/matrix-20261205-225603/table.md`. The load was 1000 payments/s for 60 s, with four Python processes. The diagnostics cover 61 full seconds of the k6 process window, including its start and finish. The data was obtained from an uncommitted working tree.
 
-За окно все четыре процесса отчитались за 61 секунду. До обработчиков дошли 830 RPC: 825 в один процесс, 5 в другой, до двух остальных — ни одного. Пик числа соединений HTTP/2 по секундным снимкам — одно. Неравномерность подтверждена для этого прогона; сами снимки не показывают историю соединений и не доказывают причину каждого таймаута.
+All four processes reported for 61 seconds of the window. 830 RPCs reached the handlers: 825 in one process, 5 in another, and none in the other two. The peak number of HTTP/2 connections by per-second snapshots was one. The unevenness is confirmed for this run; the snapshots themselves do not show the history of the connections and do not prove the cause of each timeout.
 
-Из 17 944 завершённых проверок саги в исходном запросе решение получено для 439 (2,45 %). Зафиксировано 1753 попытки, включая 321 повтор, 1260 `DeadlineExceeded` и 17 211 отказов при открытом breaker. Эти счётчики описывают разные события и не складываются. Максимум времени обработки в основном процессе — 68,66 мс, среднее — 13,01 мс; время до входа в обработчик в эту величину не входит. Таймаут попытки клиента — 150 мс. Разницу необходимо исследовать по трассам и времени ожидания на клиенте и в gRPC-сервере.
+Out of 17,944 completed saga checks in the original request, 439 got a decision (2.45%). There were 1753 attempts, including 321 retries, 1260 `DeadlineExceeded` and 17,211 refusals with an open breaker. These counters describe different events and do not add up. The maximum processing time in the main process was 68.66 ms and the average 13.01 ms; the time before entering the handler is not included. The client's attempt timeout is 150 ms. The difference has to be investigated through the traces and the waiting time on the client and in the gRPC server.
 
-Инварианты журнала прошли. Пороговые значения k6 нарушены, пропущено 166 итераций. Один диагностический прогон не является новым парным сравнением транспортов. Следующий эксперимент — сравнить одинаковую нагрузку с одним и несколькими соединениями, сохранив конфигурацию breaker и таймаутов, и проверить распределение по PID и долю своевременных решений. Для полноценного вывода затем выполнить парные повторы.
+The journal invariants held. The k6 thresholds were broken, and 166 iterations were dropped. One diagnostic run is not a new paired comparison of the transports. The next experiment is to compare the same load with one and with several connections, keeping the breaker and timeout configuration, and to check the distribution by PID and the share of timely decisions. For a sound conclusion, paired repeats are then needed.
 
-## Эксперимент с количеством gRPC-каналов
+## The experiment with the number of gRPC channels
 
-В `Antifraud:GrpcChannelCount` задаётся от 1 до 32 независимых клиентов с раздельными HTTP-обработчиками. По умолчанию используется один канал. Каждая проверка выбирает канал по кругу, её повторы используют тот же канал. Политика Polly и breaker общие. Число созданных каналов не гарантирует такое же число одновременно открытых соединений: проверить фактический пик в диагностике Matrix.
+`Antifraud:GrpcChannelCount` sets from 1 to 32 independent clients with separate HTTP handlers. One channel is used by default. Each check picks a channel in turn, and its retries use the same channel. The Polly policy and the breaker are shared. The number of channels created does not guarantee the same number of simultaneously open connections: check the actual peak in the Matrix diagnostics.
 
-На выделенном стенде с Docker Desktop и инфраструктурой Compose выполнить из корня проекта:
+On a dedicated stand with Docker Desktop and the Compose infrastructure, run from the project root:
 
 ```powershell
 .\load\compare-grpc-channels.ps1
 ```
 
-Скрипт выполняет три пары отдельных запусков Matrix 3a с чередованием порядка 1/4, 4/1, 1/4. В каждом запуске 60 секунд прогрева и 60 секунд нагрузки, один экземпляр Payments.Api и четыре процесса Python. Каждый запуск использует `--fresh` и очищает тестовые данные PostgreSQL и Kafka. Прогоны могут занимать несколько минут каждый из-за восстановления очереди. Скрипт сохраняет свои логи и хеши исходников в `load/reports/grpc-channels-*`, а Matrix создаёт отдельные каталоги отчётов `matrix-*`. В изменённом рабочем дереве SHA коммита не описывает все исходники: хеши и патч фиксируют состояние для проверки, а не заменяют коммит. Результаты до получения трёх полных пар остаются предварительными.
+The script carries out three pairs of separate Matrix 3a runs, alternating the order 1/4, 4/1, 1/4. Each run has 60 seconds of warm-up and 60 seconds of load, one Payments.Api instance and four Python processes. Each run uses `--fresh` and clears the test data of PostgreSQL and Kafka. The runs may take several minutes each because of the recovery queue. The script saves its logs and the hashes of the sources in `load/reports/grpc-channels-*`, and Matrix creates separate report directories `matrix-*`. In a modified working tree the commit SHA does not describe all the sources: the hashes and the patch record the state for checking but do not replace a commit. Until three full pairs are obtained the results remain preliminary.
 
-Сравнить долю решений Request, распределение RPC по PID, число открытых соединений, deadline, отказы breaker, fail open, p95/p99 платежей, 202, пропущенные итерации, CPU и инварианты. Проверить полноту диагностических секунд и фактическую нагрузку. Отдельно сохранить неудачные повторы и объяснить выбросы. После этого провести парное сравнение с HTTP и зафиксировать решение.
+Compare the share of Request decisions, the distribution of RPCs by PID, the number of open connections, deadlines, breaker refusals, fail open, the payment p95/p99, 202, dropped iterations, CPU and the invariants. Check that the diagnostic seconds are complete and what the actual load was. Save failed repeats separately and explain the outliers. After that, carry out a paired comparison with HTTP and record the decision.
 
-### Результаты сравнения 1 и 4 каналов 05.12.2026
+### Results of comparing 1 and 4 channels, 5 Dec 2026
 
-Три пары Matrix 3a выполнены в порядке 1/4, 4/1, 1/4. База `698ce50f8dbaeea68a6d8eaf73d1fc78a87f04c9`, рабочее дерево содержало незакоммиченные изменения. Хеши 413 отслеживаемых и неигнорируемых файлов и патч отслеживаемых изменений сохранены в `load/reports/grpc-channels-20261205-231450/`. Хеши совпали с файлами сразу после прогона. Патч не содержит содержимое новых неотслеживаемых файлов.
+Three Matrix 3a pairs were carried out in the order 1/4, 4/1, 1/4. The base is `698ce50f8dbaeea68a6d8eaf73d1fc78a87f04c9`, and the working tree contained uncommitted changes. The hashes of 413 tracked and non-ignored files and a patch of the tracked changes are saved in `load/reports/grpc-channels-20261205-231450/`. The hashes matched the files right after the run. The patch does not contain the contents of new untracked files.
 
-| Пара | Каналов | Отчёт Matrix | Решения Request | Распределение RPC по PID | Пик соединений | p99 other, мс | Fail open | Пропущено k6 | Открытий breaker |
+| Pair | Channels | Matrix report | Request decisions | RPC distribution by PID | Connection peak | p99 other, ms | Fail open | Dropped by k6 | Breaker openings |
 |---|---:|---|---:|---|---:|---:|---:|---:|---:|
-| 1 | 1 | `matrix-20261205-231459` | 1,57 % | 625 / 0 / 0 / 0 | 1 | 442 | 48,14 % | 125 | 12 |
-| 1 | 4 | `matrix-20261205-231949` | 23,46 % | 1879 / 2814 / 0 / 1878 | 4 | 737 | 36,76 % | 510 | 8 |
-| 2 | 4 | `matrix-20261205-232413` | 6,17 % | 1170 / 0 / 0 / 572 | 4 | 470 | 44,92 % | 0 | 11 |
-| 2 | 1 | `matrix-20261205-232849` | 1,72 % | 0 / 0 / 605 / 0 | 1 | 472 | 47,51 % | 210 | 12 |
-| 3 | 1 | `matrix-20261205-233333` | 1,76 % | 0 / 0 / 650 / 0 | 1 | 490 | 47,56 % | 713 | 12 |
-| 3 | 4 | `matrix-20261205-233821` | 15,08 % | 1330 / 1306 / 1328 / 1330 | 4 | 1132 | 41,62 % | 1251 | 9 |
+| 1 | 1 | `matrix-20261205-231459` | 1.57% | 625 / 0 / 0 / 0 | 1 | 442 | 48.14% | 125 | 12 |
+| 1 | 4 | `matrix-20261205-231949` | 23.46% | 1879 / 2814 / 0 / 1878 | 4 | 737 | 36.76% | 510 | 8 |
+| 2 | 4 | `matrix-20261205-232413` | 6.17% | 1170 / 0 / 0 / 572 | 4 | 470 | 44.92% | 0 | 11 |
+| 2 | 1 | `matrix-20261205-232849` | 1.72% | 0 / 0 / 605 / 0 | 1 | 472 | 47.51% | 210 | 12 |
+| 3 | 1 | `matrix-20261205-233333` | 1.76% | 0 / 0 / 650 / 0 | 1 | 490 | 47.56% | 713 | 12 |
+| 3 | 4 | `matrix-20261205-233821` | 15.08% | 1330 / 1306 / 1328 / 1330 | 4 | 1132 | 41.62% | 1251 | 9 |
 
-Решения Request — доля завершённых проверок саги, получивших allow или deny в исходном запросе; исключения без результата в знаменатель не входят. RPC распределены в порядке строк каждого отдельного отчёта, PID между запусками не сопоставляются. Пик соединений — максимум секундных снимков. Окно диагностики включает 59 или 60 полных секунд окна процесса k6.
+Request decisions are the share of completed saga checks that got allow or deny in the original request; exceptions without a result are not in the denominator. The RPCs are listed in the order of the rows of each separate report; PIDs are not matched between runs. The connection peak is the maximum over per-second snapshots. The diagnostic window includes 59 or 60 full seconds of the k6 process window.
 
-Описательные медианы для 1 и 4 каналов соответственно: решения 1,72 % / 15,08 %, fail open 47,56 % / 41,62 %, p99 other 472 / 737 мс. Четыре канала расширили распределение RPC на два–четыре процесса и во всех трёх парах повысили долю своевременных решений. Распределение не гарантирует равномерного использования четырёх процессов.
+Descriptive medians for 1 and 4 channels respectively: decisions 1.72% / 15.08%, fail open 47.56% / 41.62%, p99 other 472 / 737 ms. Four channels spread the RPCs over two to four processes and raised the share of timely decisions in all three pairs. The distribution does not guarantee that the four processes are used evenly.
 
-Во всех шести запусках пороги k6 нарушены. В третьей паре пропущено более 1 % запланированных 60 000 итераций в обоих режимах, поэтому пара не зачтена по методике. В первой паре счётчик превышения лимита горячего продавца показал 45 и 75 платежей. Причины отклонений не установлены. Все проверки инвариантов журнала прошли. Эти результаты показывают направление для исследования, но не позволяют объявить четыре канала готовым решением или сравнить его с HTTP. Нужны повторы на стенде с запасом CPU, исследование таймаутов и парное сравнение с HTTP.
+In all six runs the k6 thresholds were broken. In the third pair more than 1% of the planned 60,000 iterations were dropped in both modes, so by the method the pair does not count. In the first pair the counter of the hot merchant's limit overruns showed 45 and 75 payments. The causes of the deviations have not been established. All checks of the journal invariants passed. These results show a direction for investigation but do not allow four channels to be declared a ready solution or to be compared with HTTP. What is needed is repeats on a stand with a CPU reserve, an investigation of the timeouts and a paired comparison with HTTP.
 
-## Проверка совместимости
+## Compatibility check
 
-Из корня проекта в PowerShell с запущенным Docker Desktop. Testcontainers собирает образ Python из исходников и поднимает отдельные контейнеры для теста.
+From the project root in PowerShell with Docker Desktop running. Testcontainers builds the Python image from the sources and starts separate containers for the test.
 
 ```powershell
 dotnet build tests/Payments.Api.Tests/Payments.Api.Tests.csproj
-if ($LASTEXITCODE -ne 0) { throw "Ошибка сборки" }
+if ($LASTEXITCODE -ne 0) { throw "Build error" }
 $runner = "tests/Payments.Api.Tests/bin/Debug/net10.0/Payments.Api.Tests.exe"
 & $runner -namespace Payments.Api.Tests.Antifraud
-if ($LASTEXITCODE -ne 0) { throw "Ошибка тестов клиентов" }
+if ($LASTEXITCODE -ne 0) { throw "Client tests failed" }
 & $runner -class Payments.Api.Tests.Payments.AntifraudTransportTests
-if ($LASTEXITCODE -ne 0) { throw "Ошибка сквозного теста" }
+if ($LASTEXITCODE -ne 0) { throw "End-to-end test failed" }
 uv run --directory src/antifraud-service --locked pytest -q
-if ($LASTEXITCODE -ne 0) { throw "Ошибка тестов Python" }
+if ($LASTEXITCODE -ne 0) { throw "Python tests failed" }
 ```
 
-## Критерий готовности
+## Completion criterion
 
-Оба транспорта прошли проверку совместимости. Прямой и сквозной замеры воспроизводятся по опубликованным командам. Для каждой зачтённой ступени есть минимум три пары прогонов, результаты проверок корректности и объяснение выбросов.
+Both transports have passed the compatibility check. The direct and end-to-end measurements can be reproduced with the published commands. Every step that counts has at least three pairs of runs, the results of the correctness checks and an explanation of the outliers.
 
-Основание предложить gRPC по умолчанию — устойчиво больше своевременных решений при том же потоке платежей, без ухудшения p99 платежа и роста доли fail open. Если различия укладываются в разброс повторов, сохраняем HTTP и фиксируем это в выводе. Если сопоставимых серий собрать не удалось, задача остаётся открытой.
+The grounds for proposing gRPC as the default are steadily more timely decisions at the same payment flow, without a worse payment p99 or a larger share of fail open. If the differences fit within the spread of the repeats, we keep HTTP and record this in the conclusion. If comparable series could not be collected, the task stays open.
 
-## Проверка на одном ноутбуке
+## A check on one laptop
 
-Ступенчатый эксперимент выполнен 06.12.2026 на ноутбуке, с базой `37b5999acf531423c39b17ae391ccdafe23772fd` и незакоммиченными изменениями. Результаты сохранены в `load/reports/antifraud-ladder-20261206-132546/`, включая исходные сведения о состоянии исходников и изменения при возобновлении. Серия прервалась из-за ошибки передачи аргумента HTTP и продолжена после исправления скрипта и сбора CPU.
+The stepped experiment was carried out on 6 Dec 2026 on a laptop, with the base `37b5999acf531423c39b17ae391ccdafe23772fd` and uncommitted changes. The results are saved in `load/reports/antifraud-ladder-20261206-132546/`, including the initial information about the state of the sources and the changes made on resuming. The series was interrupted by an error in passing an HTTP argument and was continued after the script and the CPU collection were fixed.
 
-На ступени 150 платежей/с один gRPC-канал прошёл все три повтора сравнения каналов, но в последующих трёх парных прогонах против HTTP не прошёл ни один. HTTP прошёл один из трёх. На 300 и 600 платежей/с ни один вариант из пары HTTP и gRPC с одним каналом не выполнил все критерии. Разброс и пропущенные итерации ограничивают выводы. CPU антифрода в первой части серии не собран из-за ошибки обработки вывода Docker. Причины таймаутов и расхождений не установлены.
+At the step of 150 payments/s one gRPC channel passed all three repeats of the channel comparison, but in the following three paired runs against HTTP it passed none. HTTP passed one of three. At 300 and 600 payments/s neither variant of the pair of HTTP and gRPC with one channel met all the criteria. The spread and the dropped iterations limit the conclusions. The antifraud's CPU was not collected in the first part of the series because of an error in processing the Docker output. The causes of the timeouts and the discrepancies have not been established.
 
-**Решение от 06.12.2026.** Оставляем HTTP/JSON транспортом по умолчанию и сохраняем gRPC как экспериментальный режим, выбираемый настройкой `Antifraud:Mode`. Достоверного основания для переключения по умолчанию пока нет. При продолжении исследования нужно выяснить причины нестабильности и измерить задержку до входа в Python, затем повторить сравнение в сопоставимых условиях.
+**The decision of 6 Dec 2026.** We keep HTTP/JSON as the default transport and gRPC as an experimental mode chosen with the setting `Antifraud:Mode`. There are no reliable grounds for switching the default yet. If the investigation continues, find out the causes of the instability and measure the delay before entry to Python, and then repeat the comparison under comparable conditions.
 
-### Проверка готовности стенда 10 декабря 2026 года
+### Stand readiness check, 10 December 2026
 
-На ноутбуке с коммитом `cdced2b82fb8` выполнены два коротких диагностических прогона Matrix 3a: сначала gRPC с одним каналом, затем HTTP. Каждый запуск очистил локальные тестовые базы PostgreSQL и топики Kafka (`--fresh`); использовались отдельные Compose Kafka и Redis, локальный PostgreSQL на порту 5433, четыре процесса антифрода, 150 платежей/с, 90% горячего продавца, по 30 секунд прогрева и измерения. Это не предусмотренная методикой серия: по одному повтору, порядок не чередовался, dashboard не работал и часть метрик Ledger отсутствует. k3d-контейнеры оставались запущенными, Kubernetes API был недоступен. На диске C до запуска было около 6,2 ГиБ свободно.
+Two short diagnostic Matrix 3a runs were carried out on the laptop with commit `cdced2b82fb8`: first gRPC with one channel, then HTTP. Each run cleared the local test databases of PostgreSQL and the Kafka topics (`--fresh`); separate Compose Kafka and Redis were used, a local PostgreSQL on port 5433, four antifraud processes, 150 payments/s, 90% to the hot merchant, 30 seconds each of warm-up and measurement. This is not the series the method requires: there was one repeat each, the order was not alternated, the dashboard was not running and some of the Ledger metrics are missing. The k3d containers stayed running, and the Kubernetes API was unavailable. Drive C had about 6.2 GiB free before the run.
 
-| Транспорт | Решения в исходном запросе | Fail open | p99 остальных продавцов | Пропущено итераций | Инварианты |
+| Transport | Decisions in the original request | Fail open | p99 of the other merchants | Dropped iterations | Invariants |
 |---|---:|---:|---:|---:|---|
-| gRPC, 1 канал | 68 из 4363 (1,56%) | 48,35% | 496 мс | 47 | OK |
-| HTTP | 839 из 4199 (19,98%) | 38,9% | 1294 мс | 132 | OK |
+| gRPC, 1 channel | 68 of 4363 (1.56%) | 48.35% | 496 ms | 47 | OK |
+| HTTP | 839 of 4199 (19.98%) | 38.9% | 1294 ms | 132 | OK |
 
-В обоих прогонах пороги k6 нарушены, и очередь восстановления опустела примерно через минуту после нагрузки. Числа не устанавливают причину таймаутов и не позволяют выбрать более быстрый или надёжный транспорт. Отчёты остались локально в `load/reports/matrix-20261210-221954/` и `load/reports/matrix-20261210-222527/`; каталог отчётов не входит в Git. После проверки тестовые данные последнего прогона остались в локальных базах.
+In both runs the k6 thresholds were broken, and the recovery queue emptied about a minute after the load. The numbers do not establish the cause of the timeouts and do not allow a faster or more reliable transport to be chosen. The reports remain locally in `load/reports/matrix-20261210-221954/` and `load/reports/matrix-20261210-222527/`; the report directory is not in Git. After the check the test data of the last run remained in the local databases.
 
-Полная матрица с тремя парами и чередованием порядка не выполнена: уже на предварительной ступени оба режима нарушили критерии, dashboard был недоступен, а запас места ограничен. Решение оставить HTTP по умолчанию сохраняется; задача доказательного сравнения остаётся открытой. Перед продолжением восстановить сбор метрик, обеспечить запас места и выяснить причину таймаутов; повторять серию только при устойчивом стенде.
+The full matrix with three pairs and an alternating order was not carried out: already at the preliminary step both modes broke the criteria, the dashboard was unavailable and disk space was limited. The decision to keep HTTP as the default stands; the task of a conclusive comparison stays open. Before continuing, restore the collection of metrics, provide a reserve of space and find out the cause of the timeouts; repeat the series only on a stable stand.
 
-### Диагностика таймаутов и контрольные прогоны 10 декабря 2026 года
+### Timeout diagnostics and control runs, 10 December 2026
 
-На коммите `80cd36f0a9e4` запущен Compose dashboard, его порт OTLP 4317 стал доступен; Matrix больше не предупреждала об отсутствии dashboard. Само наличие порта не подтверждает полноту собранных метрик. Свободное место на C до и после серии — около 10,2 ГиБ. Kubernetes-контейнеры оставались запущены, API кластера ранее не отвечал. Локальные тестовые базы PostgreSQL и топики Kafka очищались перед каждым запуском.
+On commit `80cd36f0a9e4` the Compose dashboard was started, and its OTLP port 4317 became available; Matrix no longer warned that there was no dashboard. The presence of the port alone does not confirm that the collected metrics are complete. Free space on C before and after the series was about 10.2 GiB. The Kubernetes containers stayed running; the cluster API had not been responding earlier. The local test databases of PostgreSQL and the Kafka topics were cleared before every run.
 
-Во всех трёх прогонах Matrix 3a использовались 150 платежей/с, 90% горячего продавца, четыре процесса антифрода, 60 секунд прогрева и 30 секунд нагрузки. Восстановление обработало очередь, инварианты Ledger прошли, но пороги k6 нарушены. Подробные отчёты находятся локально в исключённом из Git каталоге `load/reports/`.
+All three Matrix 3a runs used 150 payments/s, 90% to the hot merchant, four antifraud processes, 60 seconds of warm-up and 30 seconds of load. Recovery processed the queue and the Ledger invariants held, but the k6 thresholds were broken. The detailed reports are kept locally in the directory `load/reports/`, which is excluded from Git.
 
-| Прогон | Решения в исходном запросе | Fail open | p99 остальных продавцов | Неотправленные итерации | Очередь восстановления пуста |
+| Run | Decisions in the original request | Fail open | p99 of the other merchants | Iterations not sent | Recovery queue empty |
 |---|---:|---:|---:|---:|---:|
-| gRPC, 1 канал, с трассировкой (`matrix-20261210-231238`) | 298 / 4376 (6,81%) | 46,56% | 468 мс | 35 | через 79 с |
-| gRPC, 1 канал, без трассировки (`matrix-20261210-231910`) | 375 / 4386 (8,55%) | 44,14% | 450 мс | 22 | через 77 с |
-| HTTP, без трассировки (`matrix-20261210-232313`) | 517 / 4298 (12,03%) | 42,84% | 715 мс | 80 | через 80 с |
+| gRPC, 1 channel, with tracing (`matrix-20261210-231238`) | 298 / 4376 (6.81%) | 46.56% | 468 ms | 35 | after 79 s |
+| gRPC, 1 channel, without tracing (`matrix-20261210-231910`) | 375 / 4386 (8.55%) | 44.14% | 450 ms | 22 | after 77 s |
+| HTTP, without tracing (`matrix-20261210-232313`) | 517 / 4298 (12.03%) | 42.84% | 715 ms | 80 | after 80 s |
 
-Трассировка собрала 7712 попыток за прогрев, измерение и восстановление. В окне k6 23:16:09–23:16:43 по московскому времени найдено 825 попыток, из которых 513 завершились `DeadlineExceeded`; у 370 попыток нет соответствующей записи о входе в Python. Все 455 найденных входов относятся к одному процессу из четырёх; секундные снимки показали максимум одно HTTP/2-соединение. У этих входов среднее серверное время 16,83 мс, максимум 91,41 мс; оно не включает ожидание до входа в обработчик. Отсутствие записи не доказывает, что запрос не дошёл: возможны отмена и потеря журналирования. Окно k6 включает запуск и завершение процесса и не точно совпадает с 30 секундами запланированной нагрузки.
+Tracing collected 7712 attempts over the warm-up, the measurement and recovery. In the k6 window 23:16:09–23:16:43 Moscow time, 825 attempts were found, of which 513 ended in `DeadlineExceeded`; 370 attempts have no matching record of entry to Python. All 455 entries found belong to one process out of four; the per-second snapshots showed at most one HTTP/2 connection. The average server time of these entries is 16.83 ms and the maximum 91.41 ms; it does not include the wait before entering the handler. A missing record does not prove that the request did not arrive: a cancellation and lost logging are possible. The k6 window includes the start and finish of the process and does not exactly match the 30 seconds of planned load.
 
-Контроль без трассировки также показал большую долю fail open и таймауты, поэтому проблема не исчезает при выключении подробного журнала. Неравномерное распределение и отсутствие части серверных событий указывают на необходимость исследовать ожидание до входа в обработчик и поведение соединения, но не устанавливают единственную причину. Одна пара не позволяет выбрать транспорт; HTTP остаётся режимом по умолчанию. Полная серия с чередованием и тремя повторами не проводилась, поскольку предварительные прогоны не выполнили критерии. Необходимо подтвердить поступление метрик dashboard, исследовать задержку на клиенте и сервере и повторить эксперимент при устойчивой нагрузке.
+The control without tracing also showed a large share of fail open and timeouts, so the problem does not disappear when detailed logging is turned off. The uneven distribution and the missing server events point to the need to investigate the wait before entering the handler and the behavior of the connection but do not establish a single cause. One pair does not allow a transport to be chosen; HTTP remains the default mode. The full series with alternation and three repeats was not carried out, because the preliminary runs did not meet the criteria. It is necessary to confirm that the dashboard metrics arrive, to investigate the delay on the client and the server and to repeat the experiment under a stable load.
 
-### Диагностика распределения и телеметрии 12 декабря 2026 года
+### Diagnostics of the distribution and telemetry, 12 December 2026
 
-На коммите `515fb78d73eb` запущены локальные Compose Kafka, Redis и Aspire Dashboard. Во время Matrix в интерфейсе dashboard появились источники `payments-api` и `ledger-service`, включая инструменты `payments.antifraud.decisions`, `payments.antifraud.fail_open`, `http.client.request.time_in_queue` и `ledger.payments.applied`; в разделе трасс были записи Payments API и Ledger. Это подтверждает регистрацию инструментов и поступление трасс, но не полноту метрик: при открытии графика `payments.antifraud.decisions` встроенный браузер показал `Unable to display chart`, значения графика не подтверждены. Python-антифрод собственную OpenTelemetry-телеметрию сейчас не экспортирует: диагностика Python в Matrix получается из журналов `AF_SAMPLE` и `AF_TRACE`, а не из графика dashboard. Выборка трасс Matrix — 1%, поэтому там представлены не все запросы.
+On commit `515fb78d73eb` the local Compose Kafka, Redis and Aspire Dashboard were started. During Matrix, the sources `payments-api` and `ledger-service` appeared in the dashboard UI, including the instruments `payments.antifraud.decisions`, `payments.antifraud.fail_open`, `http.client.request.time_in_queue` and `ledger.payments.applied`; the traces section had records of the Payments API and the Ledger. This confirms that the instruments are registered and the traces arrive but not that the metrics are complete: on opening the chart of `payments.antifraud.decisions` the built-in browser showed `Unable to display chart`, and the values of the chart are not confirmed. The Python antifraud does not export its own OpenTelemetry telemetry at the moment: the Python diagnostics in Matrix come from the `AF_SAMPLE` and `AF_TRACE` logs, not from a dashboard chart. The Matrix trace sampling is 1%, so not all requests are represented there.
 
-На локальном стенде проведены два диагностических запуска Matrix 3a: сначала один gRPC-канал (`matrix-20261212-192801`), затем четыре (`matrix-20261212-193310`); четыре процесса антифрода, 150 платежей/с, 90% горячего продавца, 30 секунд прогрева и 20 секунд нагрузки, подробная трассировка включена. `--fresh` очистил локальные базы payments и ledger и топики Kafka перед каждым запуском. Kubernetes-контейнеры были запущены. На диске C было примерно 12,9 ГиБ до и 10,9 ГиБ после серии. Отчёты и трассы лежат в `load/reports/`, который исключён из Git.
+Two diagnostic Matrix 3a runs were carried out on the local stand: first one gRPC channel (`matrix-20261212-192801`), then four (`matrix-20261212-193310`); four antifraud processes, 150 payments/s, 90% to the hot merchant, 30 seconds of warm-up and 20 seconds of load, with detailed tracing on. `--fresh` cleared the local databases payments and ledger and the Kafka topics before every run. The Kubernetes containers were running. Drive C had about 12.9 GiB before and 10.9 GiB after the series. The reports and traces are in `load/reports/`, which is excluded from Git.
 
-| Каналов | Решения Request | Отказы открытого breaker | DeadlineExceeded | Пик соединений | RPC по процессам | Fail open | Инварианты |
+| Channels | Request decisions | Refusals of the open breaker | DeadlineExceeded | Connection peak | RPC by process | Fail open | Invariants |
 |---|---:|---:|---:|---:|---|---:|---|
-| 1 | 22 / 2918 (0,75%) | 2860 | 173 | 1 | 67 / 0 / 0 / 0 | 48,3% | OK |
-| 4 | 6 / 2938 (0,20%) | 2923 | 32 | 4 | 8 / 0 / 12 / 16 | 47,72% | OK |
+| 1 | 22 / 2918 (0.75%) | 2860 | 173 | 1 | 67 / 0 / 0 / 0 | 48.3% | OK |
+| 4 | 6 / 2938 (0.20%) | 2923 | 32 | 4 | 8 / 0 / 12 / 16 | 47.72% | OK |
 
-Окна диагностики содержат 20 и 21 полную секунду соответственно; события breaker, попытки и итоговые решения — разные счётчики. При четырёх каналах задействованы три процесса, но доля своевременных решений в этой паре не выросла. Порог k6 в прогоне с четырьмя каналами выполнен, однако fail open остаётся высоким; первый прогон нарушил пороги. Один короткий повтор с трассировкой не показывает причинно-следственную связь и не позволяет выбирать число каналов или транспорт. Доступ к обработчику ограничен открытым breaker, а события `DeadlineExceeded` и задержка до Python требуют отдельной локализации без влияния общего платёжного конвейера; отсутствующий серверный лог сам по себе не доказывает потерю запроса. Для дальнейшей диагностики нужны контролируемый прямой прогон с теми же бюджетами и отдельным учётом очереди клиента и времени Redis, подтверждение значений графиков и затем повторы без подробной трассировки.
+The diagnostic windows contain 20 and 21 full seconds respectively; breaker events, attempts and final decisions are different counters. With four channels three processes are used, but the share of timely decisions did not grow in this pair. In the run with four channels the k6 threshold was met, but fail open remains high; the first run broke the thresholds. One short repeat with tracing does not show cause and effect and does not allow the number of channels or the transport to be chosen. Access to the handler is limited by the open breaker, while the `DeadlineExceeded` events and the delay before Python have to be localized separately, without the influence of the whole payment pipeline; a missing server log does not by itself prove that a request was lost. Further diagnostics need a controlled direct run with the same budgets and separate accounting of the client queue and the Redis time, a confirmation of the chart values, and then repeats without detailed tracing.
 
-### Повторные нагрузочные проверки 12 декабря 2026 года
+### Repeated load checks, 12 December 2026
 
-Коммит `70e294c`. На локальном ноутбуке с работающими Kubernetes-контейнерами и Compose выполнены прямой HTTP-замер антифрода и один прогон Matrix 3a без настоящего антифрода, затем один с ним. Это предварительная серия: нагрузка и все сервисы делят ресурсы одной машины, повторы матрицы и чередование порядка не проводились. Отчёты `load/reports/antifraud-bench-20261212-195042/`, `load/reports/matrix-20261212-195409/` и `load/reports/matrix-20261212-195647/` локальные и исключены из Git. Перед каждым запуском Matrix очищались тестовые базы payments и ledger и топики Kafka; AntifraudBench очищал тестовую базу Redis № 2.
+Commit `70e294c`. On the local laptop, with Kubernetes containers and Compose running, a direct HTTP measurement of the antifraud was carried out, then one Matrix 3a run without the real antifraud and one with it. This is a preliminary series: the load and all the services share the resources of one machine, and the matrix was not repeated and its order was not alternated. The reports `load/reports/antifraud-bench-20261212-195042/`, `load/reports/matrix-20261212-195409/` and `load/reports/matrix-20261212-195647/` are local and excluded from Git. The test databases payments and ledger and the Kafka topics were cleared before every Matrix run; AntifraudBench cleared Redis test database no. 2.
 
-Прямой замер: четыре процесса, 10 000 продавцов, прогрев 15 секунд, по два повтора по 30 секунд. На 600 проверках/с p99 успешных решений составил 238,9 и 602,2 мс, ошибки — 50,4% и 92,8%, пропущено 24,7 и 121,7 итерации/с. На 1000/с p99 — 187 и 198 мс, ошибки — 54,8% и 57,9%, пропущено 39,3 и 32,3 итерации/с; медианная загрузка антифрода — 283% и 274% ядра, Redis — 23% и 22%, k6 — 154% и 153%. Отказы включали 503 от ограничения параллельных проверок и недоступности Redis. Из-за ошибок и пропусков это не достоверный замер предела сервиса; критерий p99 ≤ 20 мс при 1000 проверках/с не подтверждён.
+The direct measurement: four processes, 10,000 merchants, a warm-up of 15 seconds, two repeats of 30 seconds each. At 600 checks/s the p99 of successful decisions was 238.9 and 602.2 ms, errors were 50.4% and 92.8%, and 24.7 and 121.7 iterations/s were dropped. At 1000/s the p99 was 187 and 198 ms, errors 54.8% and 57.9%, and 39.3 and 32.3 iterations/s were dropped; the median load of the antifraud was 283% and 274% of a core, of Redis 23% and 22%, of k6 154% and 153%. The failures included 503 from the limit on concurrent checks and from Redis being unavailable. Because of the errors and drops this is not a reliable measurement of the service's limit; the criterion p99 ≤ 20 ms at 1000 checks/s is not confirmed.
 
-Матрица: 1000 платежей/с, доля горячего продавца 90%, прогрев 30 секунд, измерение 60 секунд. Без настоящего антифрода p99 остальных продавцов — 2429 мс, пропущено 15 430 итераций, HOT-обновлений 94,4%. С антифродом p99 — 1037 мс, пропущено 2997 итераций, HOT-обновлений 99,9%, fail open 48,66%, своевременных решений Request 27 из 17 692 (0,15%). В обоих запусках отмен остальных продавцов не было и `/invariants` вернул OK, но пороги k6 нарушены; разные фактические потоки и открытый breaker не позволяют сравнить производительность. Критерий матрицы не выполнен.
+The matrix: 1000 payments/s, 90% to the hot merchant, a warm-up of 30 seconds, a measurement of 60 seconds. Without the real antifraud the p99 of the other merchants was 2429 ms, 15,430 iterations were dropped, and HOT updates were 94.4%. With the antifraud the p99 was 1037 ms, 2997 iterations were dropped, HOT updates were 99.9%, fail open was 48.66%, and there were 27 timely Request decisions out of 17,692 (0.15%). In both runs there were no cancellations for the other merchants and `/invariants` returned OK, but the k6 thresholds were broken; the different actual flows and the open breaker do not allow the performance to be compared. The matrix criterion was not met.
 
-По проверке dashboard выше подтверждены источники инструментов и поступление отдельных трасс Payments API и Ledger; график не отобразился во встроенном браузере, значения и полнота метрик не подтверждены. Собственная OpenTelemetry-телеметрия Python-антифрода отсутствует; Matrix записывает диагностические события в журналы. Разбор конкретного запроса сквозь оба сервиса по OpenTelemetry пока не подтверждён. Нужны проверка графиков в поддерживаемом браузере, телеметрия антифрода и корреляция запроса, а для пригодного нагрузочного сравнения — устранение таймаутов и подтверждение ресурсов генератора и стенда.
+The dashboard check above confirmed the sources of the instruments and the arrival of individual traces of the Payments API and the Ledger; the chart was not displayed in the built-in browser, and the values and completeness of the metrics are not confirmed. The Python antifraud has no OpenTelemetry telemetry of its own; Matrix writes the diagnostic events to logs. Following a specific request through both services with OpenTelemetry is not confirmed yet. What is needed is a check of the charts in a supported browser, telemetry of the antifraud and correlation of requests, and, for a usable load comparison, eliminating the timeouts and confirming the resources of the generator and the stand.
 
-### Проверка таймаута Redis на малой нагрузке 12 декабря 2026 года
+### Checking the Redis timeout under a small load, 12 December 2026
 
-На коммите `f6700b8` повторён прямой HTTP-замер AntifraudBench с четырьмя процессами: 100 и 300 проверок/с, по два повтора по 20 секунд, прогрев 15 секунд, 10 000 продавцов. Сначала выполнена серия с `ANTIFRAUD_REDIS_TIMEOUT_MS=20`, затем с 40; порядок не чередовался. Обе серии использовали локальный Redis и очищали его тестовую базу № 2. Kubernetes и другие приложения оставались включены; общий запас места на C до и после — около 10,7 ГиБ. Отчёты в исключённых из Git каталогах `load/reports/antifraud-bench-20261212-200412/` и `load/reports/antifraud-bench-20261212-200645/`.
+On commit `f6700b8` the direct HTTP measurement of AntifraudBench was repeated with four processes: 100 and 300 checks/s, two repeats of 20 seconds each, a warm-up of 15 seconds, 10,000 merchants. First a series with `ANTIFRAUD_REDIS_TIMEOUT_MS=20`, then one with 40; the order was not alternated. Both series used the local Redis and cleared its test database no. 2. Kubernetes and other applications stayed on; the free space on C before and after was about 10.7 GiB. The reports are in the directories `load/reports/antifraud-bench-20261212-200412/` and `load/reports/antifraud-bench-20261212-200645/`, excluded from Git.
 
-| Проверок/с | Таймаут Redis | p99 успешных решений, мс | Ошибки по повторам | Ответы 503 redis unavailable | Пропуски, итераций/с |
+| Checks/s | Redis timeout | p99 of successful decisions, ms | Errors by repeat | 503 responses, redis unavailable | Drops, iterations/s |
 |---|---:|---|---|---|---|
-| 100 | 20 мс | 20,2 / 21 | 0,8% / 0% | 11 / 0 | 0 / 0 |
-| 100 | 40 мс | 26 / 17 | 0% / 0% | 0 / 0 | 0 / 0 |
-| 300 | 20 мс | 88,9 / 129 | 1,4% / 2,6% | 58 / 62 | 0 / 0,2 |
-| 300 | 40 мс | 52 / 56 | 0,1% / 0,2% | 0 / 2 | 0 / 0 |
+| 100 | 20 ms | 20.2 / 21 | 0.8% / 0% | 11 / 0 | 0 / 0 |
+| 100 | 40 ms | 26 / 17 | 0% / 0% | 0 / 0 | 0 / 0 |
+| 300 | 20 ms | 88.9 / 129 | 1.4% / 2.6% | 58 / 62 | 0 / 0.2 |
+| 300 | 40 ms | 52 / 56 | 0.1% / 0.2% | 0 / 2 | 0 / 0 |
 
-На 300/с в этой последовательности увеличение таймаута совпало с меньшим числом ответов `redis unavailable` и перегрузок; p99 успешных решений всё равно превысил 20 мс. Это прямой тест без Payments API: он не доказывает, что изменение таймаута устранит таймауты саги, и не измеряет отсутствующие из-за ошибок решения. Нецелесообразно менять рабочие таймауты по двум не чередованным повторам: нагрузка на ноутбук меняется, а более длинное ожидание Redis занимает слот проверки и клиентский бюджет. Нужна серия с чередованием 20/40, измерением времени Redis, доли перегрузок и пропусков и проверкой полного пути платежа при тех же настройках. Производственный конфиг не менялся.
+At 300/s in this sequence, increasing the timeout coincided with fewer `redis unavailable` responses and overloads; the p99 of successful decisions still exceeded 20 ms. This is a direct test without the Payments API: it does not prove that changing the timeout will eliminate the saga's timeouts, and it does not measure decisions missing because of errors. It would be unwise to change the working timeouts on the basis of two non-alternated repeats: the load on the laptop varies, and a longer Redis wait takes up a check slot and the client's budget. A series is needed that alternates 20/40, measures the Redis time, the share of overloads and the drops, and checks the full payment path with the same settings. The production config was not changed.
 
-Проверка графиков и собственной телеметрии Python остаётся открытой: ранее dashboard зарегистрировал источники .NET и трассы, но график не открылся во встроенном браузере, а Python-сервис не экспортирует собственные OpenTelemetry-метрики. Полную серию этапа с устойчивым стендом и устранение причины таймаутов эти прогоны не заменяют.
+The check of the charts and of Python's own telemetry stays open: earlier the dashboard registered the .NET sources and traces, but the chart did not open in the built-in browser, and the Python service does not export its own OpenTelemetry metrics. These runs do not replace a full series of the stage with a stable stand or eliminating the cause of the timeouts.
 
-## Диагностика задержек gRPC
+## Diagnostics of gRPC delays
 
-Для короткого исследования включить подробные события параметром `--grpc-trace` вместе с `--antifraud-grpc`. Пример ниже запускает три измерения в одном стенде, 150 платежей/с, 30 секунд измерения и 60 секунд прогрева. `--fresh` очищает PostgreSQL и Kafka перед запуском.
+For a short investigation, turn on detailed events with the parameter `--grpc-trace` together with `--antifraud-grpc`. The example below runs three measurements on one stand, 150 payments/s, 30 seconds of measurement and 60 seconds of warm-up. `--fresh` clears PostgreSQL and Kafka before the run.
 
 ```powershell
 dotnet run --project load/Matrix -c Release -- --fresh --runs 3 --rate 150 --repeats 3 --duration 30 --warmup 60 --antifraud-grpc --grpc-channels 1 --grpc-trace
 ```
 
-Matrix запишет каталог отчёта в консоль. Выполнить `./load/read-grpc-trace.ps1 -Folder <каталог>` для объединения логов в `grpc-attempts.csv`. Идентификатор каждой попытки передаётся в заголовке только при включённой диагностике. События содержат время начала и завершения клиента и обработчика, длительности по монотонным часам, статус клиента и PID Python. Повторы имеют разные идентификаторы. Данные охватывают прогрев, измерение и восстановление. Для анализа конкретного окна отбирать попытки по времени начала в исходных логах k6 и учитывать пограничные события.
+Matrix writes the report directory to the console. Run `./load/read-grpc-trace.ps1 -Folder <directory>` to merge the logs into `grpc-attempts.csv`. The identifier of each attempt is passed in a header only when the diagnostics are on. The events contain the start and end time of the client and of the handler, durations by a monotonic clock, the client's status and the Python PID. Retries have different identifiers. The data covers the warm-up, the measurement and recovery. To analyze a specific window, select attempts by their start time in the original k6 logs and take the events at the borders into account.
 
-Разница часов Windows и контейнера не проверена, поэтому `ApparentBeforeServerMs` включает возможное смещение часов и задержку записи лога. Отсутствующая запись Python может означать отмену до входа в обработчик или потерю лога. Сравнивать с диагностикой по секундам, таймаутами и CPU, не делать вывод о причине по одному полю. Подробное логирование каждого RPC влияет на результаты. Сопоставить с контрольным запуском без `--grpc-trace` перед выводами о производительности.
+The clock difference between Windows and the container has not been checked, so `ApparentBeforeServerMs` includes a possible clock offset and the delay of writing the log. A missing Python record may mean a cancellation before entering the handler or a lost log. Compare with the per-second diagnostics, the timeouts and the CPU, and do not draw a conclusion about the cause from one field. Detailed logging of every RPC affects the results. Compare with a control run without `--grpc-trace` before drawing conclusions about performance.

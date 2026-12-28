@@ -1,196 +1,198 @@
-# Этап 6: вебхуки продавцам
+# Stage 6: webhooks for merchants
 
-**Статус: завершён для учебного стенда; нагрузочные критерии не подтверждены.** [Все этапы](../README.md#этапы).
+**English** | [Русский](stage-6.ru.md)
 
-Цель: когда платёж получил итоговый статус (`captured`, `declined` или `voided`), продавец получает HTTP-запрос на свой адрес. Доставка идёт минимум один раз, запрос подписан, неудачи повторяются с нарастающей паузой, а то, что не удалось доставить за всё окно повторов, попадает в DLQ, откуда его можно вернуть в очередь. Медленный или упавший получатель не мешает ни другим продавцам, ни приёму платежей. Сервис пишется на Go и читает события этапа 5.
+**Status: complete for the learning stand; load criteria not confirmed.** [All stages](../README.md#stages).
 
-## Что уже есть
+Goal: when a payment gets a final status (`captured`, `declined` or `voided`), the merchant receives an HTTP request at its address. Delivery is at least once, the request is signed, failures are retried with a growing pause, and whatever could not be delivered within the whole retry window goes to the DLQ, from where it can be returned to the queue. A slow or dead receiver disturbs neither other merchants nor payment intake. The service is written in Go and reads the events of stage 5.
 
-- Событие `PaymentFinalized` в теме `payments.finalized` для `declined` и `voided` и событие `PaymentCaptured` в `payments.captured` для проведённых ([Contracts](../src/Contracts)). В комментарии к `PaymentFinalized` этап 6 назван прямо: вебхуки читают обе темы, потому что проведённые платежи в `payments.finalized` не попадают ([замер](load-testing.md#этап-5-цена-события-итогового-статуса)).
-- Образец потребителя: `HistoryConsumer` коммитит смещения только после записи пачки в MongoDB.
-- Образец Go-сервиса: [эмулятор банка](../src/bank-emulator) — настройки проверяются при старте, `{"error": "..."}`, Dockerfile, тесты.
-- Выкатка: Backend CI собирает образы, сканирует Trivy, подписывает и кладёт SBOM; Argo CD забирает манифесты ([gitops.md](gitops.md), [security.md](security.md)).
+## What already exists
 
-Отдельной сущности продавца нет: `merchantId` — число в платеже; адрес и секрет вебхука хранятся в подписке сервиса.
+- The `PaymentFinalized` event in the `payments.finalized` topic for `declined` and `voided`, and the `PaymentCaptured` event in `payments.captured` for captured payments ([Contracts](../src/Contracts)). The comment on `PaymentFinalized` names stage 6 directly: webhooks read both topics, because captured payments do not go to `payments.finalized` ([measurement](load-testing.md#stage-5-the-price-of-the-final-status-event)).
+- A sample consumer: `HistoryConsumer` commits offsets only after the batch has been written to MongoDB.
+- A sample Go service: the [bank emulator](../src/bank-emulator), with settings checked at startup, `{"error": "..."}`, a Dockerfile and tests.
+- Rollout: Backend CI builds the images, scans them with Trivy, signs them and attaches an SBOM; Argo CD picks up the manifests ([gitops.md](gitops.md), [security.md](security.md)).
 
-## Развилки и принятые решения
+There is no separate merchant entity: `merchantId` is a number in the payment; the webhook address and secret are stored in the service's subscription.
 
-**Решено 13 декабря 2026:** приняты рекомендации по развилкам 1–5 (строки в [decisions.md](decisions.md) с «Этап = 6»). По развилке 5 комиссия (`fee`) в событие не входит. Развилку 6 отложили до задачи 9; сейчас сервис отдаёт собственные метрики.
+## Forks and the decisions made
 
-Ниже сохранены варианты и рекомендации на момент выбора. Принятые решения записаны в [decisions.md](decisions.md) с колонкой «Этап = 6».
+**Decided on 13 December 2026:** the recommendations for forks 1–5 were accepted (rows in [decisions.md](decisions.md) with "Stage = 6"). For fork 5, the commission (`fee`) is not part of the event. Fork 6 was postponed until task 9; the service now exposes its own metrics.
 
-**Развилка 1. Клиент Kafka для Go.** Правило «в Go только стандартная библиотека» здесь невыполнимо: своего клиента Kafka в ней нет. `confluent-kafka-go` требует cgo, а `gcc` на ноутбуке нет. Варианты: `franz-go` (чистый Go, полный набор для групп потребителей и ручных коммитов) или `segmentio/kafka-go` (проще API, меньше контроля). Выбран `franz-go`, потому что нужен ручной коммит после записи в БД, а умолчания в любом случае проверяются опытом (задача 5). Для PostgreSQL также добавлен драйвер `pgx`; остальные исключения описаны в `decisions.md`.
+The options and recommendations as of the time of the choice are kept below. The decisions made are recorded in [decisions.md](decisions.md) with "Stage = 6" in the column.
 
-**Развилка 2. Где живёт очередь доставок и повторов.**
-- (а) PostgreSQL, отдельная база `webhooks`: таблица доставок с `next_attempt_at`, выборка `FOR UPDATE SKIP LOCKED`, DLQ — это статус `dead`. Переживает всё, что переживает Postgres; повтор через сутки — просто строка.
-- (б) Retry-темы в Kafka (`webhooks.retry.1m`, `.10m`, `webhooks.dlq`). Новой базы нет, но стенд хранит темы 1 час и 64 МБ на партицию, а окно повторов — часы. Чтобы это работало, пришлось бы менять retention на стенде.
-- (в) Redis, отсортированное множество по времени. Быстро, но очередь, которая не должна теряться, окажется в хранилище с другими гарантиями.
+**Fork 1. The Kafka client for Go.** The "standard library only in Go" rule cannot be followed here: the library has no Kafka client. `confluent-kafka-go` requires cgo, and there is no `gcc` on the laptop. The options are `franz-go` (pure Go, a full set of features for consumer groups and manual commits) or `segmentio/kafka-go` (a simpler API, less control). `franz-go` was chosen because a manual commit after the database write is needed, and the defaults are verified by experiment in any case (task 5). The `pgx` driver was also added for PostgreSQL; the other exceptions are described in `decisions.md`.
 
-Рекомендация: (а). Это тот же приём, что у outbox и очереди восстановления платежей, а retention Kafka (1 час) по определению короче окна повторов.
+**Fork 2. Where the queue of deliveries and retries lives.**
+- (a) PostgreSQL, a separate `webhooks` database: a deliveries table with `next_attempt_at`, a `FOR UPDATE SKIP LOCKED` select, and the DLQ as the `dead` status. It survives everything Postgres survives; a retry a day later is just a row.
+- (b) Retry topics in Kafka (`webhooks.retry.1m`, `.10m`, `webhooks.dlq`). No new database, but the stand keeps topics for 1 hour and 64 MB per partition, while the retry window is hours. To make this work, the retention on the stand would have to change.
+- (c) Redis, a sorted set by time. Fast, but a queue that must not be lost would end up in a storage with different guarantees.
 
-**Развилка 3. Откуда берутся адрес и секрет продавца.** Варианты: (а) таблица подписок в базе `webhooks` и маленький API (`PUT/GET/DELETE /merchants/{id}/webhook`); (б) файл конфигурации на стенде. Рекомендация: (а), но минимальная: один адрес на продавца, секрет генерирует сервис и показывает один раз. Ротацию секрета, несколько адресов и фильтры по типам событий — в backlog. Аутентификации у API на стенде нет, как и у остальных сервисов; это учебный компромисс, называем его прямо.
+Recommendation: (a). This is the same technique as with the outbox and the payment recovery queue, and the Kafka retention (1 hour) is by definition shorter than the retry window.
 
-**Развилка 4. Гарантия и порядок.** At-least-once: получатель обязан отбрасывать повтор по заголовку `Webhook-Id` (идентификатор события, одинаковый у всех повторов). Exactly-once не обещаем, потому что невозможно подтвердить, что получатель обработал запрос, ответ которого мы не получили. Порядок между платежами не гарантируем: у платежа ровно одно итоговое событие, как и в истории.
+**Fork 3. Where a merchant's address and secret come from.** The options: (a) a subscriptions table in the `webhooks` database and a small API (`PUT/GET/DELETE /merchants/{id}/webhook`); (b) a configuration file on the stand. Recommendation: (a), but minimal: one address per merchant, and the service generates the secret and shows it once. Secret rotation, several addresses and filters by event type go to the backlog. The API on the stand has no authentication, like the other services; this is a learning trade-off, and we say so openly.
 
-**Развилка 5. Состав события и защита адреса.** Типы: `payment.captured`, `payment.declined`, `payment.voided`. Включать ли `fee` в `captured`: он есть в `PaymentCaptured`, продавцу он полезен, но это внутренний расчёт; решить. Защита от SSRF обязательна, иначе продавец заставит сервис обращаться к чужим внутренним адресам: запрет loopback, приватных и link-local адресов с проверкой на этапе соединения (против подмены DNS), запрет редиректов, лимит размера ответа. На стенде получатель — эмулятор внутри кластера, то есть приватный адрес; нужен явный список разрешённых адресов для стенда.
+**Fork 4. Guarantee and ordering.** At-least-once: the receiver must drop a repeat by the `Webhook-Id` header (the event identifier, the same for all retries). We do not promise exactly-once, because it is impossible to confirm that the receiver processed a request whose response we never got. We do not guarantee ordering between payments: a payment has exactly one final event, as in the history.
 
-**Развилка 6. Метрики Go-сервиса.** Выбран собственный `/metrics` в текстовом формате Prometheus; сбор, алерты и ограничения описаны в [observability.md](observability.md#вебхуки).
+**Fork 5. The event contents and address protection.** The types: `payment.captured`, `payment.declined`, `payment.voided`. Whether to include `fee` in `captured`: it is in `PaymentCaptured` and is useful to the merchant, but it is an internal calculation; to be decided. SSRF protection is mandatory, otherwise a merchant would make the service access someone else's internal addresses: loopback, private and link-local addresses are forbidden, with the check made at connection time (against DNS rebinding), redirects are forbidden, and the response size is limited. On the stand the receiver is an emulator inside the cluster, that is, a private address; an explicit list of allowed addresses is needed for the stand.
 
-## Как это будет устроено
+**Fork 6. Metrics of the Go service.** The service's own `/metrics` in the Prometheus text format was chosen; collection, alerts and limitations are described in [observability.md](observability.md#webhooks).
+
+## How it will work
 
 ```mermaid
 flowchart LR
     K1{{"payments.captured"}} --> W["webhook-service (Go)"]
     K2{{"payments.finalized"}} --> W
-    W -->|"inbox: доставка на каждое событие"| DB[("БД webhooks")]
-    DB -->|"выборка пачки, SKIP LOCKED"| D["доставщик: воркеры, лимит на адрес"]
-    D -->|"POST + подпись"| M["сервер продавца или webhook-sink"]
-    D -->|"результат, следующая попытка"| DB
-    DB -.->|"исчерпаны попытки: dead"| Q["DLQ: просмотр и повтор через API"]
+    W -->|"inbox: a delivery for every event"| DB[("webhooks DB")]
+    DB -->|"batch select, SKIP LOCKED"| D["deliverer: workers, per-address limit"]
+    D -->|"POST + signature"| M["merchant's server or webhook-sink"]
+    D -->|"result, next attempt"| DB
+    DB -.->|"attempts exhausted: dead"| Q["DLQ: view and replay through the API"]
 ```
 
-Внешних вызовов HTTP и Kafka внутри транзакции нет. Воркер доставщика выбирает одну строку и ставит ей срок аренды (`lease_until`), затем идёт по HTTP вне транзакции и сохраняет результат. Если сервис упал на полпути, строки с истёкшей арендой снова становятся доступны, так же как восстановление зависших платежей на этапе 2.
+There are no external HTTP or Kafka calls inside a transaction. A deliverer worker selects one row and gives it a lease (`lease_until`), then makes the HTTP call outside a transaction and saves the result. If the service crashed halfway, rows with an expired lease become available again, in the same way as the recovery of stuck payments at stage 2.
 
-Главная архитектурная опасность — блокировка очереди медленным получателем: один продавец, чей сервер отвечает 10 секунд, может занять все воркеры. Для ограничения влияния используются лимит параллельных запросов на адрес, выборка без перекоса на одного продавца и breaker на адрес; нагрузочное подтверждение остаётся открытым.
+The main architectural danger is that a slow receiver blocks the queue: one merchant whose server takes 10 seconds to answer can occupy all the workers. To limit the effect, there is a limit on parallel requests per address, a select that is not skewed towards one merchant, and a breaker per address; confirmation under load remains open.
 
-## Задачи
+## Tasks
 
-Подробные результаты стендовых учений и команды сверки — в [отчётах этапа 6](stage-6-exercises.md); нагрузочные результаты — в [load-testing.md](load-testing.md#вебхуки-предварительные-нагрузочные-проверки--15-декабря-2026-года).
+Detailed results of the drills on the stand and the reconciliation commands are in the [stage 6 reports](stage-6-exercises.md); the load results are in [load-testing.md](load-testing.md#webhooks-preliminary-load-checks-15-december-2026).
 
-**Частично — учебный объём принят:** функциональные проверки признаны достаточными для учебного стенда, но часть исходных проверок или критериев остаётся открытой. Они указаны в описаниях задач и, где требуется отдельная работа, в [backlog](backlog.md#вебхуки-открытые-проверки-этапа-6). Статус не означает, что неподтверждённые критерии выполнены.
+**Partial, learning scope accepted:** the functional checks were considered sufficient for the learning stand, but some of the original checks or criteria remain open. They are listed in the task descriptions and, where separate work is needed, in the [backlog](backlog.md#webhooks-open-checks-of-stage-6). The status does not mean that the unconfirmed criteria are met.
 
-| № | Задача | Статус | Размер | После |
+| No. | Task | Status | Size | After |
 |---|---|---|---|---|
-| 1 | Контракт вебхука и подпись | выполнено | S | развилки 4, 5 |
-| 2 | Каркас Go-сервиса | выполнено | S | развилка 1 |
-| 3 | Эмулятор получателя `webhook-sink` | выполнено | M | 1 |
-| 4 | Схема базы `webhooks` | выполнено | S | развилка 2 |
-| 5 | Приём событий из Kafka | частично — учебный объём принят | M | 2, 4 |
-| 6 | Доставщик: аренда, воркеры, лимит на адрес | частично — учебный объём принят | L | 3, 5 |
-| 7 | Повторы, DLQ, breaker | частично — учебный объём принят | L | 6 |
-| 8 | Подписки, API и защита адреса | выполнено для учебного стенда | M | 4, развилка 3 |
-| 9 | Наблюдаемость | частично — учебный объём принят | M | 6, 7 |
-| 10 | Kubernetes и CI | выполнено для учебного стенда; ограничения ниже | M | 8 |
-| 11 | Сквозные тесты и smoke | выполнено для учебного стенда; ограничения ниже | M | 10 |
-| 12 | Хаос и нагрузка | функциональные учения проведены; нагрузочный критерий открыт | L | 9, 11 |
-| 13 | Закрытие этапа: документы | выполнено для учебного стенда | S | 12 |
+| 1 | Webhook contract and signature | done | S | forks 4, 5 |
+| 2 | Go service skeleton | done | S | fork 1 |
+| 3 | `webhook-sink` receiver emulator | done | M | 1 |
+| 4 | Schema of the `webhooks` database | done | S | fork 2 |
+| 5 | Receiving events from Kafka | partial, learning scope accepted | M | 2, 4 |
+| 6 | Deliverer: lease, workers, per-address limit | partial, learning scope accepted | L | 3, 5 |
+| 7 | Retries, DLQ, breaker | partial, learning scope accepted | L | 6 |
+| 8 | Subscriptions, API and address protection | done for the learning stand | M | 4, fork 3 |
+| 9 | Observability | partial, learning scope accepted | M | 6, 7 |
+| 10 | Kubernetes and CI | done for the learning stand; limitations below | M | 8 |
+| 11 | End-to-end tests and smoke | done for the learning stand; limitations below | M | 10 |
+| 12 | Chaos and load | functional drills done; load criterion open | L | 9, 11 |
+| 13 | Closing the stage: documents | done for the learning stand | S | 12 |
 
-### Задача 1. Контракт вебхука и подпись
+### Task 1. Webhook contract and signature
 
-**Статус:** выполнено. Контракт и golden-файл подписи, проверяемый Go и Python, — в [webhooks-contract.md](webhooks-contract.md).
+**Status:** done. The contract and the golden file of the signature, checked by both Go and Python, are in [webhooks-contract.md](webhooks-contract.md).
 
-**Открытые проверки и ограничения:** ничего в рамках этой задачи; реализация доставки проверяется в задачах 5–8.
+**Open checks and limitations:** none within this task; the implementation of delivery is checked in tasks 5–8.
 
-### Задача 2. Каркас сервиса
+### Task 2. Service skeleton
 
-**Статус:** выполнено. Go-сервис, настройки, корректная остановка, образ и проверки работоспособности описаны в [README сервиса](../src/webhook-service/README.md).
+**Status:** done. The Go service, its settings, graceful shutdown, image and health checks are described in the [service's README](../src/webhook-service/README.md).
 
-**Открытые проверки и ограничения:** ничего в рамках этой задачи.
+**Open checks and limitations:** none within this task.
 
-### Задача 3. Эмулятор получателя `webhook-sink`
+### Task 3. The `webhook-sink` receiver emulator
 
-**Статус:** выполнено. [Получатель](../src/webhook-service/cmd/webhook-sink/README.md) проверяет подпись и предоставляет режимы отказов и задержек.
+**Status:** done. The [receiver](../src/webhook-service/cmd/webhook-sink/README.md) checks the signature and provides failure and delay modes.
 
-**Открытые проверки и ограничения:** ничего в рамках этой задачи; данные sink хранятся в памяти и теряются при перезапуске.
+**Open checks and limitations:** none within this task; the sink keeps its data in memory and loses it on a restart.
 
-### Задача 4. Схема базы `webhooks`
+### Task 4. Schema of the `webhooks` database
 
-**Статус:** выполнено. База, таблицы, миграции и индексы проверяются на выделенном PostgreSQL; настройки — в [README сервиса](../src/webhook-service/README.md).
+**Status:** done. The database, tables, migrations and indexes are checked on a dedicated PostgreSQL; the settings are in the [service's README](../src/webhook-service/README.md).
 
-**Открытые проверки и ограничения:** ничего в рамках этой задачи.
+**Open checks and limitations:** none within this task.
 
-### Задача 5. Приём событий из Kafka
+### Task 5. Receiving events from Kafka
 
-**Статус:** частично выполнено. Обе темы читаются с записью доставки до подтверждения смещения; повтор и ошибка базы проверены автоматическими тестами. На k3d проверена обработка события после остановки потребителя ([отчёт](stage-6-exercises.md#задача-5-обработка-после-остановки-потребителя)). События, обработанные при выключенной или отсутствующей подписке, не восстанавливаются после её включения.
+**Status:** partially done. Both topics are read, with the delivery written before the offset is committed; a repeat and a database error are checked by automated tests. On k3d, processing of an event after the consumer was stopped was checked ([report](stage-6-exercises.md#task-5-processing-after-the-consumer-was-stopped)). Events processed while the subscription was disabled or missing are not restored once it is enabled.
 
-**Открытые проверки и ограничения:** проверить на стенде внезапный отказ именно между записью в PostgreSQL и подтверждением Kafka и убедиться, что повтор не создаёт второй доставки. Принудительное удаление pod под потоком уже проверялось, но этот момент отказа не подтверждён.
+**Open checks and limitations:** on the stand, check a sudden failure exactly between the write to PostgreSQL and the Kafka commit, and make sure that the repeat does not create a second delivery. A forced deletion of the pod under a flow has been checked, but that failure moment is not confirmed.
 
-### Задача 6. Доставщик
+### Task 6. Deliverer
 
-**Статус:** частично выполнено. Реализованы воркеры, аренда, подпись и лимит на URL; тест `Test_A_Hanging_Receiver_Does_Not_Delay_Deliveries_To_The_Others` проверяет зависшего получателя. Проведены функциональное [учение](stage-6-exercises.md#задача-6-зависший-получатель-и-план-выборки) и предварительные нагрузочные замеры.
+**Status:** partially done. Workers, the lease, the signature and the per-URL limit are implemented; the test `Test_A_Hanging_Receiver_Does_Not_Delay_Deliveries_To_The_Others` checks a hanging receiver. A functional [drill](stage-6-exercises.md#task-6-a-hanging-receiver-and-the-select-plan) and preliminary load measurements were carried out.
 
-**Открытые проверки и ограничения:** получить сопоставимый нагрузочный замер влияния медленного получателя на остальных. Исследование глобальной блокировки и нескольких реплик вынесено в отдельную задачу [backlog](backlog.md#14-блокировка-очереди-вебхуков-и-горячий-получатель). Внешняя доставка `captured` проверена в задаче 8.
+**Open checks and limitations:** obtain a comparable load measurement of the effect of a slow receiver on the others. The study of the global lock and several replicas was moved to a separate [backlog](backlog.md#14-the-webhook-queue-lock-and-a-hot-receiver) task. External delivery of `captured` was checked in task 8.
 
-### Задача 7. Повторы, DLQ, breaker
+### Task 7. Retries, DLQ, breaker
 
-**Статус:** частично выполнено. Повторы, `Retry-After`, DLQ, replay и breaker реализованы и проверены тестами; отказ получателя и replay проверены [на k3d](stage-6-exercises.md#задача-7-повторы-dlq-и-breaker). Изоляцию получателя проверяет `Test_Open_Breaker_Of_One_Receiver_Leaves_The_Others_Delivering`.
+**Status:** partially done. Retries, `Retry-After`, the DLQ, replay and the breaker are implemented and covered by tests; a receiver failure and replay were checked [on k3d](stage-6-exercises.md#task-7-retries-dlq-and-breaker). Receiver isolation is checked by `Test_Open_Breaker_Of_One_Receiver_Leaves_The_Others_Delivering`.
 
-**Открытые проверки и ограничения:** стендовое учение использовало сокращённые интервалы; полное расписание проверено тестами, а не ожиданием всего окна на стенде.
+**Open checks and limitations:** the drill on the stand used shortened intervals; the full schedule is checked by tests, not by waiting for the whole window on the stand.
 
-### Задача 8. Подписки, API и защита адреса
+### Task 8. Subscriptions, API and address protection
 
-**Статус:** выполнено для учебного стенда. API, проверка адресов и доставка на sink проверены [на k3d](stage-6-exercises.md#задача-8-подписка-через-api-и-доставка-на-sink). Тест `Test_Subscription_Secret_And_Signature_Are_Not_Logged` проверяет секрет и подпись в конкретных сценариях отказа; повторный GET секрет не возвращает. Публичным получателям требуется HTTPS; точные исключения задаются администратором.
+**Status:** done for the learning stand. The API, the address check and delivery to the sink were checked [on k3d](stage-6-exercises.md#task-8-subscription-through-the-api-and-delivery-to-the-sink). The test `Test_Subscription_Secret_And_Signature_Are_Not_Logged` checks the secret and the signature in specific failure scenarios; a repeated GET does not return the secret. Public receivers must use HTTPS; exact exceptions are set by the administrator.
 
-**Проверено:** три подписанных события `captured` доставлены через отдельные внешние HTTPS-туннели ([отчёт](stage-6-exercises.md#внешний-https-получатель)). Прежний ответ 400 не повторился; его причина неизвестна, безопасная диагностика развёрнута. Внешняя доставка остальных исходов отдельно не проверялась.
+**Checked:** three signed `captured` events were delivered through separate external HTTPS tunnels ([report](stage-6-exercises.md#external-https-receiver)). The earlier 400 response did not happen again; its cause is unknown, and safe diagnostics are deployed. External delivery of the other outcomes was not checked separately.
 
-### Задача 9. Наблюдаемость
+### Task 9. Observability
 
-**Статус:** частично выполнено. Метрики, дашборд и алерты добавлены; сбор, накопление очереди и срабатывание алерта просрочки проверены [на стенде](observability.md#вебхуки).
+**Status:** partially done. Metrics, a dashboard and alerts were added; collection, queue build-up and firing of the overdue alert were checked [on the stand](observability.md#webhooks).
 
-**Открытые проверки и ограничения:** повторно сверять остальные правила и дашборд при изменениях; локальные тесты не подтверждают текущий сбор метрик на стенде.
+**Open checks and limitations:** recheck the other rules and the dashboard when they change; local tests do not confirm the current metric collection on the stand.
 
-### Задача 10. Kubernetes и CI
+### Task 10. Kubernetes and CI
 
-**Статус:** выполнено для учебного стенда. Сервис и sink развёрнуты; тесты и сборка образов подключены к Backend CI. Для сервиса добавлена отдельная проба готовности.
+**Status:** done for the learning stand. The service and the sink are deployed; the tests and image builds are connected to Backend CI. A separate readiness probe was added for the service.
 
-**Проверено:** в изолированном экземпляре с недоступной Kafka `/healthz` вернул 200, `/readyz` — 503; подпись проверена для конкретного digest из [отчёта](stage-6-exercises.md). Динамическое восстановление готовности и полная проверка сетевых политик отдельно не подтверждены; подписи будущих образов следует проверять отдельно.
+**Checked:** in an isolated instance with Kafka unavailable, `/healthz` returned 200 and `/readyz` returned 503; the signature was verified for the specific digest from the [report](stage-6-exercises.md). Dynamic recovery of readiness and a full check of the network policies are not confirmed separately; the signatures of future images must be verified separately.
 
-### Задача 11. Сквозные тесты и smoke
+### Task 11. End-to-end tests and smoke
 
-**Статус:** выполнено для учебного стенда. Go-тест проверяет три типа событий после публикации в Kafka. Обновлённый полный smoke на k3d прошёл: `captured`, `declined` и `voided`, подписи на внутреннем sink, решение банка и проверка Ledger; стенд восстановлен. [Результат и ограничения](stage-6-exercises.md#задача-11-smoke-и-итоговые-статусы).
+**Status:** done for the learning stand. A Go test checks the three event types after they are published to Kafka. The updated full smoke on k3d passed: `captured`, `declined` and `voided`, the signatures on the internal sink, the bank's decision and the Ledger check; the stand was restored. [Result and limitations](stage-6-exercises.md#task-11-smoke-and-final-statuses).
 
-**Остаётся вне учебного объёма:** отдельно подтвердить запуск Go-теста с Kafka и PostgreSQL на стенде. Внешняя доставка `captured` проверена в задаче 8.
+**Left outside the learning scope:** separately confirm a run of the Go test with Kafka and PostgreSQL on the stand. External delivery of `captured` was checked in task 8.
 
-### Задача 12. Хаос и нагрузка
+### Task 12. Chaos and load
 
-**Статус:** частично выполнено. Проведены [функциональные учения](stage-6-exercises.md#задача-12-учения-на-отказах-и-предварительная-нагрузка) и предварительные нагрузочные серии; они не подтверждают целевой нагрузочный критерий. В учениях не наблюдалось фактических дублей, отказ одного брокера не означал полной недоступности Kafka.
+**Status:** partially done. [Functional drills](stage-6-exercises.md#task-12-failure-drills-and-preliminary-load) and preliminary load series were carried out; they do not confirm the target load criterion. No actual duplicates were observed in the drills, and the failure of one broker did not mean total unavailability of Kafka.
 
-**Открытые проверки и ограничения:** отдельно проверить полную недоступность Kafka и фактически полученный повтор с тем же `Webhook-Id`. Выполнить согласованный нагрузочный профиль, включая горячего получателя и сравнение приёма платежей до и после включения сервиса. Зафиксировать медиану p99 и доли 202/429 относительно порога этапа 3, команды, условия и ограничения.
+**Open checks and limitations:** separately check total unavailability of Kafka and an actually received repeat with the same `Webhook-Id`. Run the agreed load profile, including a hot receiver and a comparison of payment intake before and after the service is enabled. Record the median p99 and the shares of 202/429 against the stage 3 threshold, the commands, the conditions and the limitations.
 
-### Задача 13. Закрытие этапа
+### Task 13. Closing the stage
 
-**Статус:** выполнено для учебного стенда. Результаты и ограничения сведены ниже; решение принято в [decisions.md](decisions.md), дальнейшие проверки — в [backlog.md](backlog.md).
+**Status:** done for the learning stand. The results and limitations are summarized below; the decision is recorded in [decisions.md](decisions.md), and further checks are in [backlog.md](backlog.md).
 
-## Порядок работ
+## Order of work
 
-Учебный объём завершён. Открытые проверки задач 5–12 остаются отдельными задачами и не считаются выполненными по статусу этапа.
+The learning scope is complete. The open checks of tasks 5–12 remain separate tasks and are not considered done because of the stage status.
 
-### Сверка оставшихся критериев
+### Reconciliation of the remaining criteria
 
-| Задача | Подтверждение | Что остаётся открытым |
+| Task | Confirmation | What remains open |
 |---|---|---|
-| 5 | `TestKafkaPostgresRedelivery`, остановка потребителя на k3d и авария тестового процесса после `inbox.Store` в изолированных Kafka и PostgreSQL на k3d | Повтор подтвердил то же смещение и один `Webhook-Id`; авария самого работающего `webhook-service` и его пакетного цикла в этой точке не наблюдалась. |
-| 6 | Тест зависшего получателя, `EXPLAIN ANALYZE` и короткий замер на хвосте 100 000 записей | p99 пробного ожидания блокировки превысил предварительные 50 мс; полноценный профиль и стоимость блокировки между Pod не подтверждены. |
-| 7 | `TestRetryScheduleAndRetryAfter`, тест breaker и проверка DLQ/replay на k3d | Стендовое учение использовало сокращённые интервалы; полное окно не ожидалось на стенде. |
-| 8 | API и защита адреса; три внешние HTTPS-доставки `captured` | Причина прежнего 400 неизвестна; внешняя доставка остальных исходов отдельно не проверялась. |
-| 9 | `alerts.test.yaml`, сбор метрик и учение с просрочкой | Сверить оставшиеся правила и дашборд с критериями; не считать локальные тесты проверкой текущего сбора на стенде. |
-| 10 | Выкатка, подпись указанного в отчёте digest и `/readyz` 503 при недоступной Kafka в изолированном экземпляре | Динамическое восстановление и полная проверка сетевых политик отдельно не подтверждены; будущие образы проверяются отдельно. |
-| 11 | Полный smoke на внутреннем sink и три внешние доставки `captured` | Отдельный стендовый Go-тест и внешняя доставка остальных исходов не подтверждены. |
-| 12 | Малые серии и учения: недоступный sink, принудительное удаление pod и одного брокера | Целевые нагрузочные критерии, полная недоступность Kafka и фактически полученный дубль не подтверждены. |
+| 5 | `TestKafkaPostgresRedelivery`, stopping the consumer on k3d, and a crash of a test process after `inbox.Store` in isolated Kafka and PostgreSQL on k3d | The repeat confirmed the same offset and a single `Webhook-Id`; a crash of the running `webhook-service` itself and of its batch loop at this point was not observed. |
+| 6 | The hanging receiver test, `EXPLAIN ANALYZE` and a short measurement on a tail of 100,000 records | The p99 of the sampled lock wait exceeded the preliminary 50 ms; a full profile and the cost of the lock between Pods are not confirmed. |
+| 7 | `TestRetryScheduleAndRetryAfter`, the breaker test and the DLQ/replay check on k3d | The drill on the stand used shortened intervals; the full window was not waited out on the stand. |
+| 8 | The API and address protection; three external HTTPS deliveries of `captured` | The cause of the earlier 400 is unknown; external delivery of the other outcomes was not checked separately. |
+| 9 | `alerts.test.yaml`, metric collection and the drill with an overdue delivery | Check the remaining rules and the dashboard against the criteria; do not treat local tests as a check of the current collection on the stand. |
+| 10 | The rollout, the signature of the digest given in the report, and a `/readyz` 503 with Kafka unavailable in an isolated instance | Dynamic recovery and a full check of the network policies are not confirmed separately; future images are verified separately. |
+| 11 | The full smoke on the internal sink and three external deliveries of `captured` | A separate Go test on the stand and external delivery of the other outcomes are not confirmed. |
+| 12 | Small series and drills: an unavailable sink, forced deletion of a pod and of one broker | The target load criteria, total unavailability of Kafka and an actually received duplicate are not confirmed. |
 
-**Решение:** функциональные проверки приняты как достаточные для завершения этапа на учебном стенде. Неподтверждённые нагрузочные и отказные проверки вынесены в [backlog](backlog.md#вебхуки-открытые-проверки-этапа-6); перенос не означает выполнения исходных критериев.
+**Decision:** the functional checks are accepted as sufficient to complete the stage on the learning stand. The unconfirmed load and failure checks were moved to the [backlog](backlog.md#webhooks-open-checks-of-stage-6); moving them does not mean that the original criteria are met.
 
-## Исходные критерии готовности этапа
+## Original definition of done for the stage
 
-Это исходные цели, а не утверждение об их полном выполнении; фактический объём и открытые проверки приведены в сверке выше.
+These are the original goals, not a claim that they are fully met; the actual scope and the open checks are given in the reconciliation above.
 
-- Платёж с любым итоговым статусом доставляется получателю с верной подписью; при падении сервиса или получателя доставка не теряется и не выполняется без повторов дольше окна расписания.
-- Один медленный или упавший получатель не меняет время доставки остальным продавцам (замер до и после).
-- Включение сервиса не ухудшает приём платежей сверх порога этапа 3 (замер до и после).
-- `dead` видно через API и возвращается в очередь командой replay.
-- Адрес продавца нельзя направить на внутренние адреса кластера (тесты).
-- Образ проходит CI, подписан, под соответствует Pod Security restricted, сетевые политики пускают только нужное.
-- Есть дашборд и алерты на возраст очереди, рост `dead` и лаг группы.
+- A payment with any final status is delivered to the receiver with a valid signature; if the service or the receiver goes down, the delivery is not lost and does not stay without retries for longer than the schedule window.
+- One slow or dead receiver does not change the delivery time for other merchants (measured before and after).
+- Enabling the service does not degrade payment intake beyond the stage 3 threshold (measured before and after).
+- `dead` is visible through the API and returns to the queue with the replay command.
+- A merchant's address cannot be pointed at internal cluster addresses (tests).
+- The image passes CI and is signed, the pod complies with Pod Security restricted, and the network policies let through only what is needed.
+- There is a dashboard, and alerts on the queue age, the growth of `dead` and the group lag.
 
-## Риски
+## Risks
 
-- **Retention Kafka на стенде — 1 час.** Если сервис лежит дольше, события удалятся непрочитанными, и вебхуки по ним не уйдут никогда. Смягчение: алерт на лаг группы; следующий шаг — восстановление доставок из PostgreSQL по образцу `--backfill` истории (в backlog, не в этап).
-- **Процессор ноутбука.** Ещё один потребитель двух тем и исходящие запросы. Замеры с матрицей могут не поместиться; смотрите задачу 12.
-- **Блокировка очереди медленным получателем.** Главный технический риск; закрывается лимитом на адрес и breaker (задачи 6–7), проверяется замером.
-- **Клиент Kafka на Go.** Новая зависимость, новые умолчания. Проверяются опытом (задача 5), а не по документации.
-- **SSRF.** Закрывается в задаче 8; без неё сервис в кластере становится средством обращения к внутренним адресам.
-- **Дубли у получателя.** Это свойство at-least-once: контракт требует идемпотентной обработки по `Webhook-Id`, `webhook-sink` считает дубли, чтобы это было видно.
+- **Kafka retention on the stand is 1 hour.** If the service is down for longer, events will be deleted unread, and their webhooks will never be sent. Mitigation: an alert on the group lag; the next step is restoring deliveries from PostgreSQL on the model of the history's `--backfill` (in the backlog, not in the stage).
+- **The laptop's processor.** One more consumer of two topics, plus outgoing requests. The matrix measurements may not fit; see task 12.
+- **A slow receiver blocking the queue.** The main technical risk; it is covered by the per-address limit and the breaker (tasks 6–7) and checked by a measurement.
+- **The Kafka client in Go.** A new dependency, new defaults. They are verified by experiment (task 5), not from the documentation.
+- **SSRF.** Covered in task 8; without it, a service in the cluster becomes a means of reaching internal addresses.
+- **Duplicates at the receiver.** This is a property of at-least-once: the contract requires idempotent processing by `Webhook-Id`, and `webhook-sink` counts duplicates so that they are visible.
 
-## Не входит в этап
+## Not included in the stage
 
-Несколько адресов на продавца, фильтр по типам событий, ротация секрета, интерфейс управления подписками во фронтенде, аутентификация API, mTLS к получателю, повторная выдача событий за прошлое. Всё это записывается в [backlog.md](backlog.md) при закрытии этапа.
+Several addresses per merchant, a filter by event type, secret rotation, a subscription management UI in the frontend, API authentication, mTLS to the receiver, re-issuing past events. All of this is recorded in [backlog.md](backlog.md) when the stage is closed.

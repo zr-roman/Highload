@@ -1,12 +1,14 @@
-# Эмулятор банка (Go)
+# Bank emulator (Go)
 
-Банк-эквайер, к которому Payments.Api будет обращаться по сети вместо `FakeAcquirer` внутри процесса. Эмулятор отвечает с задержкой и умеет сбоить с заданной частотой: на нём Payments.Api отрабатывает таймауты, ретраи, circuit breaker и восстановление платежей, ответ по которым не дошёл.
+**English** | [Русский](README.ru.md)
 
-Только стандартная библиотека Go 1.24: `net/http` с маршрутами по методу и пути, `log/slog`, `context`.
+An acquiring bank that Payments.Api will call over the network instead of the in-process `FakeAcquirer`. The emulator answers with a delay and can fail at a given rate: Payments.Api uses it to exercise timeouts, retries, the circuit breaker and recovery of payments whose answer never arrived.
+
+Only the standard library of Go 1.24: `net/http` with routes by method and path, `log/slog`, `context`.
 
 ## API
 
-**`POST /v1/authorizations`** — решение по платежу.
+**`POST /v1/authorizations`**: a decision on a payment.
 
 ```json
 {"paymentId": "0192f0c8-0000-7000-8000-000000000001", "merchantId": 42, "amount": 150000, "currency": "RUB"}
@@ -16,83 +18,83 @@
 {"paymentId": "0192f0c8-0000-7000-8000-000000000001", "status": "approved", "authorizationCode": "798041", "decidedAt": "2026-10-21T20:09:32.287Z"}
 ```
 
-`status` — `approved`, `declined` или `voided`; код авторизации есть только у одобренных. Сумма — в копейках.
+`status` is `approved`, `declined` or `voided`; only approved ones have an authorization code. The amount is in kopecks.
 
-**`GET /v1/authorizations/{paymentId}`** — уже принятое решение: 200 с тем же JSON или 404, если решения нет. По нему клиент узнаёт исход платежа, ответ на который до него не дошёл.
+**`GET /v1/authorizations/{paymentId}`**: a decision already made: 200 with the same JSON, or 404 if there is no decision. The client uses it to learn the outcome of a payment whose answer did not reach it.
 
-**`POST /v1/authorizations/{paymentId}/void`** — отмена одобренной авторизации: банк снимает холд с денег покупателя. Тела нет. Payments.Api вызывает её, когда антифрод отклонил платёж уже после банка (сага этапа 4).
+**`POST /v1/authorizations/{paymentId}/void`**: cancels an approved authorization: the bank releases the hold on the buyer's money. There is no body. Payments.Api calls it when the antifraud refused a payment after the bank (the stage 4 saga).
 
 ```json
 {"paymentId": "0192f0c8-0000-7000-8000-000000000001", "status": "voided", "authorizationCode": "798041", "decidedAt": "2026-10-21T20:09:32.287Z", "voidedAt": "2026-10-21T20:09:32.401Z"}
 ```
 
-| Решение в банке | Ответ |
+| Decision at the bank | Response |
 |---|---|
-| approved | 200, статус становится `voided`, появляется `voidedAt`; код и `decidedAt` остаются |
-| voided | 200, тот же ответ, что в первый раз, с тем же `voidedAt` |
-| declined | 409: отменять нечего |
-| нет решения | 200: отмена записана, `voidedAt` есть, кода авторизации нет. Авторизация, которая придёт позже, получит `voided`, а не одобрение |
+| approved | 200, the status becomes `voided` and `voidedAt` appears; the code and `decidedAt` stay |
+| voided | 200, the same response as the first time, with the same `voidedAt` |
+| declined | 409: there is nothing to cancel |
+| no decision | 200: the cancellation is recorded, with a `voidedAt` and no authorization code. An authorization that arrives later will get `voided`, not an approval |
 
-После отмены `GET` и повторная авторизация с тем же `paymentId` возвращают `voided`: снова одобрить платёж повтор не может.
+After a cancellation, `GET` and a repeated authorization with the same `paymentId` return `voided`: a retry cannot approve the payment again.
 
-**`GET /healthz`** — 200 и `ok`.
+**`GET /healthz`**: 200 and `ok`.
 
-| Код | Когда |
+| Code | When |
 |---|---|
-| 200 | решение принято сейчас или раньше |
-| 400 | не JSON или неверные поля: пустой `paymentId`, `merchantId` или `amount` ≤ 0, `currency` не из трёх символов |
-| 404 | `GET`: решения по этому платежу нет |
-| 409 | авторизация: этот `paymentId` уже приходил с другими полями; void: платёж отклонён |
-| 500 | имитация сбоя до решения или до отмены |
+| 200 | the decision was made now or earlier |
+| 400 | not JSON or invalid fields: an empty `paymentId`, `merchantId` or `amount` ≤ 0, a `currency` that is not three characters |
+| 404 | `GET`: there is no decision for this payment |
+| 409 | authorization: this `paymentId` has already arrived with different fields; void: the payment is declined |
+| 500 | a simulated failure before the decision or before the cancellation |
 
-## Поведение
+## Behaviour
 
-**Идемпотентность по `paymentId`.** Повторный запрос с тем же `paymentId` получает то же решение, поэтому клиенту безопасно повторять запросы. Тот же `paymentId` с другими полями — ошибка клиента, 409; сохранённое решение при этом не меняется. Проверка, решение и запись выполняются под одним мьютексом, так что два одновременных запроса с одним `paymentId` получают одно решение.
+**Idempotency by `paymentId`.** A repeated request with the same `paymentId` gets the same decision, so the client can safely retry requests. The same `paymentId` with different fields is a client error, 409; the stored decision does not change. The check, the decision and the write happen under a single mutex, so two simultaneous requests with one `paymentId` get one decision.
 
-**Три вида сбоев — три разных случая для клиента:**
+**Three kinds of failure are three different cases for the client:**
 
-| Сбой | Что происходит | Что видит `GET` потом | Что делать клиенту |
+| Failure | What happens | What `GET` sees afterwards | What the client should do |
 |---|---|---|---|
-| Ошибка до решения (`BANK_ERROR_PERCENT`) | 500 сразу, решения нет | 404 | повторить запрос |
-| Поздний ответ (`BANK_SLOW_PERCENT`) | решение принято и сохранено, ответ задерживается на `BANK_SLOW_MS` | 200 с решением | не списывать второй раз: повтор с тем же `paymentId` вернёт сохранённое решение |
-| Клиент ушёл во время обработки | банк прекращает работу над запросом и ничего не решает | 404 | повторить запрос |
+| An error before the decision (`BANK_ERROR_PERCENT`) | 500 at once, no decision | 404 | retry the request |
+| A late answer (`BANK_SLOW_PERCENT`) | the decision is made and stored, the response is delayed by `BANK_SLOW_MS` | 200 with the decision | do not charge a second time: a retry with the same `paymentId` returns the stored decision |
+| The client left during processing | the bank stops working on the request and decides nothing | 404 | retry the request |
 
-Поздний ответ — самый опасный случай: клиент получил таймаут и не знает исхода. Без идемпотентности банка повтор превратился бы в двойное списание.
+A late answer is the most dangerous case: the client got a timeout and does not know the outcome. Without the bank's idempotency, a retry would turn into a double charge.
 
-**Сбои у отмены — те же.** `BANK_ERROR_PERCENT`, `BANK_ERROR_MERCHANT`, задержка обработки и `BANK_SLOW_PERCENT` действуют и на void: 500 до отмены ничего не отменяет, ушедший клиент — тоже, а поздний ответ приходит, когда отмена уже записана. Продавца отмены банк берёт из сохранённого запроса авторизации. Повторять void безопасно: отмена идемпотентна.
+**Failures of a cancellation are the same.** `BANK_ERROR_PERCENT`, `BANK_ERROR_MERCHANT`, the processing delay and `BANK_SLOW_PERCENT` also apply to a void: a 500 before the cancellation cancels nothing, and neither does a client that left, while a late answer arrives when the cancellation has already been recorded. The bank takes the merchant of the cancellation from the stored authorization request. Repeating a void is safe: the cancellation is idempotent.
 
-**Упрощение: void после списания не моделируется.** В настоящем банке отменить можно только авторизацию, деньги по которой ещё не списаны; после списания нужен возврат (refund). У эмулятора списания нет: captured — статус только в Payments.Api.
+**A simplification: a void after the capture is not modelled.** At a real bank only an authorization whose money has not been captured yet can be cancelled; after a capture a refund is needed. The emulator has no capture: captured is a status only in Payments.Api.
 
-**Решения хранятся в памяти.** После перезапуска эмулятор их забывает, отмены тоже: авторизация, которая придёт после перезапуска, может быть одобрена, даже если платёж до него отменили. Настоящий банк должен хранить отмену устойчиво, см. [ограничения](../../docs/limitations.md).
+**Decisions are kept in memory.** After a restart the emulator forgets them, and cancellations as well: an authorization that arrives after a restart may be approved even if the payment was cancelled before it. A real bank must store the cancellation durably, see [limitations](../../docs/limitations.md).
 
-**Сбой у одного продавца** (`BANK_ERROR_MERCHANT`). Банк отвечает 500 на каждую авторизацию и отмену этого продавца, остальных обслуживает как обычно. Для клиента это та же ошибка до решения, только повтор не поможет, пока сбой не кончится. На нём проверяется, что отказы одного продавца не открывают circuit breaker Payments.Api для всех (этап 3, шаг 6).
+**A failure for one merchant** (`BANK_ERROR_MERCHANT`). The bank answers 500 to every authorization and cancellation of this merchant and serves the others as usual. For the client this is the same error before the decision, except that a retry will not help until the failure is over. It is used to check that failures of one merchant do not open the Payments.Api circuit breaker for everyone (stage 3, step 6).
 
-**Детерминированный отказ для теста** (`BANK_DECLINE_MERCHANTS`). Банк всегда отклоняет авторизации продавцов из диапазона, не бросая монетку `BANK_DECLINE_PERCENT`. Отменять такую авторизацию нечего: void получает 409, как у любого отклонённого платежа. В k3d диапазон `9800000000-9899999999` закреплён за smoke: каждый прогон берёт нового продавца из него, чтобы API подписок выдал новый секрет. Остальные продавцы обслуживаются с прежней случайной долей отказов.
+**A deterministic refusal for a test** (`BANK_DECLINE_MERCHANTS`). The bank always declines authorizations of merchants in the range, without tossing the `BANK_DECLINE_PERCENT` coin. There is nothing to cancel in such an authorization: a void gets a 409, like any declined payment. In k3d the range `9800000000-9899999999` is reserved for the smoke test: every run takes a new merchant from it so that the subscription API issues a new secret. The other merchants are served with the same random share of refusals as before.
 
-## Настройки
+## Settings
 
-Переменные окружения; неверное значение — ошибка при старте.
+Environment variables; an invalid value is an error at startup.
 
-| Переменная | По умолчанию | Что делает |
+| Variable | Default | What it does |
 |---|---|---|
-| `BANK_ADDR` | `:5300` | адрес и порт |
-| `BANK_LATENCY_MS` | 50 | время обработки платежа |
-| `BANK_JITTER_MS` | 20 | к нему добавляется случайная часть до стольких миллисекунд |
-| `BANK_DECLINE_PERCENT` | 2 | доля отклонённых платежей |
-| `BANK_ERROR_PERCENT` | 0 | доля ответов 500 до решения или отмены |
-| `BANK_SLOW_PERCENT` | 0 | доля поздних ответов, у авторизации и у отмены |
-| `BANK_SLOW_MS` | 5000 | на сколько задерживается поздний ответ |
-| `BANK_ERROR_MERCHANT` | 0 | продавец, каждая авторизация и отмена которого получает 500; 0 — такого нет |
-| `BANK_DECLINE_MERCHANTS` | пусто | диапазон продавцов `FROM-TO` (включительно), которых банк всегда отклоняет; пусто — такого нет. Тестовая настройка smoke: даёт детерминированный `declined` на новом продавце для собственной подписки |
+| `BANK_ADDR` | `:5300` | address and port |
+| `BANK_LATENCY_MS` | 50 | payment processing time |
+| `BANK_JITTER_MS` | 20 | a random part of up to this many milliseconds is added to it |
+| `BANK_DECLINE_PERCENT` | 2 | share of declined payments |
+| `BANK_ERROR_PERCENT` | 0 | share of 500 responses before the decision or the cancellation |
+| `BANK_SLOW_PERCENT` | 0 | share of late answers, for both an authorization and a cancellation |
+| `BANK_SLOW_MS` | 5000 | how long a late answer is delayed |
+| `BANK_ERROR_MERCHANT` | 0 | the merchant whose every authorization and cancellation gets a 500; 0 means there is none |
+| `BANK_DECLINE_MERCHANTS` | empty | the merchant range `FROM-TO` (inclusive) that the bank always declines; empty means there is none. A test setting for the smoke: it gives a deterministic `declined` on a new merchant for its own subscription |
 
-## Запуск
+## Running
 
 ```powershell
 cd src\bank-emulator
 go run .
 ```
 
-Во втором окне:
+In a second window:
 
 ```powershell
 $body = '{"paymentId":"0192f0c8-0000-7000-8000-000000000001","merchantId":42,"amount":150000,"currency":"RUB"}'
@@ -100,7 +102,7 @@ Invoke-RestMethod -Method Post -Uri http://localhost:5300/v1/authorizations -Con
 Invoke-RestMethod http://localhost:5300/v1/authorizations/0192f0c8-0000-7000-8000-000000000001
 ```
 
-Ненадёжный банк: 10 % отказов и 5 % поздних ответов.
+An unreliable bank: 10% failures and 5% late answers.
 
 ```powershell
 $env:BANK_ERROR_PERCENT = "10"
@@ -108,17 +110,17 @@ $env:BANK_SLOW_PERCENT = "5"
 go run .
 ```
 
-Ctrl+C останавливает сервер аккуратно: он перестаёт принимать соединения и дожидается запросов в работе.
+Ctrl+C stops the server gracefully: it stops accepting connections and waits for the requests in progress.
 
-## Тесты
+## Tests
 
 ```powershell
 go test ./...
 go vet ./...
 ```
 
-- `bank_test.go` — логика банка: одобрение и отказ, повтор, конфликт, `Get`, одно решение на конкурентные запросы, вероятности и задержка; отмена — четыре исхода, в том числе по неизвестному платежу, опоздавшая авторизация после неё, окончательный отказ, `Get` и повторная авторизация после неё, одна отмена на конкурентные запросы. Случайность в тестах подменяется фиксированным значением.
-- `handlers_test.go` — HTTP через `httptest`: коды ответов и валидация, а главное — три вида сбоев и сбой у одного продавца. Тесты проверяют, что после ошибки и после ушедшего клиента решения нет, а при позднем ответе решение уже видно через `GET`, пока сам ответ ещё не пришёл. Те же проверки — для отмены, плюс 200 и 409.
-- `config_test.go` — значения по умолчанию, чтение переменных окружения, отказ на неверных значениях.
+- `bank_test.go`: the bank's logic: approval and refusal, a repeat, a conflict, `Get`, one decision for concurrent requests, probabilities and delay; for a cancellation, four outcomes including an unknown payment, a late authorization after it, a final refusal, `Get` and a repeated authorization after it, one cancellation for concurrent requests. Randomness is replaced with a fixed value in the tests.
+- `handlers_test.go`: HTTP through `httptest`: response codes and validation, and above all the three kinds of failure and a failure for one merchant. The tests check that there is no decision after an error or after a client that left, and that with a late answer the decision is already visible through `GET` while the answer itself has not arrived yet. The same checks for a cancellation, plus 200 and 409.
+- `config_test.go`: default values, reading environment variables, refusing invalid values.
 
-`go test -race ./...` дополнительно ищет гонки данных; на Windows ему нужен компилятор C (gcc).
+`go test -race ./...` additionally looks for data races; on Windows it needs a C compiler (gcc).

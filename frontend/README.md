@@ -1,12 +1,14 @@
-# React-фронтенд платёжной платформы
+# React frontend of the payments platform
 
-Интерфейс на React и TypeScript для ручной проверки сценариев первой версии. Состав и поведение сценариев описаны в [`docs/frontend-scope.md`](../docs/frontend-scope.md).
+**English** | [Русский](README.ru.md)
 
-## Требования
+A React and TypeScript UI for manually checking the scenarios of the first version. The scenarios and their behaviour are described in [`docs/frontend-scope.md`](../docs/frontend-scope.md).
 
-- Node.js и npm.
+## Requirements
 
-## Локальный запуск (PowerShell)
+- Node.js and npm.
+
+## Running locally (PowerShell)
 
 ```powershell
 Copy-Item .env.example .env.local
@@ -14,11 +16,11 @@ npm ci
 npm run dev
 ```
 
-Vite выведет адрес локального dev-сервера на порту 5173. По умолчанию Vite проксирует `/payments`, `/balances` и `/history` через Traefik на `VITE_API_PROXY_TARGET` (`http://localhost:8080`), чтобы локальная разработка не зависела от CORS-настроек уже запущенных API. Если нужно обращаться к API из браузера напрямую, заполните `VITE_PAYMENTS_API_URL`, `VITE_LEDGER_API_URL` и `VITE_HISTORY_API_URL` адресами соответствующих входных точек. Для истории адрес должен принимать путь `/history/merchants/...`, как Traefik на стенде, и разрешать origin фронтенда в CORS. Файл `.env.local` не добавляется в Git.
+Vite prints the address of the local dev server on port 5173. By default Vite proxies `/payments`, `/balances` and `/history` through Traefik to `VITE_API_PROXY_TARGET` (`http://localhost:8080`), so that local development does not depend on the CORS settings of APIs that are already running. If you need to call the API from the browser directly, fill in `VITE_PAYMENTS_API_URL`, `VITE_LEDGER_API_URL` and `VITE_HISTORY_API_URL` with the addresses of the corresponding entry points. For the history, the address must accept the path `/history/merchants/...`, like Traefik on the stand, and allow the frontend's origin in CORS. The `.env.local` file is not added to Git.
 
-Панель «История платежей» показывает завершённые платежи продавца из History.Service. Можно задать статус и период создания, затем перейти к следующей странице. Дата начала включается в интервал, дата окончания исключается. Даты вводятся по местному времени браузера и преобразуются в UTC. После завершения новый платёж появляется в истории по мере обработки события Kafka.
+The "История платежей" (Payment history) panel shows a merchant's finished payments from History.Service. You can set the status and the creation period and then go to the next page. The start date is included in the interval, the end date is excluded. Dates are entered in the browser's local time and converted to UTC. After it finishes, a new payment appears in the history once the Kafka event has been processed.
 
-## Production-сборка
+## Production build
 
 ```powershell
 npm ci
@@ -26,15 +28,15 @@ npm run build
 npm run preview
 ```
 
-Сборка создаётся в `dist/`. Значения `VITE_*` подставляются во время сборки; секреты в них хранить нельзя.
+The build is created in `dist/`. The `VITE_*` values are substituted at build time; they must not hold secrets.
 
-## Сквозной тест в pull request
+## End-to-end test in a pull request
 
-При открытии, повторном открытии и обновлении любого PR Frontend CI запускает Chromium на временном стенде Docker Compose внутри GitHub Actions. Стенд собирает React, Payments API, Ledger и эмулятор банка из версии PR. PostgreSQL, Kafka и Redis получают отдельные данные для каждого запуска.
+When any PR is opened, reopened or updated, Frontend CI starts Chromium on a temporary Docker Compose stand inside GitHub Actions. The stand builds React, the Payments API, the Ledger and the bank emulator from the PR version. PostgreSQL, Kafka and Redis get separate data for every run.
 
-Playwright создаёт платёж на 10 ₽, находит его по UUID и проверяет зачисление суммы за вычетом комиссии. Результат входит в обязательную для успешного `Frontend checks` проверку `Browser end-to-end test`. При ошибке доступны логи контейнеров в этой задаче. После прогона CI удаляет стенд вместе с томами.
+Playwright creates a payment of 10 ₽, finds it by UUID and checks that the amount minus the fee was credited. The result is part of the `Browser end-to-end test` check, which is required for `Frontend checks` to succeed. On an error, the container logs are available in this job. After the run CI deletes the stand together with its volumes.
 
-Чтобы повторить этот прогон из корня проекта в PowerShell с запущенным Docker Desktop:
+To repeat this run from the project root in PowerShell with Docker Desktop running:
 
 ```powershell
 docker compose -f frontend/e2e/compose.yaml up --build --wait --wait-timeout 240
@@ -50,9 +52,9 @@ cd ..
 docker compose -f frontend/e2e/compose.yaml down --volumes --remove-orphans
 ```
 
-## Ручной запуск на стенде Kubernetes
+## Running by hand on the Kubernetes stand
 
-Сквозной тест отправляет настоящий платёж и запрашивает баланс в указанном стенде. Он создаёт данные в его базах, поэтому запускайте его только против тестового кластера, не против рабочего или общего демонстрационного стенда.
+The end-to-end test sends a real payment and requests a balance on the specified stand. It creates data in the stand's databases, so run it only against a test cluster, not against a working stand or a shared demo stand.
 
 ```powershell
 npx playwright install chromium
@@ -61,6 +63,6 @@ npm run test:e2e
 Remove-Item Env:E2E_BASE_URL
 ```
 
-Для ручной проверки уже развёрнутой версии через GitHub Actions укажите доступный раннеру адрес тестового стенда в поле `e2e_base_url` в `Frontend CI` → `Run workflow`.
+To check an already deployed version by hand through GitHub Actions, put an address of the test stand that the runner can reach into the `e2e_base_url` field in `Frontend CI` → `Run workflow`.
 
-Docker-образ собирается из корня репозитория командой `docker build -t frontend:dev -f frontend/Dockerfile .`. В Kubernetes его обслуживают две реплики непривилегированного NGINX; Traefik направляет `/` на React, а `/payments` и `/balances` — на API. Весь стенд доступен по `http://localhost:8080`, браузер обращается к UI и API на одном origin, поэтому отдельное правило CORS для этого сценария не требуется. В CI образ публикуется в `ghcr.io/zr-roman/frontend:<коммит>`, а Argo CD выкатывает его после обновления тега в Kustomize.
+The Docker image is built from the repository root with `docker build -t frontend:dev -f frontend/Dockerfile .`. In Kubernetes it is served by two replicas of an unprivileged NGINX; Traefik routes `/` to React, and `/payments` and `/balances` to the API. The whole stand is available at `http://localhost:8080`, and the browser reaches the UI and the API on one origin, so this scenario needs no separate CORS rule. In CI the image is published to `ghcr.io/zr-roman/frontend:<commit>`, and Argo CD rolls it out after the tag is updated in Kustomize.

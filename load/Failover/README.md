@@ -1,29 +1,31 @@
-# Failover — учение при отказе ноды
+# Failover: a node failure drill
 
-Failover проводит учение на Kubernetes-стенде `k3d-highload`: подготавливает размещение компонентов, запускает поток тестовых платежей, выводит агентскую ноду из работы и наблюдает за восстановлением платформы. После нагрузки он проверяет состояние Kafka, outbox, Ledger и сохранность подтверждённых платежей, затем создаёт отчёт.
+**English** | [Русский](README.ru.md)
 
-Инструмент предназначен для **отдельного учебного стенда**, а не для рабочей платёжной системы. Он создаёт платежи и проводки, переносит поды и может переключить основной PostgreSQL. Эти записи и изменения размещения сохраняются после учения. Отчёт показывает результаты конкретного прогона и не доказывает отсутствие потерь во всех возможных отказах. Проверка потерь сравнивает *количество* платежей в базе с количеством успешных ответов k6, а не их идентификаторы: платежи, записанные при ответе, потерянном на стороне клиента, могут скрыть потерю другого платежа.
+Failover runs a drill on the Kubernetes stand `k3d-highload`: it prepares the placement of components, starts a flow of test payments, takes an agent node out of service and watches the platform recover. After the load it checks the state of Kafka, the outbox and the Ledger and that confirmed payments are intact, and then creates a report.
 
-Предыдущие эксперименты с PostgreSQL описаны в [docs/postgres-failover.md](../../docs/postgres-failover.md); настройка стенда — в [deploy/k8s/README.md](../../deploy/k8s/README.md).
+The tool is intended for a **separate learning stand**, not for a production payment system. It creates payments and postings, moves pods and may switch over the PostgreSQL primary. These records and placement changes remain after the drill. The report shows the results of a specific run and does not prove the absence of losses under all possible failures. The loss check compares the *number* of payments in the database with the number of successful k6 responses, not their identifiers: payments written while the response was lost on the client side may hide the loss of another payment.
 
-## Перед запуском
+Earlier PostgreSQL experiments are described in [docs/postgres-failover.md](../../docs/postgres-failover.md), and the setup of the stand is in [deploy/k8s/README.md](../../deploy/k8s/README.md).
 
-- Нужны .NET 10 SDK, Docker Desktop с работающим Linux Engine, `kubectl`, `git` и установленный локально `k6` в `PATH`. `git` нужен для коммита в отчёте: без него прогон не начнётся.
-- Запускайте инструмент из **корня репозитория**: он ищет `load/payments.js` (сценарий k6) и пишет отчёты в `load/reports/`.
-- Нужен запущенный и исправный кластер **`k3d-highload`** с развёрнутыми сервисами проекта, Kafka (Strimzi), CloudNativePG, Traefik и доступом к приложению через `http://localhost:8080`. Инструмент обращается к namespace `highload`, а также к `kube-system` (Traefik, metrics-server, port-forward) и `cnpg-system` (логи оператора); серверная нода хранит управляющие компоненты и не является целью учения.
-- Инструмент рассчитывает на следующее устройство стенда:
-  - Kafka-кластер `kafka` с пулом брокеров `broker` из 3 брокеров, топик `payments.captured` из 8 партиций, `min.insync.replicas=2`;
-  - кластер CloudNativePG с именем `pg`;
-  - не менее двух реплик Payments.Api;
-  - в `deploy/k8s/kafka.yaml` в `networkPolicyPeers` разрешён под с меткой `app.kubernetes.io/name=kafka-probe`;
-  - для сценария `pg-primary` желательно наличие плагина Barman Cloud: его логи попадают в отчёт.
-- Убедитесь, что текущий контекст `kubectl` — именно `k3d-highload`. **Инструмент не проверяет и не переключает контекст:** `cordon`, `delete` и `drain` выполняются в текущем контексте `kubectl`, тогда как `docker stop` и другие команды Docker относятся к ноде `k3d-highload-<N>`. При неверном контексте изменения затронут другой кластер.
-- На выбранной агентской ноде должен находиться брокер Kafka — в обоих сценариях. Для `pg-primary` на ней должен быть и экземпляр PostgreSQL. До запуска все ноды должны быть `Ready` и не находиться в состоянии cordon. Перед отказом инструмент также проверяет: кластер `pg` должен стать здоровым (ожидание до 3 минут), в Kafka не должно быть недореплицированных партиций, а в outbox и в отставании Ledger — не более 100 сообщений. Иначе он останавливается с сообщением.
-- На время опыта не запускайте другую нагрузку и не меняйте конфигурацию стенда. Проверьте свободное место для платежей, базы и отчётов. Инструмент открывает локальный порт `9100` для метрик Traefik; он должен быть свободен.
+## Before running
 
-Команды для начальной проверки:
+- You need the .NET 10 SDK, Docker Desktop with a running Linux Engine, `kubectl`, `git` and a locally installed `k6` in `PATH`. `git` is needed for the commit in the report: the run will not start without it.
+- Run the tool from the **repository root**: it looks for `load/payments.js` (the k6 scenario) and writes reports to `load/reports/`.
+- You need a running and healthy **`k3d-highload`** cluster with the project's services, Kafka (Strimzi), CloudNativePG and Traefik deployed and the application available at `http://localhost:8080`. The tool accesses the `highload` namespace, as well as `kube-system` (Traefik, metrics-server, port-forward) and `cnpg-system` (the operator's logs); the server node holds the control components and is not a target of the drill.
+- The tool relies on the following setup of the stand:
+  - a Kafka cluster `kafka` with a broker pool `broker` of 3 brokers, the topic `payments.captured` with 8 partitions, `min.insync.replicas=2`;
+  - a CloudNativePG cluster named `pg`;
+  - at least two Payments.Api replicas;
+  - `networkPolicyPeers` in `deploy/k8s/kafka.yaml` allows a pod with the label `app.kubernetes.io/name=kafka-probe`;
+  - for the `pg-primary` scenario, preferably the Barman Cloud plugin: its logs go into the report.
+- Make sure that the current `kubectl` context is `k3d-highload`. **The tool does not check or switch the context:** `cordon`, `delete` and `drain` run in the current `kubectl` context, while `docker stop` and other Docker commands apply to the node `k3d-highload-<N>`. With a wrong context the changes will affect another cluster.
+- The chosen agent node must have a Kafka broker, in both scenarios. For `pg-primary` it must also have a PostgreSQL instance. Before the run all nodes must be `Ready` and not cordoned. Before the failure the tool also checks that the `pg` cluster has become healthy (waiting up to 3 minutes), that Kafka has no under-replicated partitions, and that the outbox and the Ledger lag hold no more than 100 messages. Otherwise it stops with a message.
+- During the experiment do not run another load and do not change the configuration of the stand. Check the free space for payments, the database and reports. The tool opens the local port `9100` for Traefik metrics; it must be free.
 
-Команды выполняются из корня репозитория (в примерах — `E:\Projects\Highload`):
+Commands for the initial check:
+
+The commands are run from the repository root (`E:\Projects\Highload` in the examples):
 
 ```powershell
 cd E:\Projects\Highload
@@ -35,13 +37,13 @@ k6 version
 git --version
 ```
 
-## Влияние на стенд и восстановление
+## Effect on the stand and recovery
 
-Во время подготовки Failover может выполнять `cordon` и `uncordon`, удалять поды, чтобы их пересоздал Kubernetes, и переключать основной PostgreSQL. С выбранной ноды переносятся единственные копии и лишние реплики сервисов: Traefik, metrics-server, ledger-service, bank-emulator, antifraud, otel-collector; кроме того, перезапускаются реплики Payments.Api, чтобы одна из них оказалась на ноде. Перенос Traefik ненадолго прерывает доступ к `http://localhost:8080`. Размещение компонентов после учения не обязательно будет таким же, как до него. Для запросов к Kafka он **удаляет существующий под `kafka-probe` в namespace `highload`**, создаёт свой под с тем же именем и удаляет его после работы. Не используйте этот под для другой задачи и не запускайте несколько экземпляров Failover одновременно.
+During the preparation Failover may run `cordon` and `uncordon`, delete pods so that Kubernetes recreates them, and switch over the PostgreSQL primary. Single copies and surplus replicas of services are moved off the chosen node: Traefik, metrics-server, ledger-service, bank-emulator, antifraud, otel-collector; in addition, Payments.Api replicas are restarted so that one of them ends up on the node. Moving Traefik briefly interrupts access to `http://localhost:8080`. The placement of components after the drill will not necessarily be the same as before it. For its Kafka queries the tool **deletes an existing `kafka-probe` pod in the `highload` namespace**, creates its own pod with the same name and deletes it afterwards. Do not use this pod for another task, and do not run several instances of Failover at once.
 
-Во время отказа некоторые запросы могут завершаться ошибкой; при остановке базы приём платежей также может прерваться. Режим `drain` выселяет поды и использует `--delete-emptydir-data`, поэтому данные во временных томах `emptyDir` могут быть удалены. В режиме `partition` после возвращения сетевого подключения инструмент дополнительно перезапускает Docker-контейнер ноды, чтобы восстановить сеть подов k3s.
+During the failure some requests may end with an error; if the database stops, payment intake may be interrupted as well. The `drain` mode evicts pods and uses `--delete-emptydir-data`, so data in temporary `emptyDir` volumes may be deleted. In the `partition` mode, after the network connection is restored, the tool additionally restarts the node's Docker container to restore the k3s pod network.
 
-При штатном завершении этапа отказа инструмент пытается вернуть ноду: запустить контейнер, подключить сеть или снять cordon в зависимости от режима. Первое Ctrl+C запрашивает остановку; восстановление ноды гарантированно выполняется, если остановка пришлась на ожидание после отказа. Если прервать прогон во время самой остановки ноды или `kubectl drain`, либо если процесс завершится из-за ошибки (например, k6 упал посреди отказа), нода может остаться остановленной, изолированной или закрытой для размещения. Второе Ctrl+C может немедленно завершить процесс. Сбой компьютера, принудительная остановка или ошибка команды восстановления тоже могут оставить стенд в изменённом состоянии — **после любого прерывания проверьте стенд**.
+When the failure phase finishes normally, the tool tries to bring the node back: start the container, connect the network or remove the cordon, depending on the mode. The first Ctrl+C requests a stop; recovery of the node is guaranteed if the stop falls within the wait after the failure. If the run is interrupted while the node is being stopped or during `kubectl drain`, or if the process ends with an error (for example, k6 crashed in the middle of the failure), the node may remain stopped, isolated or closed for scheduling. A second Ctrl+C may end the process immediately. A computer crash, a forced stop or an error of the recovery command can also leave the stand in a changed state: **check the stand after any interruption**.
 
 ```powershell
 kubectl config current-context
@@ -51,32 +53,32 @@ kubectl -n highload get cluster pg
 k3d cluster list
 ```
 
-Если нода осталась остановленной, изолированной или закрытой для размещения, сначала выясните её фактическое состояние и режим учения; затем восстановите её соответствующей операцией. Если подготовка была прервана, проверьте также, не остались ли в состоянии cordon другие ноды, и не остался ли под `kafka-probe`.
+If the node remains stopped, isolated or closed for scheduling, first find out its actual state and the drill mode, then restore it with the corresponding operation. If the preparation was interrupted, also check whether other nodes are still cordoned and whether the `kafka-probe` pod remains.
 
-| Режим | Состояние ноды | Восстановление |
+| Mode | State of the node | Recovery |
 |---|---|---|
-| `stop` | контейнер остановлен | `docker start k3d-highload-<N>` |
-| `partition` | отключена от Docker-сети | подключить контейнер к сети k3d (`docker network connect`, при возможности с прежним IP) и перезапустить его: `docker restart k3d-highload-<N>` |
-| `drain` | закрыта для размещения | `kubectl uncordon k3d-highload-<N>` |
+| `stop` | the container is stopped | `docker start k3d-highload-<N>` |
+| `partition` | disconnected from the Docker network | connect the container to the k3d network (`docker network connect`, with the previous IP if possible) and restart it: `docker restart k3d-highload-<N>` |
+| `drain` | closed for scheduling | `kubectl uncordon k3d-highload-<N>` |
 
-Не выполняйте повторное учение, пока кластер не восстановлен.
+Do not repeat the drill until the cluster has been restored.
 
-## Запуск
+## Running
 
-Справка, которая не запускает учение (работает и `-h`; только как единственный аргумент):
+Help that does not start the drill (`-h` works too; only as the sole argument):
 
 ```powershell
 cd E:\Projects\Highload
 dotnet run --project load\Failover -c Release -- --help
 ```
 
-По умолчанию инструмент проверяет отказ брокера Kafka на `agent-1` с помощью остановки Docker-контейнера ноды:
+By default the tool tests the failure of the Kafka broker on `agent-1` by stopping the node's Docker container:
 
 ```powershell
 dotnet run --project load\Failover -c Release
 ```
 
-Примеры других вариантов:
+Examples of other variants:
 
 ```powershell
 dotnet run --project load\Failover -c Release -- --scenario kafka-broker --node agent-0 --rate 50
@@ -84,48 +86,48 @@ dotnet run --project load\Failover -c Release -- --scenario pg-primary --mode dr
 dotnet run --project load\Failover -c Release -- --scenario kafka-broker --mode partition --node agent-1
 ```
 
-## Сценарии и режимы
+## Scenarios and modes
 
-| Параметр | Значение | Что проверяется |
+| Parameter | Value | What is tested |
 |---|---|---|
-| `--scenario` | `kafka-broker` | Отказ ноды с брокером Kafka и лидером отправки outbox; основной PostgreSQL перед учением переносится с этой ноды. Используется по умолчанию. |
-| `--scenario` | `pg-primary` | Отказ ноды с основным PostgreSQL и продвижение реплики под нагрузкой. |
-| `--mode` | `stop` | Остановить Docker-контейнер ноды; процессы завершаются и соединения закрываются. Режим по умолчанию. |
-| `--mode` | `partition` | Отключить ноду от Docker-сети, оставив процессы работающими, затем подключить и перезапустить ноду. |
-| `--mode` | `drain` | Выполнить `kubectl drain` для планового обслуживания и затем `uncordon`. |
+| `--scenario` | `kafka-broker` | Failure of a node with a Kafka broker and the outbox publishing leader; the PostgreSQL primary is moved off this node before the drill. Used by default. |
+| `--scenario` | `pg-primary` | Failure of the node with the PostgreSQL primary, and promotion of a replica under load. |
+| `--mode` | `stop` | Stop the node's Docker container; the processes end and the connections close. The default mode. |
+| `--mode` | `partition` | Disconnect the node from the Docker network while its processes keep running, then connect and restart the node. |
+| `--mode` | `drain` | Run `kubectl drain` for planned maintenance and then `uncordon`. |
 
-Остальные параметры (числовые значения — только положительные целые числа):
+The other parameters (numeric values must be positive integers):
 
-| Параметр | Назначение |
+| Parameter | Purpose |
 |---|---|
-| `--node N` | Агентская нода, например `agent-0`, `agent-1` или `agent-2-0`; по умолчанию `agent-1`. Соответствующее имя контейнера — `k3d-highload-<N>`. |
-| `--rate R` | Заданная скорость тестовых платежей в секунду; по умолчанию `50`. |
-| `--before S` | Время нагрузки до начала отказа; по умолчанию `30` секунд. |
-| `--down S` | Заданное время отсутствия ноды; по умолчанию `90` секунд. В режиме `drain` оно также задаёт таймаут выселения. |
-| `--load S` | Общая длительность нагрузки; по умолчанию `150` секунд. `--before + --down` должно быть строго меньше `--load`. |
-| `--settle S` | Максимальное ожидание восстановления после нагрузки перед итоговыми проверками; по умолчанию `180` секунд. |
-| `--pre-checkpoint` | Перед отказом выполнить `CHECKPOINT` на основном PostgreSQL и замерить его длительность. |
+| `--node N` | The agent node, for example `agent-0`, `agent-1` or `agent-2-0`; `agent-1` by default. The corresponding container name is `k3d-highload-<N>`. |
+| `--rate R` | The target rate of test payments per second; `50` by default. |
+| `--before S` | The load time before the failure starts; `30` seconds by default. |
+| `--down S` | The planned absence of the node; `90` seconds by default. In the `drain` mode it also sets the eviction timeout. |
+| `--load S` | The total duration of the load; `150` seconds by default. `--before + --down` must be strictly less than `--load`. |
+| `--settle S` | The maximum wait for recovery after the load before the final checks; `180` seconds by default. |
+| `--pre-checkpoint` | Run a `CHECKPOINT` on the PostgreSQL primary before the failure and measure its duration. |
 
-Подготовка размещения и восстановление после нагрузки добавляют время к заданным `--load` и `--settle`. Фактическое время событий нужно смотреть в отчёте.
+Preparing the placement and recovery after the load add time to the given `--load` and `--settle`. See the report for the actual times of events.
 
-## Результаты
+## Report
 
-При завершении прогона создаётся `load/reports/failover-<дата-время>/report.md`. В нём находятся параметры и размещение компонентов, хронология отказа, пики outbox и отставания Ledger, результаты k6, счётчики попыток Traefik и проверки. Рядом сохраняются `samples.csv`, журнал k6 (`k6.txt`), его сводка (`k6.json`) и журнал port-forward Traefik (`traefik-port-forward.txt`). В сценарии PostgreSQL добавляются логи переключения: `cnpg-operator.log`, `postgres.log`, `barman-cloud.log`, `payments-api.log` и их сводка по времени `switchover.md`. Если брокер Kafka, кроме остановленного, перезапустился, сохраняется его предыдущий лог `kafka-broker-<N>-previous.log`. Каталог `load/reports/` исключён из Git.
+When the run finishes, `load/reports/failover-<date-time>/report.md` is created. It contains the parameters and the placement of components, the timeline of the failure, the peaks of the outbox and of the Ledger lag, the k6 results, the Traefik retry counters and the checks. Next to it are `samples.csv`, the k6 log (`k6.txt`), its summary (`k6.json`) and the log of the Traefik port-forward (`traefik-port-forward.txt`). The PostgreSQL scenario adds the switchover logs: `cnpg-operator.log`, `postgres.log`, `barman-cloud.log`, `payments-api.log` and their summary by time, `switchover.md`. If a Kafka broker other than the stopped one restarted, its previous log is saved as `kafka-broker-<N>-previous.log`. The `load/reports/` directory is excluded from Git.
 
-### Проверки
+### Checks
 
-В конце прогона инструмент выводит в консоль строки `ok` или `FAIL` и записывает те же проверки в отчёт:
+At the end of the run the tool prints `ok` or `FAIL` lines to the console and writes the same checks to the report:
 
-| Проверка | Что означает |
+| Check | Meaning |
 |---|---|
-| инварианты Ledger | `/invariants` Ledger сообщает, что все платежи сбалансированы и счета сходятся |
-| ни один подтверждённый платёж не потерян | платежей в базе не меньше, чем успешных ответов k6 (сравнивается количество, не идентификаторы) |
-| стенд восстановился | за время `--settle` нода `Ready`, outbox пуст, нет недореплицированных партиций, отставание Ledger равно 0 |
-| основной PostgreSQL переключился, пока нода лежала | только `pg-primary`: другая реплика стала основной до возвращения ноды |
-| outbox перешёл к другой реплике, пока нода лежала | только `kafka-broker`: другая реплика Payments.Api взяла лидерство, пока нода была недоступна |
-| Kafka писала с двумя брокерами | только `kafka-broker`: наименьший ISR во время отказа не меньше 2; без ответов Kafka проверка не проходит |
-| другие брокеры не перезапускались | перезапустился только брокер на остановленной ноде |
+| Ledger invariants | the Ledger's `/invariants` reports that all payments are balanced and the accounts add up |
+| no confirmed payment was lost | the database has at least as many payments as there were successful k6 responses (the count is compared, not the identifiers) |
+| the stand recovered | within `--settle` the node is `Ready`, the outbox is empty, there are no under-replicated partitions and the Ledger lag is 0 |
+| the PostgreSQL primary switched over while the node was down | `pg-primary` only: another replica became the primary before the node came back |
+| the outbox moved to another replica while the node was down | `kafka-broker` only: another Payments.Api replica took the leadership while the node was unavailable |
+| Kafka kept writing with two brokers | `kafka-broker` only: the smallest ISR during the failure is at least 2; without answers from Kafka the check fails |
+| other brokers did not restart | only the broker on the stopped node restarted |
 
-Код выхода: `0` — все проверки пройдены, `1` — ошибка или непройденные проверки (отчёт при этом создаётся, если прогон дошёл до его формирования), `130` — остановка по Ctrl+C.
+Exit codes: `0` means all checks passed, `1` an error or failed checks (the report is still created if the run got as far as producing it), `130` a stop with Ctrl+C.
 
-Порог k6 может быть нарушен во время намеренного отказа; сам по себе этот результат не означает, что инструмент не получил данные. Смотрите ошибки и пропущенные итерации вместе с итоговыми проверками. При прерывании или ошибке до формирования отчёта готового `report.md` может не быть: в таком случае проверьте консоль, доступные журналы и состояние стенда.
+A k6 threshold may be broken during a deliberate failure; by itself this does not mean that the tool failed to get data. Look at the errors and dropped iterations together with the final checks. If the run was interrupted or failed before the report was produced, there may be no finished `report.md`: in that case check the console, the available logs and the state of the stand.

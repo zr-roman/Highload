@@ -1,40 +1,42 @@
-# SagaDrill — проверка восстановления платёжной саги
+# SagaDrill: checking recovery of the payment saga
 
-SagaDrill проводит учение на Kubernetes-стенде: создаёт тестовые платежи, имитирует отказы антифрода, Redis и Payments.Api и проверяет, как сага завершает платежи и восстанавливается. Результаты проверок и измерения сохраняются в отчёт.
+**English** | [Русский](README.ru.md)
 
-**Запускайте только на отдельном учебном стенде.** Инструмент создаёт платежи и проводки, которые остаются в базах, временно останавливает сервисы и меняет настройки Argo CD. Во время опыта могут срабатывать алерты и приходить уведомления, в том числе в Telegram, если они настроены. Не запускайте другие нагрузочные испытания одновременно.
+SagaDrill runs a drill on the Kubernetes stand: it creates test payments, simulates failures of the antifraud, Redis and Payments.Api, and checks how the saga completes payments and recovers. The results of the checks and the measurements are saved in a report.
 
-## Что проверяется
+**Run it only on a separate learning stand.** The tool creates payments and postings that stay in the databases, temporarily stops services and changes Argo CD settings. During the experiment alerts may fire and notifications may arrive, including in Telegram if configured. Do not run other load tests at the same time.
 
-Этапы полного прогона выполняются по порядку. Если предварительная проверка или один из этапов не прошли, следующие этапы пропускаются.
+## What is checked
 
-1. **Предварительная проверка (`preflight`)** — проверяет состояние Argo CD и антифрода, соответствие правил Prometheus файлу `deploy/k8s/alerts.yaml` и прохождение платежа через стенд (`deploy/smoke.ps1`). Затем запускает прогревочную нагрузку, проверяет, что антифрод отвечает (без решения меньше 5 % проверок), и что метрики дашборда и алертов саги существуют. Даже этот режим создаёт тестовые платежи.
-2. **Отказы антифрода (`deny`)** — проверяет, что отклонённые антифродом платежи отменяются, незавершённых платежей не остаётся, а Ledger получает только проведённые платежи.
-3. **Недоступность антифрода (`outage`)** — останавливает антифрод под нагрузкой и запускает снова. Проверяет обработку платежей выше и ниже порога fail-open, завершение ожидающих платежей, срабатывание и восстановление алертов `PaymentsStuckInAuthorized` и `AntifraudFailingOpen`, а также то, что алерт `PaymentsStuckInCreated` не срабатывает.
-4. **Недоступность Redis (`redis`)** — временно останавливает все реплики Redis вместе с Sentinel. Проверяет локальное ограничение запросов Payments.Api и завершение ожидающих платежей после восстановления Redis. Алерты на этом этапе не проверяются: их проверяет `outage`.
-5. **Принудительное завершение Payments.Api (`kill`)** — временно задаёт антифроду `ANTIFRAUD_VELOCITY_LIMIT=0` (поды антифрода при этом перезапускаются, и после этапа ещё раз) и под нагрузкой принудительно, без grace period, удаляет все поды Payments.Api. Проверяет восстановление прерванных саг и отмены на выборке до 200 платежей в эмуляторе банка.
+The phases of a full run are executed in order. If the preflight check or one of the phases fails, the following phases are skipped.
 
-На каждом этапе также проверяется, что все платежи получили итоговый статус, что Ledger содержит только проведённые платежи и сходятся его инварианты. На `deny`, `outage` и `redis` дополнительно сверяются метрики саги с базой (на `kill` — нет: метрики убитых подов теряются), а на этапах с остановкой сервисов проверяется возврат стенда в исходное состояние.
+1. **Preflight check (`preflight`)** checks the state of Argo CD and the antifraud, that the Prometheus rules match the file `deploy/k8s/alerts.yaml`, and that a payment passes through the stand (`deploy/smoke.ps1`). It then runs a warm-up load and checks that the antifraud answers (fewer than 5% of checks without a decision) and that the metrics of the dashboard and the saga alerts exist. Even this mode creates test payments.
+2. **Antifraud refusals (`deny`)** checks that payments refused by the antifraud are cancelled, that no unfinished payments remain, and that the Ledger receives only captured payments.
+3. **Antifraud unavailable (`outage`)** stops the antifraud under load and starts it again. It checks the handling of payments above and below the fail-open threshold, the completion of waiting payments, that the `PaymentsStuckInAuthorized` and `AntifraudFailingOpen` alerts fire and clear, and that the `PaymentsStuckInCreated` alert does not fire.
+4. **Redis unavailable (`redis`)** temporarily stops all Redis replicas together with Sentinel. It checks the local rate limiting of Payments.Api and the completion of waiting payments after Redis is restored. Alerts are not checked in this phase: `outage` checks them.
+5. **Forced termination of Payments.Api (`kill`)** temporarily sets `ANTIFRAUD_VELOCITY_LIMIT=0` for the antifraud (its pods restart because of this, and once more after the phase) and, under load, forcibly deletes all Payments.Api pods without a grace period. It checks the recovery of interrupted sagas, and the cancellations at the bank emulator on a sample of up to 200 payments.
 
-Результат относится к условиям конкретного прогона и не доказывает корректность при всех возможных отказах.
+Every phase also checks that all payments got a final status, that the Ledger contains only captured payments, and that its invariants hold. In `deny`, `outage` and `redis` the saga metrics are additionally reconciled with the database (not in `kill`: the metrics of killed pods are lost), and in the phases that stop services, the return of the stand to its original state is checked.
 
-## Перед запуском
+The result applies to the conditions of the specific run and does not prove correctness under all possible failures.
 
-### Инструменты
+## Before running
 
-- Установите .NET 10 SDK, `kubectl`, `git` и локальный `k6`, доступные в `PATH`.
-- Для smoke-теста нужен PowerShell: `powershell` на Windows, `pwsh` (PowerShell 7) на других системах.
-- Проект собирается вместе с настройками репозитория (в `SagaDrill.csproj` нет `TargetFramework`, он задаётся вне проекта), поэтому собирайте его только внутри репозитория.
+### Tools
 
-### Стенд
+- Install the .NET 10 SDK, `kubectl`, `git` and a local `k6`, all available in `PATH`.
+- The smoke test needs PowerShell: `powershell` on Windows, `pwsh` (PowerShell 7) on other systems.
+- The project is built together with the repository settings (`SagaDrill.csproj` has no `TargetFramework`, it is set outside the project), so build it only inside the repository.
 
-- Запустите стенд проекта с Argo CD, Prometheus и сервисами; Traefik должен быть доступен по адресу `http://localhost:8080` (через него идут k6 и запросы к Ledger).
-- Инструмент обращается к следующим компонентам стенда:
-  - кластер PostgreSQL `pg` в namespace `highload`: запросы выполняются через `kubectl exec` в поде основного узла, отдельный порт не нужен;
-  - Prometheus: `svc/monitoring-prometheus` в namespace `monitoring`;
-  - эмулятор банка: `svc/bank-emulator`, порт 5300, только на этапе `kill`;
-  - Argo CD: приложение `highload` в namespace `argocd`.
-- Запускайте инструмент из корня репозитория. Ему нужны файлы:
+### Stand
+
+- Start the project's stand with Argo CD, Prometheus and the services; Traefik must be available at `http://localhost:8080` (k6 and the requests to the Ledger go through it).
+- The tool accesses the following components of the stand:
+  - the PostgreSQL cluster `pg` in the `highload` namespace: queries run through `kubectl exec` in the primary's pod, no separate port is needed;
+  - Prometheus: `svc/monitoring-prometheus` in the `monitoring` namespace;
+  - the bank emulator: `svc/bank-emulator`, port 5300, only in the `kill` phase;
+  - Argo CD: the `highload` application in the `argocd` namespace.
+- Run the tool from the repository root. It needs these files:
   - `load/payments.js`;
   - `deploy/smoke.ps1`;
   - `deploy/k8s/alerts.yaml`;
@@ -42,21 +44,21 @@ SagaDrill проводит учение на Kubernetes-стенде: созда
   - `src/Payments.Api/appsettings.json`;
   - `deploy/k8s/payments-api.yaml`.
 
-  Если какого-то файла нет, инструмент сразу остановится.
-- Проверьте текущий контекст Kubernetes. Инструмент **не проверяет** контекст: он выполняет команды в том кластере, на который сейчас указывает `kubectl`, и может остановить сервисы в нём. Для локального стенда ожидается `k3d-highload`.
+  If any file is missing, the tool stops at once.
+- Check the current Kubernetes context. The tool **does not check** the context: it runs commands in whichever cluster `kubectl` currently points at and may stop services there. For the local stand `k3d-highload` is expected.
 
-### Состояние стенда
+### State of the stand
 
-- Приложение Argo CD `highload` должно быть `Synced`, `Healthy`, с включённым автоматическим исправлением изменений (`selfHeal`); антифрод должен быть готов.
-- Prometheus должен собирать метрики и иметь загруженные правила группы `highload.saga`. Они должны совпадать с `deploy/k8s/alerts.yaml` из вашей рабочей копии: недостающие или лишние правила дают ошибку предпроверки. Если вы только что изменили правила, дождитесь, пока Argo CD их применит.
-- Для этапов `outage` и `redis` в настройках Payments.Api `Antifraud:FailOpenBelowAmount` должен быть больше 0: при 0 fail-open выключен, и этап остановится.
-- Перед каждым этапом не должно быть платежей в работе, а очередь outbox должна быть пустой (инструмент ждёт до `--settle` секунд, затем останавливается). Если стенд только что перезапускался или работает восстановление после прошлого прогона, подождите.
-- Автоматическая синхронизация Argo CD должна быть включена, а в Deployment антифрода не должно быть переменной `ANTIFRAUD_VELOCITY_LIMIT`: иначе `outage`, `redis` и `kill` откажутся стартовать, считая, что это остатки прерванного прогона.
-- Базы платежей и журнала должны быть согласованы между собой. Проверка Ledger сравнивает число проведённых платежей **во всей** базе Payments с числом платежей в журнале, а не только платежи этапа. Платежи, созданные вручную или другой нагрузкой, и очистка только одной из баз дадут ошибку.
-- Для этапа `deny` нужен лимит частоты антифрода 100 платежей в минуту на продавца и то, что продавец 1 получает около 10 % платежей из `load/payments.js`. Отсюда минимум `--rate 20`: при меньшей интенсивности отказов не будет.
-- Убедитесь, что на диске и томах баз достаточно места для новых платежей и отчёта. Не меняйте конфигурацию стенда во время учения.
+- The Argo CD application `highload` must be `Synced` and `Healthy`, with automatic correction of changes (`selfHeal`) enabled; the antifraud must be ready.
+- Prometheus must be collecting metrics and have the rules of the `highload.saga` group loaded. They must match `deploy/k8s/alerts.yaml` in your working copy: missing or extra rules are a preflight error. If you have just changed the rules, wait for Argo CD to apply them.
+- For the `outage` and `redis` phases, `Antifraud:FailOpenBelowAmount` in the Payments.Api settings must be greater than 0: with 0 fail-open is off, and the phase stops.
+- Before each phase there must be no payments in progress, and the outbox queue must be empty (the tool waits up to `--settle` seconds and then stops). If the stand has just been restarted, or recovery is still running after the previous run, wait.
+- Automatic Argo CD synchronization must be enabled, and the antifraud Deployment must not have the `ANTIFRAUD_VELOCITY_LIMIT` variable: otherwise `outage`, `redis` and `kill` refuse to start, treating it as leftovers of an interrupted run.
+- The payments and journal databases must be consistent with each other. The Ledger check compares the number of captured payments in the **whole** Payments database with the number of payments in the journal, not only the payments of the phase. Payments created by hand or by another load, or a cleanup of only one of the databases, will cause an error.
+- The `deny` phase needs an antifraud velocity limit of 100 payments per minute per merchant, and merchant 1 receiving about 10% of the payments from `load/payments.js`. Hence the minimum `--rate 20`: at a lower rate there will be no refusals.
+- Make sure there is enough space on the disk and the database volumes for new payments and the report. Do not change the configuration of the stand during the drill.
 
-Проверка из PowerShell:
+Checking from PowerShell:
 
 ```powershell
 cd E:\Projects\Highload
@@ -68,30 +70,30 @@ dotnet --version
 k6 version
 ```
 
-## Запуск
+## Running
 
-Посмотреть все параметры, не запуская учение:
+See all parameters without running the drill:
 
 ```powershell
 cd E:\Projects\Highload
 dotnet run --project load/SagaDrill -c Release -- --help
 ```
 
-Запустить предварительную проверку с созданием тестовых платежей и прогревочной нагрузкой:
+Run the preflight check, which creates test payments and a warm-up load:
 
 ```powershell
 cd E:\Projects\Highload
 dotnet run --project load/SagaDrill -c Release -- --only preflight
 ```
 
-Полный прогон по умолчанию занимает около 35 минут, из них этап отключения антифрода — около 15 минут:
+By default a full run takes about 35 minutes, of which the phase with the antifraud turned off takes about 15 minutes:
 
 ```powershell
 cd E:\Projects\Highload
 dotnet run --project load/SagaDrill -c Release
 ```
 
-Можно запустить один этап вместе с обязательной предварительной проверкой:
+A single phase can be run together with the mandatory preflight check:
 
 ```powershell
 dotnet run --project load/SagaDrill -c Release -- --only deny
@@ -100,73 +102,73 @@ dotnet run --project load/SagaDrill -c Release -- --only redis
 dotnet run --project load/SagaDrill -c Release -- --only kill
 ```
 
-Выполняйте эти команды по отдельности, дожидаясь завершения предыдущего прогона. По умолчанию инструмент сам открывает временный `port-forward` к Prometheus на свободном порту. Если подключение уже открыто самостоятельно, можно передать его адрес:
+Run these commands separately, waiting for the previous run to finish. By default the tool itself opens a temporary `port-forward` to Prometheus on a free port. If you have already opened a connection yourself, you can pass its address:
 
 ```powershell
 dotnet run --project load/SagaDrill -c Release -- --only preflight --prometheus http://localhost:9090
 ```
 
-## Параметры
+## Parameters
 
-Длительности задаются в секундах. Все числовые параметры должны быть положительными. Параметры, которые относятся к этапу, не входящему в запуск, не действуют (например, `--down` вместе с `--only redis`), но их значения всё равно должны быть числами.
+Durations are in seconds. All numeric parameters must be positive. Parameters of a phase that is not part of the run have no effect (for example, `--down` together with `--only redis`), but their values must still be numbers.
 
-| Параметр | По умолчанию | Назначение |
+| Parameter | Default | Purpose |
 | --- | --- | --- |
-| `--only` | все этапы | `preflight`, `deny`, `outage`, `redis` или `kill`; для отдельного этапа предпроверка выполняется всегда. |
-| `--rate` | 50 | Целевая интенсивность k6 в платежах в секунду; для этапа `deny` минимум 20. |
-| `--warmup` | 150 | Продолжительность прогрева; минимум 30. |
-| `--deny` | 180 | Продолжительность нагрузки этапа отказов. |
-| `--before` | 60 | Нагрузка до отключения антифрода или Redis. |
-| `--down` | 450 | Время отключения антифрода; минимум 420, чтобы успели сработать алерты. |
-| `--after` | 240 | Нагрузка после восстановления антифрода или Redis. |
-| `--redis-down` | 120 | Время отключения Redis; минимум 60. |
-| `--kill-load` | 180 | Продолжительность нагрузки с завершением подов Payments.Api посередине; минимум 120. |
-| `--settle` | 120 | Ожидание завершения платежей, обработки Ledger, снятия алертов и синхронизации Argo CD после нагрузки. |
-| `--prometheus` | автоматический `port-forward` | HTTP-адрес доступного Prometheus. |
+| `--only` | all phases | `preflight`, `deny`, `outage`, `redis` or `kill`; for a single phase the preflight check always runs. |
+| `--rate` | 50 | The target k6 rate in payments per second; at least 20 for the `deny` phase. |
+| `--warmup` | 150 | The duration of the warm-up; at least 30. |
+| `--deny` | 180 | The duration of the load in the refusals phase. |
+| `--before` | 60 | The load before the antifraud or Redis is turned off. |
+| `--down` | 450 | How long the antifraud is off; at least 420, so that the alerts have time to fire. |
+| `--after` | 240 | The load after the antifraud or Redis is restored. |
+| `--redis-down` | 120 | How long Redis is off; at least 60. |
+| `--kill-load` | 180 | The duration of the load with the Payments.Api pods terminated in the middle; at least 120. |
+| `--settle` | 120 | The wait for payments to finish, the Ledger to process them, alerts to clear and Argo CD to synchronize after the load. |
+| `--prometheus` | automatic `port-forward` | The HTTP address of an available Prometheus. |
 
-Например, чтобы увеличить время отключения антифрода:
+For example, to increase the time the antifraud is off:
 
 ```powershell
 dotnet run --project load/SagaDrill -c Release -- --only outage --down 480
 ```
 
-## Результат и отчёт
+## Result and report
 
-Код выхода:
+Exit code:
 
-| Код | Значение |
+| Code | Value |
 | --- | --- |
-| 0 | Все проверки пройдены. |
-| 1 | Не пройдена хотя бы одна проверка, неверные параметры или ошибка при работе со стендом. |
-| 130 | Прогон остановлен по Ctrl+C. |
+| 0 | All checks passed. |
+| 1 | At least one check failed, invalid parameters, or an error while working with the stand. |
+| 130 | The run was stopped with Ctrl+C. |
 
-Путь к отчёту выводится в консоль: `load/reports/saga-drill-<дата-время>/report.md`. Рядом находятся результаты и вывод k6 (`<этап>-k6.json` и `<этап>-k6.txt`), а также журналы временных подключений (`prometheus-port-forward.txt`, `bank-port-forward.txt`).
+The path to the report is printed to the console: `load/reports/saga-drill-<date-time>/report.md`. Next to it are the k6 results and output (`<phase>-k6.json` and `<phase>-k6.txt`) and the logs of the temporary connections (`prometheus-port-forward.txt`, `bank-port-forward.txt`).
 
-Отчёт начинается со сводки проверок: ✓ — проверка пройдена, ✗ — не пройдена; далее идут подробности каждого этапа. В заголовке указан коммит и признак незакоммиченных изменений. Если этап не запускался, в сводке написано почему (например, предыдущий не прошёл). В консоли такие проверки помечены `FAIL`.
+The report starts with a summary of the checks: ✓ means the check passed, ✗ means it failed; the details of each phase follow. The header shows the commit and whether there are uncommitted changes. If a phase did not run, the summary says why (for example, the previous one failed). In the console such checks are marked `FAIL`.
 
-Что важно знать:
+What is important to know:
 
-- Отчёт записывается **только в конце прогона**. После Ctrl+C, принудительного завершения или раннего сбоя (например, недоступен Prometheus) отчёта не будет; останутся только файлы k6 и журналы.
-- Превышение порогов k6 (код выхода k6 99) не считается провалом и не останавливает учение: цифры k6 попадают в отчёт.
-- Если предварительная проверка не прошла, нагрузка не запускается: в консоли и отчёте будет причина.
+- The report is written **only at the end of the run**. After Ctrl+C, a forced termination or an early failure (for example, Prometheus is unavailable) there will be no report; only the k6 files and the logs will remain.
+- Exceeding the k6 thresholds (k6 exit code 99) does not count as a failure and does not stop the drill: the k6 numbers go into the report.
+- If the preflight check fails, the load does not start: the reason will be in the console and the report.
 
-### Типичные сбои предпроверки
+### Typical preflight failures
 
-| Что не прошло | Что, вероятно, не так |
+| What failed | What is probably wrong |
 | --- | --- |
-| Argo CD: `selfHeal` выключен | Остался от прерванного прогона: `kubectl apply -f deploy/argocd/highload.yaml`. |
-| Argo CD не `Synced` или не `Healthy` | Дождитесь синхронизации или разберитесь в приложении `highload`. |
-| Правила `highload.saga` не загружены, лишние или недостающие | Argo CD ещё не применил последний коммит `deploy/k8s/alerts.yaml`. |
-| Антифрод: не все реплики готовы | Дождитесь готовности подов антифрода. |
-| Платёж не проходит через стенд | Смотрите сообщение `Smoke:` в отчёте: оно называет шаг `deploy/smoke.ps1`, который упал. |
-| Антифрод: без решения 5 % и больше | Стенд ещё не прогрет или антифрод недоступен (Redis, поды). |
-| Запросы панелей и алертов без серий | Метрика переименована в коде или у неё другие метки; отчёт показывает, какие метрики есть в Prometheus. |
+| Argo CD: `selfHeal` is off | Left over from an interrupted run: `kubectl apply -f deploy/argocd/highload.yaml`. |
+| Argo CD is not `Synced` or not `Healthy` | Wait for the synchronization or look into the `highload` application. |
+| The `highload.saga` rules are not loaded, extra or missing | Argo CD has not yet applied the latest commit of `deploy/k8s/alerts.yaml`. |
+| Antifraud: not all replicas are ready | Wait for the antifraud pods to become ready. |
+| A payment does not pass through the stand | See the `Smoke:` message in the report: it names the step of `deploy/smoke.ps1` that failed. |
+| Antifraud: 5% or more without a decision | The stand is not warmed up yet, or the antifraud is unavailable (Redis, pods). |
+| Panel and alert queries without series | A metric was renamed in the code or has different labels; the report shows which metrics exist in Prometheus. |
 
-## Восстановление после прерывания
+## Recovery after an interruption
 
-На этапах `outage`, `redis` и `kill` инструмент временно отключает автоматическую синхронизацию Argo CD и пытается вернуть исходные настройки и число реплик после выполнения или ошибки. Первое нажатие Ctrl+C запрашивает остановку и восстановление; дождитесь его окончания. Повторное Ctrl+C, принудительное завершение процесса, сбой компьютера или ошибка восстановления могут оставить стенд в изменённом состоянии. Если восстановление не удалось, инструмент печатает команды для ручного возврата.
+In the `outage`, `redis` and `kill` phases the tool temporarily turns off automatic Argo CD synchronization and, after completion or an error, tries to restore the original settings and number of replicas. The first Ctrl+C requests a stop and recovery; wait for it to finish. A second Ctrl+C, a forced end of the process, a computer failure or a recovery error may leave the stand in a changed state. If the recovery failed, the tool prints the commands for restoring by hand.
 
-После прерывания проверьте реплики антифрода и Redis, переменную `ANTIFRAUD_VELOCITY_LIMIT` в Deployment антифрода и автоматическую синхронизацию Argo CD:
+After an interruption, check the antifraud and Redis replicas, the `ANTIFRAUD_VELOCITY_LIMIT` variable in the antifraud Deployment and automatic Argo CD synchronization:
 
 ```powershell
 kubectl -n highload get deployment antifraud payments-api
@@ -175,20 +177,20 @@ kubectl -n highload describe deployment antifraud
 kubectl -n argocd get application highload -o yaml
 ```
 
-При необходимости верните **исходные** настройки стенда. Число реплик `N` возьмите из манифестов в `deploy/k8s` (или из вывода `get` выше, если инструмент успел его напечатать):
+If necessary, restore the **original** settings of the stand. Take the number of replicas `N` from the manifests in `deploy/k8s` (or from the `get` output above, if the tool had time to print it):
 
 ```powershell
-# Вернуть автоматическую синхронизацию и selfHeal
+# Restore automatic synchronization and selfHeal
 kubectl apply -f deploy/argocd/highload.yaml
 
-# Антифрод после этапа outage
+# The antifraud after the outage phase
 kubectl -n highload scale deployment/antifraud --replicas=N
 
-# Redis после этапа redis
+# Redis after the redis phase
 kubectl -n highload scale statefulset/redis --replicas=N
 
-# Антифрод после этапа kill
+# The antifraud after the kill phase
 kubectl -n highload set env deployment/antifraud ANTIFRAUD_VELOCITY_LIMIT-
 ```
 
-Затем дождитесь готовности сервисов, проверьте доступность приложения, статус Argo CD и алерты в Prometheus. Перезапуск Redis может повлиять на данные, хранящиеся в нём; заранее учитывайте это при подготовке учебного стенда.
+Then wait for the services to become ready, and check that the application is available, the Argo CD status and the alerts in Prometheus. A Redis restart may affect the data stored in it; take this into account in advance when preparing the learning stand.

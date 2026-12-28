@@ -1,35 +1,37 @@
-# Контракт вебхуков
+# Webhook contract
 
-**Статус: черновик задачи 1 этапа 6.** План — [stage-6.md](stage-6.md). Документ описывает, что получает продавец и что он обязан сделать. Всё, что здесь записано, проверяется тестами: подпись — golden-файлом, остальное — тестами `webhook-sink` и доставщика (задачи 3, 6, 7).
+**English** | [Русский](webhooks-contract.ru.md)
 
-## Что и когда приходит
+**Status: draft of task 1 of stage 6.** The plan is [stage-6.md](stage-6.md). This document describes what a merchant receives and what it must do. Everything written here is checked by tests: the signature by a golden file, the rest by the tests of `webhook-sink` and the deliverer (tasks 3, 6, 7).
 
-Когда платёж получает итоговый статус, на адрес продавца уходит один `POST`. Типов три:
+## What arrives and when
 
-| Тип | Когда | Откуда событие |
+When a payment gets a final status, one `POST` goes to the merchant's address. There are three types:
+
+| Type | When | Source of the event |
 |---|---|---|
-| `payment.captured` | платёж проведён | `PaymentCaptured`, тема `payments.captured` |
-| `payment.declined` | платёж отклонён | `PaymentFinalized`, тема `payments.finalized` |
-| `payment.voided` | платёж отменён | `PaymentFinalized`, тема `payments.finalized` |
+| `payment.captured` | the payment is captured | `PaymentCaptured`, topic `payments.captured` |
+| `payment.declined` | the payment is declined | `PaymentFinalized`, topic `payments.finalized` |
+| `payment.voided` | the payment is voided | `PaymentFinalized`, topic `payments.finalized` |
 
-У платежа ровно одно итоговое событие, значит, и один вебхук. Подписка не получает события за время до её создания.
+A payment has exactly one final event, and therefore one webhook. A subscription does not receive events from before it was created.
 
-## Адрес получателя
+## Receiver address
 
-Адрес задаётся через API подписки (`PUT /merchants/{id}/webhook`). Требования:
+The address is set through the subscription API (`PUT /merchants/{id}/webhook`). Requirements:
 
-- **Только `https://`** с проверкой сертификата получателя. Адрес с `http://` API отклоняет с `400`. Исключение — точный адрес из списка доверенных исключений сервиса (`WEBHOOK_DELIVERY_URLS`); он существует только для учебного стенда (эмулятор `webhook-sink`), и продавцу на него рассчитывать нельзя.
-- Адрес без имени пользователя и пароля, без фрагмента (`#...`) и управляющих символов. Для публичного HTTPS-получателя разрешён только порт `443`: его можно не указывать или явно записать как `:443`. Точное доверенное исключение `WEBHOOK_DELIVERY_URLS`, заданное администратором для учебного стенда, может использовать другой допустимый порт.
-- **Адрес должен вести на публичный IP.** Запрещены локальные, внутренние и служебные диапазоны (`localhost`, частные сети, link-local, адреса метаданных облака и подобные). Если имя разрешается в несколько адресов, публичными должны быть все.
-- Проверка выполняется дважды: при создании или изменении подписки и при каждом соединении перед отправкой, уже по тому IP, к которому сервис подключается. Поэтому адрес, который прошёл проверку, но позже стал указывать во внутреннюю сеть (смена DNS), доставку не получит.
-- При создании подписки неверный или запрещённый адрес возвращает `400` с JSON `{"error":"invalid receiver URL"}`. Если имя не найдено в DNS или у него нет адресов, API тоже возвращает `400`, но с подсказкой: `{"error":"receiver host name not found; if its DNS record was just created, retry later"}` (чаще всего это опечатка, но только что созданная запись могла ещё не распространиться). Если имя не удалось разрешить из-за таймаута или временного сбоя DNS, API возвращает `503` с `{"error":"receiver DNS resolution failed; retry later"}`: `5xx` оставлен для того, что клиент исправить не может. Адрес и подробности DNS в ответе не раскрываются, в журнале видна только категория (`dns_not_found`, `dns`, `timeout`, `blocked_address`, `invalid_address`). Клиенту следует ограничивать число повторов.
-- Редиректы не выполняются (см. ниже).
+- **`https://` only**, with verification of the receiver's certificate. The API rejects an address with `http://` with a `400`. The exception is an exact address from the service's list of trusted exceptions (`WEBHOOK_DELIVERY_URLS`); it exists only for the learning stand (the `webhook-sink` emulator), and a merchant must not rely on it.
+- An address without a user name and password, without a fragment (`#...`) and without control characters. For a public HTTPS receiver only port `443` is allowed: it can be omitted or written explicitly as `:443`. An exact trusted exception in `WEBHOOK_DELIVERY_URLS`, set by the administrator for the learning stand, may use another valid port.
+- **The address must lead to a public IP.** Local, internal and service ranges are forbidden (`localhost`, private networks, link-local, cloud metadata addresses and the like). If the name resolves to several addresses, all of them must be public.
+- The check is made twice: when a subscription is created or changed, and on every connection before sending, by then against the IP the service is connecting to. So an address that passed the check but later started pointing into an internal network (a DNS change) will not get the delivery.
+- When a subscription is created, an invalid or forbidden address returns a `400` with the JSON `{"error":"invalid receiver URL"}`. If the name is not found in DNS or has no addresses, the API also returns a `400`, but with a hint: `{"error":"receiver host name not found; if its DNS record was just created, retry later"}` (most often this is a typo, but a record created a moment ago may not have propagated yet). If the name could not be resolved because of a timeout or a temporary DNS failure, the API returns a `503` with `{"error":"receiver DNS resolution failed; retry later"}`: `5xx` is kept for what the client cannot fix. The address and DNS details are not disclosed in the response, and the log shows only the category (`dns_not_found`, `dns`, `timeout`, `blocked_address`, `invalid_address`). The client should limit the number of retries.
+- Redirects are not followed (see below).
 
-Токены в адресе допустимы, но сервис не показывает адрес в логах и метриках; не публикуйте его сами.
+Tokens in the address are acceptable, but the service does not show the address in logs and metrics; do not publish it yourself either.
 
-## Запрос
+## Request
 
-`POST` на адрес продавца, `Content-Type: application/json`, тело в UTF-8, ключи в camelCase:
+A `POST` to the merchant's address, `Content-Type: application/json`, a UTF-8 body, camelCase keys:
 
 ```json
 {
@@ -47,91 +49,91 @@
 }
 ```
 
-- `eventId` — идентификатор события, `evt_` и идентификатор платежа. Он вычисляется из платежа, поэтому у одного платежа всегда один и тот же, даже если доставку когда-нибудь восстановят из базы заново.
-- `createdAt` — момент, когда платёж получил итоговый статус (по часам базы Payments.Api). Не время отправки.
-- `data.amount` — в минимальных единицах валюты (копейки), целое число. `data.currency` — пока только `RUB`.
-- `data.status` — `captured`, `declined` или `voided`, совпадает с типом.
-- `data.paymentCreatedAt` — когда платёж был создан.
-- Времена — RFC 3339, UTC, с микросекундами.
-- Комиссия (`fee`) в событие **не входит**: это внутренний расчёт платформы. Добавить поле позже можно без поломки получателей, убрать — нельзя. Получатель обязан игнорировать поля, которых не знает.
+- `eventId` is the event identifier, `evt_` plus the payment identifier. It is computed from the payment, so a payment always has the same one, even if the delivery is ever restored from the database again.
+- `createdAt` is the moment the payment got its final status (by the clock of the Payments.Api database). It is not the sending time.
+- `data.amount` is in the minor units of the currency (kopecks), an integer. `data.currency` is only `RUB` so far.
+- `data.status` is `captured`, `declined` or `voided` and matches the type.
+- `data.paymentCreatedAt` is when the payment was created.
+- Times are RFC 3339, UTC, with microseconds.
+- The commission (`fee`) is **not part** of the event: it is an internal calculation of the platform. A field can be added later without breaking receivers, but it cannot be removed. A receiver must ignore fields it does not know.
 
-Тело сохраняется один раз, при приёме события, и уходит **байт в байт** при каждой попытке. Получатель проверяет подпись по сырым байтам тела, а не по JSON, который он разобрал и собрал заново: порядок ключей и пробелы при этом меняются.
+The body is stored once, when the event is received, and is sent **byte for byte** on every attempt. The receiver checks the signature against the raw bytes of the body, not against JSON that it parsed and serialized again: that changes the key order and the whitespace.
 
-### Заголовки
+### Headers
 
-| Заголовок | Значение |
+| Header | Value |
 |---|---|
-| `Webhook-Id` | то же, что `eventId`; одинаков у всех повторов |
-| `Webhook-Timestamp` | время этой попытки, секунды Unix, десятичное число; у каждой попытки новое |
-| `Webhook-Signature` | подпись, формат ниже |
+| `Webhook-Id` | the same as `eventId`; identical for all retries |
+| `Webhook-Timestamp` | the time of this attempt, Unix seconds, a decimal number; new for every attempt |
+| `Webhook-Signature` | the signature, format below |
 | `User-Agent` | `highload-webhooks/1` |
 
-## Подпись
+## Signature
 
-Формат по образцу [Standard Webhooks](https://www.standardwebhooks.com/).
+The format follows [Standard Webhooks](https://www.standardwebhooks.com/).
 
-1. Подписываемый текст: `Webhook-Id`, точка, `Webhook-Timestamp`, точка, тело. Метка времени берётся так, как она записана в заголовке.
-2. HMAC-SHA256 от этого текста. Ключ — строка секрета целиком (с префиксом `whsec_`), как байты UTF-8. Декодировать её из base64 не нужно.
-3. Результат кодируется в base64 (стандартный алфавит, с `=`).
-4. Значение заголовка: `v1,` и результат. В заголовке может быть несколько подписей через пробел (это пригодится при смене секрета): получателю достаточно одного совпадения. Подписи с неизвестной версией пропускаются.
+1. The signed text: `Webhook-Id`, a dot, `Webhook-Timestamp`, a dot, the body. The timestamp is taken exactly as it is written in the header.
+2. HMAC-SHA256 of this text. The key is the entire secret string (with the `whsec_` prefix) as UTF-8 bytes. It does not need to be decoded from base64.
+3. The result is encoded in base64 (the standard alphabet, with `=`).
+4. The header value is `v1,` followed by the result. The header may contain several signatures separated by a space (this will be useful when the secret is changed): one match is enough for the receiver. Signatures with an unknown version are skipped.
 
-Секрет — `whsec_` и 32 случайных байта в base64. Его генерирует сервис и показывает продавцу один раз при создании подписки.
+The secret is `whsec_` plus 32 random bytes in base64. The service generates it and shows it to the merchant once, when the subscription is created.
 
-Получатель обязан:
+The receiver must:
 
-1. Взять сырое тело и три заголовка.
-2. Отвергнуть запрос, если метка времени отличается от его часов больше чем на 5 минут в любую сторону. Иначе перехваченный запрос можно проиграть позже.
-3. Пересчитать подпись и сравнить **за постоянное время** (`hmac.Equal`, `hmac.compare_digest`, `CryptographicOperations.FixedTimeEquals`). Обычное сравнение строк останавливается на первом отличии, и по времени ответа подпись можно подобрать по байту.
-4. Отбрасывать повтор по `Webhook-Id`: доставка at-least-once, один и тот же вебхук может прийти больше одного раза.
+1. Take the raw body and the three headers.
+2. Reject the request if the timestamp differs from its own clock by more than 5 minutes in either direction. Otherwise an intercepted request could be replayed later.
+3. Recompute the signature and compare it **in constant time** (`hmac.Equal`, `hmac.compare_digest`, `CryptographicOperations.FixedTimeEquals`). An ordinary string comparison stops at the first difference, and the response time lets an attacker guess the signature byte by byte.
+4. Drop a repeat by `Webhook-Id`: delivery is at-least-once, and the same webhook may arrive more than once.
 
-### Почему `Webhook-Id` входит в подпись
+### Why `Webhook-Id` is part of the signature
 
-В плане этапа подписывалась строка «метка времени, точка, тело». Идентификатор добавлен, как в Standard Webhooks: иначе тот, у кого есть один настоящий запрос, мог бы поменять заголовок `Webhook-Id` и обойти отбрасывание повторов у получателя. Цена — одна лишняя конкатенация.
+The stage plan signed the string "timestamp, dot, body". The identifier was added, as in Standard Webhooks: otherwise someone holding one genuine request could change the `Webhook-Id` header and get around the receiver's duplicate rejection. The cost is one extra concatenation.
 
-### Golden-файл
+### Golden file
 
-[`src/webhook-service/testdata/signature-golden.json`](../src/webhook-service/testdata/signature-golden.json) — известные секрет, идентификатор, метка времени, тело и подпись. Его проверяют два независимых кода:
+[`src/webhook-service/testdata/signature-golden.json`](../src/webhook-service/testdata/signature-golden.json) contains a known secret, identifier, timestamp, body and signature. It is checked by two independent pieces of code:
 
-- Go: `go test ./...` в `src/webhook-service` (пакет `internal/signature`);
-- Python: `python docs/examples/verify_webhook.py` ([пример получателя](examples/verify_webhook.py), только стандартная библиотека).
+- Go: `go test ./...` in `src/webhook-service` (the `internal/signature` package);
+- Python: `python docs/examples/verify_webhook.py` (a [receiver example](examples/verify_webhook.py), standard library only).
 
-Если один из них изменит алгоритм, второй упадёт. Секрет в файле тестовый и нигде не используется.
+If one of them changes the algorithm, the other fails. The secret in the file is a test one and is not used anywhere.
 
-## Ответ получателя
+## Receiver response
 
-| Ответ | Что делает сервис |
+| Response | What the service does |
 |---|---|
-| `2xx` | доставлено; тело ответа читается не больше 4 КиБ и отбрасывается |
-| `410 Gone` | получатель отключил подписку: доставка `dead`, подписка выключается; остальные `pending` и `in_flight` продавца переводятся в `dead` с причиной `subscription_disabled`. Исключение — устаревший `410`: если адрес подписки успели сменить, пока шёл запрос на прежний адрес, ответ относится к старому получателю. Подписка остаётся включённой, а доставка сразу (без паузы) возвращается в очередь и уходит на новый адрес; эта попытка считается в общем числе из 8 |
-| адрес не прошёл проверку при отправке (запрещённый диапазон, в том числе после смены DNS; недопустимый формат или `http://` вне исключений) | запрос не отправляется; доставка сразу `dead` без повторов, `last_error` — `blocked_address` или `invalid_address`. Подписка **остаётся включённой**: следующие события продавца тоже получат по одной такой неудаче, пока адрес не исправят через API. Ошибки адреса не учитываются в breaker. Устаревшая доставка по прежнему адресу (если адрес успели сменить) повторяется на новый, как при `410`. Вернуть в очередь можно командой `replay` после исправления адреса |
-| `429`, `503` с `Retry-After` | следующая попытка не раньше указанного срока (правило ниже) |
-| любой другой ответ: прочие `4xx` (в том числе `401`, `403`, `404`), `5xx`, `3xx`, таймаут, обрыв соединения, отказ в соединении, временная ошибка DNS | повтор по расписанию |
+| `2xx` | delivered; at most 4 KiB of the response body is read and discarded |
+| `410 Gone` | the receiver has disabled the subscription: the delivery becomes `dead` and the subscription is turned off; the merchant's other `pending` and `in_flight` deliveries move to `dead` with the reason `subscription_disabled`. The exception is a stale `410`: if the subscription address was changed while a request to the previous address was in flight, the response belongs to the old receiver. The subscription stays enabled, and the delivery returns to the queue at once (without a pause) and goes to the new address; this attempt counts towards the total of 8 |
+| the address failed the check at sending time (a forbidden range, including after a DNS change; an invalid format, or `http://` outside the exceptions) | the request is not sent; the delivery becomes `dead` at once without retries, and `last_error` is `blocked_address` or `invalid_address`. The subscription **stays enabled**: the merchant's next events will each get one such failure too, until the address is fixed through the API. Address errors do not count towards the breaker. A stale delivery to the previous address (if the address was changed in the meantime) is retried to the new one, as with a `410`. After the address is fixed, it can be returned to the queue with the `replay` command |
+| `429`, `503` with `Retry-After` | the next attempt is no earlier than the specified time (rule below) |
+| any other response: other `4xx` (including `401`, `403`, `404`), `5xx`, `3xx`, a timeout, a dropped connection, a refused connection, a temporary DNS error | a retry on schedule |
 
-- Редиректы не выполняются: `3xx` — это неудача, повтор по расписанию.
-- На текущем учебном стенде общий таймаут запроса — 5 секунд, таймаут соединения — 2 секунды. Обрабатывать событие лучше после ответа.
-- `401`, `403` и `404` тоже повторяются: продавец может исправить настройки внутри окна повторов.
+- Redirects are not followed: a `3xx` is a failure with a retry on schedule.
+- On the current learning stand the total request timeout is 5 seconds and the connection timeout is 2 seconds. It is better to process the event after responding.
+- `401`, `403` and `404` are retried too: the merchant may fix the settings within the retry window.
 
-## Повторы
+## Retries
 
-Первая попытка — сразу после приёма события. После каждой неудачи ждём по расписанию:
+The first attempt is made right after the event is received. After each failure we wait according to the schedule:
 
-| После неудачи № | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| After failure no. | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|
-| Пауза | 1 с | 5 с | 30 с | 2 мин | 10 мин | 1 ч | 6 ч |
+| Pause | 1 s | 5 s | 30 s | 2 min | 10 min | 1 h | 6 h |
 
-- Всего 8 попыток; окно повторов — около 7 часов 13 минут плюс время самих запросов. Пауза каждый раз меняется случайно на ±20 % (джиттер), чтобы повторы многих доставок не приходили стеной.
-- Если `Retry-After` есть, следующая попытка — не раньше, чем через `Retry-After` секунд (допускается и дата HTTP), но не раньше расписания и не позже чем через 1 час. Расписание, джиттер и верхняя граница — в настройках и проверяются при старте.
-- После восьмой неудачи доставка получает статус `dead` и попадает в DLQ. Её можно вернуть в очередь командой `replay`, если подписка включена; иначе API возвращает 409. `Webhook-Id` остаётся прежним, метка времени и подпись новые, счётчик попыток начинается заново. Получатель увидит это как обычный повтор.
-- Пока адрес «на паузе» из-за серии отказов (breaker, задача 7), его доставки откладываются; на окно повторов это не влияет.
+- 8 attempts in total; the retry window is about 7 hours 13 minutes plus the time of the requests themselves. Each pause is randomly changed by ±20% (jitter) so that the retries of many deliveries do not arrive as a wall.
+- If there is a `Retry-After`, the next attempt is no earlier than `Retry-After` seconds later (an HTTP date is accepted too), but no earlier than the schedule and no later than 1 hour. The schedule, the jitter and the upper bound are in the settings and are checked at startup.
+- After the eighth failure the delivery gets the status `dead` and goes to the DLQ. It can be returned to the queue with the `replay` command if the subscription is enabled; otherwise the API returns a 409. The `Webhook-Id` stays the same, the timestamp and signature are new, and the attempt counter starts again. The receiver will see it as an ordinary repeat.
+- While an address is "paused" because of a series of failures (the breaker, task 7), its deliveries are postponed; this does not affect the retry window.
 
-## Гарантии
+## Guarantees
 
-- **Повторяемая доставка.** Для корректного события при включённой подписке сервис записывает доставку до подтверждения Kafka и повторяет отправку при ошибках. При сохранности данных PostgreSQL и доступности ещё не прочитанного события в Kafka это позволяет восстановить обработку после отказа. Возможен повтор с тем же `Webhook-Id`: запрос мог дойти, а ответ потеряться. Exactly-once и успешное получение не гарантируются; после исчерпания попыток запись переходит в `dead`. Отказ на стенде точно между записью и подтверждением Kafka остаётся отдельной непроверенной границей; локальный интеграционный тест проверяет повторную обработку.
-- **Порядок не гарантируется.** Между платежами — никакого порядка. У одного платежа вебхук один.
-- **Не дольше окна повторов.** После окна доставка `dead`, а не потеряна: она видна в API и возвращается в очередь.
-- **Предел источника.** Если непрочитанное событие удалено из Kafka по сроку или размеру хранения, доставка по нему не создастся; на стенде срок хранения — 1 час. События при отсутствующей или выключенной подписке не восстанавливаются при её последующем включении. Недопустимые события пропускаются с метрикой. Дополнительные ограничения и открытые проверки — в [stage-6.md](stage-6.md).
+- **Repeatable delivery.** For a valid event with the subscription enabled, the service writes the delivery before the Kafka commit and retries sending on errors. As long as the PostgreSQL data is intact and an event not yet read is still available in Kafka, this makes it possible to resume processing after a failure. A repeat with the same `Webhook-Id` is possible: the request may have arrived while the response was lost. Exactly-once and successful receipt are not guaranteed; after the attempts are exhausted the record moves to `dead`. A failure on the stand exactly between the write and the Kafka commit remains a separate unchecked boundary; a local integration test checks reprocessing.
+- **Ordering is not guaranteed.** Between payments there is no order at all. One payment has one webhook.
+- **No longer than the retry window.** After the window the delivery is `dead`, not lost: it is visible in the API and can be returned to the queue.
+- **The limit of the source.** If an unread event has been deleted from Kafka by retention time or size, no delivery is created for it; on the stand the retention is 1 hour. Events that arrive while the subscription is missing or disabled are not restored when it is enabled later. Invalid events are skipped and counted in a metric. Additional limitations and open checks are in [stage-6.md](stage-6.md).
 
-## Что остаётся решить позже
+## Left to decide later
 
-- Запрос, уже отправленный в момент отключения подписки, может дойти до получателя; его аренда аннулируется, и устаревший ответ не меняет статус `dead`. Перед replay после повторного включения подписки нужно учитывать возможность такого повтора.
-- Нужен ли заголовок с номером попытки (`Webhook-Attempt`): для получателя он не обязателен, `webhook-sink` может считать попытки сам.
+- A request already sent at the moment the subscription is disabled may reach the receiver; its lease is cancelled, and a stale response does not change the `dead` status. Before a replay after re-enabling the subscription, the possibility of such a repeat must be taken into account.
+- Whether a header with the attempt number (`Webhook-Attempt`) is needed: it is not required for the receiver, and `webhook-sink` can count attempts itself.

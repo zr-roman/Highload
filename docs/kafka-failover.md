@@ -1,125 +1,127 @@
-# Kafka в кластере: Strimzi и отказ брокера
+# Kafka in the cluster: Strimzi and a broker failure
 
-Kafka стенда переехала из одного StatefulSet в кластер из трёх узлов под управлением оператора Strimzi. Главный вопрос этапа: что станет с платежами, которые ещё не дошли до Ledger, когда умрёт нода с брокером. Ответ, измеренный в шести прогонах: **платежи не теряются, а асинхронная доставка в Ledger встаёт примерно на 20 секунд**. Чтобы прийти к этому, пришлось найти и исправить три проблемы, и ни одна из них не была в самой Kafka. Опыты с отказом PostgreSQL — в [postgres-failover.md](postgres-failover.md), инструмент опытов — [load/Failover](../load/Failover).
+**English** | [Русский](kafka-failover.ru.md)
 
-## Как устроено
+The stand's Kafka moved from a single StatefulSet to a cluster of three nodes run by the Strimzi operator. The main question of the stage: what happens to the payments that have not reached the Ledger yet when the node with a broker dies. The answer, measured in six runs: **payments are not lost, and asynchronous delivery to the Ledger stops for about 20 seconds**. Getting there required finding and fixing three problems, and none of them was in Kafka itself. The PostgreSQL failure experiments are in [postgres-failover.md](postgres-failover.md), and the tool for the experiments is [load/Failover](../load/Failover).
+
+## How it works
 
 ```
  Payments.Api ── outbox (PostgreSQL) ── OutboxRelay ──► kafka-kafka-bootstrap:9092 ──► Ledger.Service
-                                        (один лидер,        │
-                                         advisory-lock)     ├─ kafka-broker-0  (agent-1)   брокер + контроллер KRaft
-                                                            ├─ kafka-broker-1  (agent-0)   брокер + контроллер KRaft
-                                                            └─ kafka-broker-2  (server-0)  брокер + контроллер KRaft
+                                        (one leader,        │
+                                         advisory lock)     ├─ kafka-broker-0  (agent-1)   broker + KRaft controller
+                                                            ├─ kafka-broker-1  (agent-0)   broker + KRaft controller
+                                                            └─ kafka-broker-2  (server-0)  broker + KRaft controller
 
- payments.captured: 8 партиций × 3 реплики, min.insync.replicas 2, продюсер acks=all + идемпотентность
+ payments.captured: 8 partitions × 3 replicas, min.insync.replicas 2, producer with acks=all + idempotence
 ```
 
-## Решения и почему
+## Decisions and why
 
-| Решение | Почему |
+| Decision | Why |
 |---|---|
-| Оператор Strimzi, а не свой StatefulSet | Как CloudNativePG для PostgreSQL: оператор перекатывает брокеры по одному и только когда все партиции остаются в ISR на остальных, топики хранятся как ресурсы `KafkaTopic` в git |
-| Три узла, каждый одновременно брокер и контроллер KRaft | Кворум из трёх контроллеров и три реплики партиции переживают потерю любой ноды. Отдельные контроллеры — ещё три JVM, ноутбук их не вмещает |
-| Один брокер на ноду (`podAntiAffinity: required`) | Отказ ноды забирает одну реплику партиции, никогда две |
-| `min.insync.replicas 2` и `acks=all` у продюсера | Запись подтверждается, только когда она есть на двух брокерах, и только после этого строка outbox удаляется. Один брокер лежит — запись идёт. Два — продюсеру отказывают, платежи ждут в outbox. Тот же выбор, что `dataDurability: required` у PostgreSQL |
-| Топик `payments.captured` объявлен как `KafkaTopic` | Его репликация записана в git. Сервисы по-прежнему вызывают `CreateTopics` при старте, теперь с коэффициентом репликации брокера по умолчанию (`-1`), а не 1 |
-| NetworkPolicy делает Strimzi (`networkPolicyPeers`) | Порт 9092 открыт для payments-api, ledger-service, самих брокеров и пода замеров `kafka-probe`, порты между брокерами — для брокеров и оператора |
-| Strimzi с провайдером `restricted` | Иначе поды брокеров по профилю baseline, и namespace с Pod Security `restricted` их не пустит |
+| The Strimzi operator, not our own StatefulSet | Like CloudNativePG for PostgreSQL: the operator rolls the brokers one at a time, and only when all partitions stay in the ISR on the others; topics are kept as `KafkaTopic` resources in git |
+| Three nodes, each both a broker and a KRaft controller | A quorum of three controllers and three replicas of a partition survive the loss of any node. Separate controllers would mean three more JVMs, which the laptop cannot fit |
+| One broker per node (`podAntiAffinity: required`) | A node failure takes away one replica of a partition, never two |
+| `min.insync.replicas 2` and `acks=all` in the producer | A write is confirmed only when it is on two brokers, and only after that is the outbox row deleted. One broker down: writing continues. Two down: the producer is refused, and payments wait in the outbox. The same choice as `dataDurability: required` in PostgreSQL |
+| The topic `payments.captured` is declared as a `KafkaTopic` | Its replication is recorded in git. The services still call `CreateTopics` at startup, now with the broker's default replication factor (`-1`) instead of 1 |
+| The NetworkPolicy is made by Strimzi (`networkPolicyPeers`) | Port 9092 is open to payments-api, ledger-service, the brokers themselves and the measurement pod `kafka-probe`; the ports between brokers are open to the brokers and the operator |
+| Strimzi with the `restricted` provider | Otherwise the broker pods follow the baseline profile, and a namespace with Pod Security `restricted` will not let them in |
 
-## Прогоны
+## Runs
 
-Каждый раз останавливалась agent-нода с брокером, у которого были лидеры партиций, и с лидером OutboxRelay. Основной PostgreSQL оставался на `server-0`, чтобы отказ Kafka не смешивался с failover базы. Нагрузка 50 платежей в секунду, нода лежит 90 секунд.
+Each time an agent node was stopped that had a broker with partition leaders and the OutboxRelay leader. The PostgreSQL primary stayed on `server-0`, so that the Kafka failure would not mix with a database failover. The load is 50 payments per second, and the node is down for 90 seconds.
 
 | | 0: `node-failure.ps1` | 1: Failover | 2: Failover | 3: Failover |
 |---|---|---|---|---|
-| Что изменено перед прогоном | — | keepalive в PostgreSQL | одиночные сервисы убраны с ноды, замеры Kafka в своём поде | проверка топика не держит outbox |
-| Ошибки у клиента | 57 из 7 470 (0,76 %) | 5 994 из 7 500 (80 %) | 57 из 7 445 (0,77 %) | 67 из 7 427 (0,90 %) |
-| Outbox: наибольшее ожидание | 115 с | 94 с | 40 с | **21 с** |
-| Outbox: строк, наибольшее | 5 559 | 16 | 1 864 | 928 |
-| Платежей в базе / успешных ответов | инварианты сходятся | 1 516 / 1 506 | 7 402 / 7 388 | 7 374 / 7 360 |
-| Наименьший ISR | 2 | 1 — упал второй брокер | 2 | 2 |
+| What was changed before the run | — | keepalive in PostgreSQL | single-copy services moved off the node, Kafka measurements in their own pod | the topic check does not hold up the outbox |
+| Client errors | 57 of 7,470 (0.76%) | 5,994 of 7,500 (80%) | 57 of 7,445 (0.77%) | 67 of 7,427 (0.90%) |
+| Outbox: longest wait | 115 s | 94 s | 40 s | **21 s** |
+| Outbox: most rows | 5,559 | 16 | 1,864 | 928 |
+| Payments in the database / successful responses | invariants hold | 1,516 / 1,506 | 7,402 / 7,388 | 7,374 / 7,360 |
+| Smallest ISR | 2 | 1: a second broker crashed | 2 | 2 |
 
-Прогоны 4 и 5 — не остановка ноды, а обрыв сети (`--mode partition`): ниже, отдельным разделом.
+Runs 4 and 5 are not a node stop but a network cut (`--mode partition`): they are in a separate section below.
 
-**Четыре ноды и две копии Traefik.** Тот же отказ после того, как Traefik, Ledger.Service и antifraud получили вторые копии на разных нодах, а в кластере была четвёртая нода: outbox у новой реплики через 13 с, наименьший ISR 2, потерь нет, но ошибок клиента 394 из 7 099 (5,6 %) против 0,9 %. Четвёртую ноду убрали: на одном ноутбуке она замедлила и переключение базы ([postgres-failover.md](postgres-failover.md#четвёртая-нода-опыт)).
+**Four nodes and two copies of Traefik.** The same failure after Traefik, Ledger.Service and antifraud got second copies on different nodes and the cluster had a fourth node: the outbox was at a new replica after 13 s, the smallest ISR was 2, and there were no losses, but there were 394 client errors out of 7,099 (5.6%) against 0.9%. The fourth node was removed: on one laptop it also slowed down the database switchover ([postgres-failover.md](postgres-failover.md#a-fourth-node-an-experiment)).
 
-Потерь не было ни разу: число платежей в базе не меньше числа успешных ответов, инварианты Ledger сходятся, после возвращения ноды все партиции вернулись в полный ISR, а Ledger догнал. Менялось только время, на которое вставала доставка в Ledger.
+There were no losses in any run: the number of payments in the database is at least the number of successful responses, the Ledger invariants hold, after the node came back all partitions returned to a full ISR, and the Ledger caught up. Only the time for which delivery to the Ledger stopped varied.
 
-**Прогон 0: блокировка мёртвого лидера.** Kafka отработала как надо: лидеры партиций сменились, ISR сократился до двух, запись не останавливалась. А outbox простоял до возвращения ноды. OutboxRelay и восстановление платежей работают в одном экземпляре, лидерство держится на сессионной advisory-блокировке PostgreSQL. Под-лидер умер вместе с нодой, но его соединение никто не закрыл: мёртвая нода не может послать ни FIN, ни RST. PostgreSQL считал сессию живой, второй экземпляр ждал лидерства 7 минут 20 секунд и получил его, только когда kubelet вернувшейся ноды убил старый контейнер. Без возвращения ноды он ждал бы до двух часов — столько по умолчанию в Linux ждёт TCP keepalive. Исправление — keepalive на стороне сервера (`tcp_keepalives_idle 10`, `interval 5`, `count 3` в [postgres.yaml](../deploy/k8s/postgres.yaml)): мёртвый клиент обнаруживается за ~25 секунд, сессия закрывается вместе с блокировками.
+**Run 0: the dead leader's lock.** Kafka worked as it should: the partition leaders changed, the ISR shrank to two, and writing did not stop. But the outbox stood still until the node came back. OutboxRelay and payment recovery work in one instance, and the leadership rests on a PostgreSQL session advisory lock. The leader pod died together with the node, but nobody closed its connection: a dead node can send neither FIN nor RST. PostgreSQL considered the session alive, and the second instance waited for the leadership for 7 minutes 20 seconds and got it only when the kubelet of the returned node killed the old container. Without the node coming back it would have waited for up to two hours, which is how long TCP keepalive waits by default in Linux. The fix is keepalive on the server side (`tcp_keepalives_idle 10`, `interval 5`, `count 3` in [postgres.yaml](../deploy/k8s/postgres.yaml)): a dead client is detected in ~25 seconds, and the session is closed together with its locks.
 
-**Прогон 1: Traefik и упавший второй брокер.** 80 % ошибок с медианой 3 мс: единственная копия Traefik стояла на останавливаемой ноде, вместе с ней пропал вход в кластер. А outbox стоял потому, что во время отказа **перезапустился брокер 2**, лидер кворума KRaft. Вернувшись, он падал с `IllegalStateException: Cannot transition to Follower with leader 2 and epoch 1 since it matches the local node.id` — пытался стать последователем самого себя. Это сценарий, описанный в KAFKA-16281. Пока лидерство кворума не перешло к брокеру 1, живой оставалась одна реплика, а при `min.insync.replicas 2` Kafka в одну копию не пишет. Брокер 2 упал ровно тогда, когда закончился замер Kafka, а замер запускал две JVM инструментов Kafka прямо в контейнере брокера, в его лимите памяти. Замеры перенесены в отдельный под, после этого второй брокер не падал ни разу.
+**Run 1: Traefik and a crashed second broker.** 80% errors with a median of 3 ms: the only copy of Traefik was on the node being stopped, and the entry to the cluster disappeared with it. The outbox stood still because during the failure **broker 2**, the leader of the KRaft quorum, **restarted**. On coming back it crashed with `IllegalStateException: Cannot transition to Follower with leader 2 and epoch 1 since it matches the local node.id`: it was trying to become a follower of itself. This is the scenario described in KAFKA-16281. Until the quorum leadership moved to broker 1, only one replica was alive, and with `min.insync.replicas 2` Kafka does not write to a single copy. Broker 2 crashed exactly when a Kafka measurement ended, and the measurement ran two JVMs of Kafka tools right in the broker's container, within its memory limit. The measurements were moved to a separate pod, and after that the second broker never crashed again.
 
-**Прогон 2: проверка топика.** Новый лидер outbox перед первой пачкой проверяет топик запросом `CreateTopics`. Запрос ушёл контроллеру из закешированных метаданных — брокеру на мёртвой ноде — и падал по таймауту 5 секунд раз за разом: `Outbox relay failed … Local: Timed out`, пауза секунда, снова. У партиций к этому времени уже были живые лидеры: по логам брокера 1, Kafka исключила брокер 0 и переназначила его партиции через 8 секунд после остановки. 40 секунд outbox ждал служебную проверку, которая для отправки не нужна.
+**Run 2: the topic check.** Before the first batch a new outbox leader checks the topic with a `CreateTopics` request. The request went to the controller from the cached metadata, a broker on the dead node, and timed out after 5 seconds again and again: `Outbox relay failed … Local: Timed out`, a one-second pause, and again. By that time the partitions already had live leaders: according to the logs of broker 1, Kafka excluded broker 0 and reassigned its partitions 8 seconds after the stop. For 40 seconds the outbox waited for a housekeeping check that is not needed for sending.
 
-**Прогон 3: после исправления.** Проверка топика теперь одна попытка без ожидания результата: если не ответила — `publishing anyway`, пачка уходит. Если топика правда нет, продюсер получит `UnknownTopicOrPart`, проверка взведётся снова и создаст топик перед следующей попыткой. По логам нового лидера: одна неудачная проверка (`Failed while waiting for controller: Local: Timed out`), сразу отправка, ни одной ошибки отправки.
+**Run 3: after the fix.** The topic check is now a single attempt whose result is not waited for: if there is no answer, `publishing anyway`, and the batch goes out. If the topic really does not exist, the producer gets `UnknownTopicOrPart`, the check is armed again and creates the topic before the next attempt. In the logs of the new leader: one failed check (`Failed while waiting for controller: Local: Timed out`), sending right away, and not a single send error.
 
-## Обрыв сети: проверка keepalive
+## Network cut: checking keepalive
 
-`docker stop` — аккуратный отказ: процессы на ноде получают сигнал и закрывают свои соединения, и партнёры узнают об этом сразу. Так не умирает машина, у которой пропало питание или сеть: соединения с ней просто замолкают. Режим `--mode partition` отключает ноду от сети k3d (`docker network disconnect`), не останавливая её: всё на ней работает, но ни один пакет не уходит и не приходит, ничего не закрывается. Именно для этого случая в PostgreSQL включён keepalive.
+`docker stop` is a tidy failure: the processes on the node receive a signal and close their connections, and their peers find out at once. A machine that loses power or network does not die like that: connections to it simply go silent. The mode `--mode partition` disconnects the node from the k3d network (`docker network disconnect`) without stopping it: everything on it keeps working, but not a single packet leaves or arrives, and nothing is closed. Keepalive was turned on in PostgreSQL for exactly this case.
 
-| | Прогон 3: `docker stop` | Прогон 4: обрыв сети | Прогон 5: обрыв сети, таймауты клиентов 10 с |
+| | Run 3: `docker stop` | Run 4: network cut | Run 5: network cut, client timeouts 10 s |
 |---|---|---|---|
-| Лидерство outbox перешло | через 6 с | **через 18 с** — keepalive закрыл сессию мёртвого пода | через 19 с |
-| Outbox: наибольшее ожидание | 21 с | 33 с (в повторе того же прогона — 82 с) | **31 с** |
-| Отставание Ledger, наибольшее | 59 сообщений | **2 578 сообщений** (в повторе — 4 040) | **45 сообщений** |
-| Ошибки у клиента | 0,90 % | 4,92 % | 2,40 % |
-| Платежей в базе / успешных ответов | 7 374 / 7 360 | 7 049 / 7 014 | 7 158 / 7 125 |
+| The outbox leadership moved | after 6 s | **after 18 s**: keepalive closed the dead pod's session | after 19 s |
+| Outbox: longest wait | 21 s | 33 s (82 s in a repeat of the same run) | **31 s** |
+| Ledger lag, maximum | 59 messages | **2,578 messages** (4,040 in the repeat) | **45 messages** |
+| Client errors | 0.90% | 4.92% | 2.40% |
+| Payments in the database / successful responses | 7,374 / 7,360 | 7,049 / 7,014 | 7,158 / 7,125 |
 
-**Keepalive работает.** В прогоне 0, без keepalive, второй экземпляр получил лидерство outbox только после возвращения ноды. С keepalive — через 18 секунд обрыва: PostgreSQL не дождался ответа на пробы, закрыл сессию отрезанного пода и снял его блокировки.
+**Keepalive works.** In run 0, without keepalive, the second instance got the outbox leadership only after the node came back. With keepalive it took 18 seconds of the cut: PostgreSQL got no answer to its probes, closed the session of the isolated pod and released its locks.
 
-**Ledger почти минуту не читал.** Координатором группы `ledger` был брокер на отрезанной ноде. Консьюмер слал ему heartbeat и 45 секунд ждал ответа — столько по умолчанию `session.timeout.ms`, — потом сдал все партиции и вступил в группу заново (`SESSTMOUT … after 45160 ms without a successful response from the group coordinator`). При `docker stop` соединение с координатором закрывалось, и консьюмер сразу искал нового. Тот же класс проблемы, что с блокировкой outbox: молчащий партнёр держит клиента до таймаута. `session.timeout.ms` у Ledger сокращён до 10 секунд, heartbeat — раз в 3 секунды (`PaymentsConsumer`).
+**The Ledger did not read for almost a minute.** The coordinator of the `ledger` group was a broker on the isolated node. The consumer sent it heartbeats and waited 45 seconds for an answer, which is the default `session.timeout.ms`, then gave up all partitions and joined the group again (`SESSTMOUT … after 45160 ms without a successful response from the group coordinator`). With `docker stop` the connection to the coordinator was closed, and the consumer looked for a new one at once. It is the same class of problem as with the outbox lock: a silent peer holds a client until the timeout. The Ledger's `session.timeout.ms` was reduced to 10 seconds, with a heartbeat every 3 seconds (`PaymentsConsumer`).
 
-**Продюсер outbox ждал отрезанный брокер минуту.** В повторе прогона 4 outbox ждал 82 секунды, хотя новый лидер outbox появился через 21. Запросы, отправленные брокеру 0 до обрыва, висели до таймаута librdkafka `socket.timeout.ms` — 60 секунд по умолчанию (`Timed out ProduceRequest in flight (after 60080ms)`), а идемпотентный продюсер не шлёт новых сообщений в партицию, пока не решилась судьба отправленных: иначе нарушится порядок. `OutboxRelay` ждёт всю пачку, и три зависшие партиции держали отправку целиком. К тому же отрезанный брокер был контроллером KRaft: новый контроллер появился через ~40 секунд, и только через 10 секунд после этого брокер 0 исключён. `socket.timeout.ms` у продюсера сокращён до 10 секунд (`Program.cs`): зависший запрос отменяется, продюсер шлёт в нового лидера, идемпотентность не даёт повтору записать дважды.
+**The outbox producer waited a minute for the isolated broker.** In the repeat of run 4 the outbox waited 82 seconds, although a new outbox leader appeared after 21. The requests sent to broker 0 before the cut hung until the librdkafka timeout `socket.timeout.ms`, 60 seconds by default (`Timed out ProduceRequest in flight (after 60080ms)`), and an idempotent producer does not send new messages to a partition until the fate of those already sent is settled: otherwise the order would be broken. `OutboxRelay` waits for the whole batch, and three stuck partitions held up all the sending. Besides, the isolated broker was the KRaft controller: a new controller appeared after ~40 seconds, and only 10 seconds after that was broker 0 excluded. The producer's `socket.timeout.ms` was reduced to 10 seconds (`Program.cs`): the stuck request is cancelled, the producer sends to the new leader, and idempotence prevents the repeat from being written twice.
 
-**Прогон 5 — оба таймаута сокращены.** Outbox ждал 31 секунду вместо 82 и опустел через 13 секунд после смены лидера outbox, пока нода ещё была отрезана. Ledger отстал на 45 сообщений вместо 2 578–4 040: консьюмер находит нового координатора за 10 секунд, а не за 45.
+**Run 5: both timeouts reduced.** The outbox waited 31 seconds instead of 82 and emptied 13 seconds after the outbox leader changed, while the node was still isolated. The Ledger lagged by 45 messages instead of 2,578–4,040: the consumer finds a new coordinator in 10 seconds rather than 45.
 
-**Ограничение стенда.** После `docker network connect` нода снова `Ready`, но сеть между её подами и подами других нод не восстановилась: брокер на ней не вернулся в ISR, копия CoreDNS на ней не отвечала остальным, и DNS в кластере работал через раз. Помог перезапуск контейнера ноды: k3s при старте заново настраивает flannel. Это свойство k3d, а не Kubernetes, и `load/Failover` в режиме `partition` теперь перезапускает ноду после возвращения в сеть. Сам обрыв при этом остаётся честным: всё, что меряет прогон, происходит до возвращения.
+**A limitation of the stand.** After `docker network connect` the node is `Ready` again, but the network between its pods and the pods of other nodes was not restored: the broker on it did not return to the ISR, the CoreDNS copy on it did not answer the others, and DNS in the cluster worked every other time. Restarting the node's container helped: at startup k3s sets up flannel again. This is a property of k3d, not of Kubernetes, and `load/Failover` in `partition` mode now restarts the node after it is back on the network. The cut itself remains honest: everything the run measures happens before the return.
 
-## Из чего состоят 21 секунда
+## What the 21 seconds consist of
 
-| Отрезок | ≈ | Что можно сделать |
+| Segment | ≈ | What can be done |
 |---|---|---|
-| Второй экземпляр берёт лидерство outbox: блокировку он пробует раз в 5 секунд | 6 с | Пробовать чаще — больше запросов к базе от ждущих экземпляров |
-| Kafka исключает брокер и переназначает его партиции, продюсер ждёт | ~8 с | Уменьшить `broker.session.timeout.ms` — на перегруженной машине Kafka начнёт исключать живые брокеры |
-| Одна проверка топика с таймаутом 5 секунд | ~5 с | Таймаут 1–2 секунды или проверка при старте продюсера, а не при каждой смене лидера |
+| The second instance takes the outbox leadership: it tries the lock once every 5 seconds | 6 s | Trying more often means more queries to the database from the waiting instances |
+| Kafka excludes the broker and reassigns its partitions while the producer waits | ~8 s | Reduce `broker.session.timeout.ms`; on an overloaded machine Kafka will start excluding live brokers |
+| One topic check with a timeout of 5 seconds | ~5 s | A timeout of 1–2 seconds, or a check when the producer starts rather than on every change of leader |
 
-Для асинхронной доставки в Ledger это приемлемая цена: клиент её не видит, платёж уже записан и подтверждён, outbox держит его в PostgreSQL сколько нужно.
+For asynchronous delivery to the Ledger this is an acceptable price: the client does not see it, the payment is already written and confirmed, and the outbox keeps it in PostgreSQL for as long as needed.
 
-## Находки
+## Findings
 
-1. **Самым долгим звеном восстановления была служебная операция, а не Kafka.** Kafka переключила партиции за 8 секунд. Проверка топика при смене лидера outbox зависела от одного конкретного брокера и держала отправку 40 секунд, хотя сама отправка от этого брокера не зависела.
-2. **Мёртвая нода не закрывает соединения.** Сессионные блокировки, держатели соединений, сессии — всё, что держится на TCP-соединении, переживает смерть клиента до keepalive. В опытах с PostgreSQL этого не было видно: там вместе с основным экземпляром рвались все соединения.
-3. **Замер не должен жить в контейнере того, что замеряют.** Инструменты Kafka — это JVM: запущенные в контейнере брокера, они делят его лимит памяти. Первый прогон инструмента уронил брокер, и отказ одной ноды превратился в отказ двух брокеров.
-4. **Одиночные сервисы растекаются по нодам.** Перед прошлыми опытами Traefik и другие одиночные сервисы вручную переносили на `server-0`, но после перезапусков они снова оказались на agent-нодах. Теперь [load/Failover](../load/Failover) сам убирает их с останавливаемой ноды перед прогоном.
-5. **`docker stop` — аккуратный отказ.** В прогонах 1–3 лидерство outbox переходило за 1–6 секунд: при остановке контейнера ноды поды получают сигнал и закрывают соединения сами. Keepalive проверен отдельно, обрывом сети: лидерство перешло за 18 секунд (раздел «Обрыв сети»).
-6. **Ошибка KRaft на перезапуске лидера кворума.** Брокер, который был лидером кворума, после перезапуска падал, пока лидерство не забрал другой. Сама по себе она не проявилась, только вместе с перезапуском брокера во время отказа другого.
-7. **Молчащий партнёр держит клиента на весь его таймаут, а у клиентов Kafka таймауты большие.** Координатор группы — `session.timeout.ms`, 45 секунд по умолчанию; запрос продюсера — `socket.timeout.ms`, 60 секунд. При `docker stop` их не видно: соединения закрываются сразу. При обрыве сети они и задали время простоя; сокращение обоих до 10 секунд убрало из него почти минуту (82 → 31 с у outbox, 4 040 → 45 сообщений у Ledger).
+1. **The longest link in the recovery was a housekeeping operation, not Kafka.** Kafka switched the partitions in 8 seconds. The topic check on a change of the outbox leader depended on one specific broker and held up sending for 40 seconds, although the sending itself did not depend on that broker.
+2. **A dead node does not close connections.** Session locks, connection holders, sessions: everything that rests on a TCP connection outlives the client until keepalive. This was not visible in the PostgreSQL experiments: there all connections broke together with the primary.
+3. **A measurement must not live in the container of what it measures.** Kafka tools are JVMs: started in the broker's container, they share its memory limit. The first run of the tool brought a broker down, and the failure of one node turned into the failure of two brokers.
+4. **Single-copy services spread over the nodes.** Before the earlier experiments Traefik and other single-copy services were moved to `server-0` by hand, but after restarts they ended up on agent nodes again. Now [load/Failover](../load/Failover) itself moves them off the node to be stopped before a run.
+5. **`docker stop` is a tidy failure.** In runs 1–3 the outbox leadership moved in 1–6 seconds: when a node's container is stopped, the pods receive a signal and close their connections themselves. Keepalive was checked separately, with a network cut: the leadership moved in 18 seconds (the section "Network cut").
+6. **A KRaft error on restarting the quorum leader.** A broker that had been the quorum leader kept crashing after a restart until another one took the leadership. It did not show up by itself, only together with a broker restart during the failure of another one.
+7. **A silent peer holds a client for its whole timeout, and Kafka clients have long timeouts.** For the group coordinator it is `session.timeout.ms`, 45 seconds by default; for a producer request it is `socket.timeout.ms`, 60 seconds. With `docker stop` they are not visible: the connections are closed at once. With a network cut they were what set the downtime; reducing both to 10 seconds removed almost a minute of it (82 → 31 s for the outbox, 4,040 → 45 messages for the Ledger).
 
-## Что упрощено по сравнению с продакшеном
+## What is simplified compared with production
 
-| На стенде | В продакшене |
+| On the stand | In production |
 |---|---|
-| Брокер и контроллер KRaft в одном процессе | Отдельный пул контроллеров: перезапуск брокера не трогает кворум |
-| Три узла на одном ноутбуке | Брокеры в разных зонах доступности, `rack` в Strimzi и rack-aware размещение реплик |
-| Listener без шифрования и аутентификации | TLS и SCRAM или mTLS, пользователи как `KafkaUser` |
-| Тома на диске ноды, удержание 1 час и 64 МБ на партицию | Сетевые или локальные NVMe-диски, удержание по требованиям бизнеса |
-| Опыты — остановка ноды и обрыв её сети | Ещё зависший диск, частичная потеря пакетов, перезапуск брокера под нагрузкой |
-| После обрыва сети ноду приходится перезапускать: в k3d сеть подов сама не восстанавливается | В настоящем кластере нода, вернувшаяся в сеть, работает дальше |
+| The broker and the KRaft controller in one process | A separate pool of controllers: restarting a broker does not touch the quorum |
+| Three nodes on one laptop | Brokers in different availability zones, `rack` in Strimzi and rack-aware replica placement |
+| A listener without encryption and authentication | TLS and SCRAM or mTLS, users as `KafkaUser` |
+| Volumes on the node's disk, retention of 1 hour and 64 MB per partition | Network or local NVMe disks, retention according to business requirements |
+| The experiments are a node stop and a network cut | Also a hung disk, partial packet loss, a broker restart under load |
+| After a network cut the node has to be restarted: in k3d the pod network does not recover by itself | In a real cluster a node that is back on the network simply keeps working |
 
-## Как повторить
+## How to repeat
 
 ```powershell
-# Кластер Kafka, топик и распределение лидеров
+# The Kafka cluster, the topic and the distribution of leaders
 kubectl -n highload get kafka,kafkanodepool,kafkatopic
 kubectl -n highload get pods -l strimzi.io/cluster=kafka -o wide
 kubectl -n highload exec kafka-broker-0 -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic payments.captured
 kubectl -n highload exec kafka-broker-0 -- /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server localhost:9092 describe --status
 
-# Отказ ноды с брокером и лидером outbox: подготовка стенда, замеры, проверки, отчёт в load/reports/failover-<время>/
+# Failure of the node with a broker and the outbox leader: preparing the stand, measurements, checks, a report in load/reports/failover-<time>/
 dotnet run --project load\Failover -c Release -- --node agent-1 --rate 50
 
-# То же, но обрыв сети: нода работает, соединения с ней молчат
+# The same, but a network cut: the node works, the connections to it are silent
 dotnet run --project load\Failover -c Release -- --mode partition --node agent-1 --rate 50
 ```
 
-Проверки инструмента: инварианты Ledger, платежей в базе не меньше успешных ответов, стенд восстановился, outbox перешёл к другой реплике, пока нода лежала, Kafka писала с двумя брокерами, другие брокеры не перезапускались. Если какой-нибудь брокер перезапустится, его последний лог сохраняется рядом с отчётом.
+The tool's checks: the Ledger invariants, at least as many payments in the database as successful responses, the stand recovered, the outbox moved to another replica while the node was down, Kafka kept writing with two brokers, other brokers did not restart. If any broker restarts, its last log is saved next to the report.

@@ -1,220 +1,222 @@
-# Нагрузочное тестирование этапа 1
+# Load testing of stage 1
 
-Сколько платежей в секунду выдерживает этап 1 на ноутбуке, где у него колено, во что он упирается и сходятся ли деньги под перегрузкой. Путь платежа: k6 → Payments.Api → БД payments (платёж и строка outbox) → OutboxRelay → Kafka → Ledger.Service → БД ledger.
+**English** | [Русский](load-testing.ru.md)
 
-## Коротко
+How many payments per second stage 1 sustains on a laptop, where its knee is, what limits it, and whether the money adds up under overload. The path of a payment: k6 → Payments.Api → the payments database (the payment and an outbox row) → OutboxRelay → Kafka → Ledger.Service → the ledger database.
 
-- **Приём платежей держит 1500 в секунду с p99 = 48 мс.** Колено — между 1500 и 2000: на 2000 p99 вырастает в 6 раз, до 290 мс, и k6 уже не успевает отправить 2,3 % платежей. Потолок — около 1850–2100 платежей в секунду, когда процессор ноутбука занят на 94 %.
-- **Вся система без отставания журнала держит около 1500 в секунду.** Выше платежи по-прежнему принимаются, а события копятся в outbox и разбираются после пика: outbox работает как буфер.
-- **Деньги сходятся и под перегрузкой.** После ступеней до 3000 в секунду, когда в outbox копилось до 116 тысяч событий, сверка показала 1 553 112 проведённых платежей в базе платежей и ровно столько же в журнале. Зависших платежей нет.
-- **Асинхронная часть на стенде упирается в проброс порта Docker Desktop.** Весь трафик Kafka идёт через процесс `com.docker.backend`, а Windows держала его в режиме эффективности с приоритетом `Idle`. При загрузке процессора 94 % он почти не получал времени, и relay переносил около 100 событий в секунду вместо 1900.
-- **Методика важна не меньше железа.** Одна и та же нагрузка 1500 в секунду в Debug с трейсом каждого запроса и в Release с выборкой трейсов 1 % отличается по времени ответа в 14–26 раз.
+## In short
 
-## Стенд
+- **Payment intake sustains 1500 per second with p99 = 48 ms.** The knee is between 1500 and 2000: at 2000 p99 grows sixfold, to 290 ms, and k6 can no longer send 2.3% of the payments in time. The ceiling is about 1850–2100 payments per second, when the laptop's processor is 94% busy.
+- **The whole system without a journal lag sustains about 1500 per second.** Above that payments are still accepted, while events build up in the outbox and are worked through after the peak: the outbox acts as a buffer.
+- **The money adds up under overload too.** After steps of up to 3000 per second, when up to 116,000 events had built up in the outbox, the reconciliation showed 1,553,112 captured payments in the payments database and exactly the same number in the journal. There are no stuck payments.
+- **On this stand the asynchronous part is limited by the Docker Desktop port forwarding.** All Kafka traffic goes through the process `com.docker.backend`, and Windows kept it in efficiency mode with the priority `Idle`. With the processor 94% busy it got almost no time, and the relay moved about 100 events per second instead of 1900.
+- **The method matters no less than the hardware.** The same load of 1500 per second in Debug with a trace of every request and in Release with 1% trace sampling differs in response time by a factor of 14–26.
+
+## The stand
 
 | | |
 |---|---|
-| Ноутбук | тот же, что в [исследовании PostgreSQL](postgres-experiments.md): Intel Core i5-8250U (4 ядра / 8 потоков, под нагрузкой ~2,27 ГГц), 24 ГБ, SSD, Windows 11 |
-| PostgreSQL | 15.12, нативно, порт 5433, `shared_buffers` = 1 ГБ |
-| Kafka | apache/kafka 4.0.0, один узел в режиме KRaft, в Docker Desktop (WSL2); топик `payments.captured`, 8 партиций |
-| Телеметрия | Aspire Dashboard в Docker, OTLP |
-| Payments.Api | .NET 10, Release; пул 16 соединений, `statement_timeout` = 5 с; relay читает outbox пачками по 500 |
-| Ledger.Service | .NET 10, Release; пул 8 соединений; пачка на партицию — до 500 платежей или 20 мс |
-| Банк | заглушка внутри Payments.Api: отвечает без задержки, отклоняет 2 % платежей |
-| Генератор нагрузки | k6 на той же машине |
+| Laptop | the same as in the [PostgreSQL study](postgres-experiments.md): Intel Core i5-8250U (4 cores / 8 threads, ~2.27 GHz under load), 24 GB, SSD, Windows 11 |
+| PostgreSQL | 15.12, native, port 5433, `shared_buffers` = 1 GB |
+| Kafka | apache/kafka 4.0.0, one node in KRaft mode, in Docker Desktop (WSL2); topic `payments.captured`, 8 partitions |
+| Telemetry | Aspire Dashboard in Docker, OTLP |
+| Payments.Api | .NET 10, Release; a pool of 16 connections, `statement_timeout` = 5 s; the relay reads the outbox in batches of 500 |
+| Ledger.Service | .NET 10, Release; a pool of 8 connections; a batch per partition of up to 500 payments or 20 ms |
+| Bank | a stub inside Payments.Api: answers without a delay, declines 2% of payments |
+| Load generator | k6 on the same machine |
 
-Всё работает на одном ноутбуке и делит один процессор. Это главное ограничение стенда, и ниже оно видно во всех выводах.
+Everything runs on one laptop and shares one processor. This is the main limitation of the stand, and below it shows in all the conclusions.
 
-## Методика
+## Method
 
-- **Открытая модель нагрузки.** Сценарий `constant-arrival-rate` в [load/payments.js](../load/payments.js): платежи приходят с заданной частотой, как бы медленно ни отвечал сервис. В закрытой модели, где N пользователей отправляют запросы по кругу, медленный сервис незаметно снижает себе нагрузку.
-- **Виртуальные пользователи (VU).** Заранее создаются 10 % от заданной частоты (не меньше 50), всего не больше 500. Если в момент отправки свободного VU нет, k6 платёж не отправляет и считает его в `dropped_iterations`. Таких платежей нет ни в нагрузке, ни в перцентилях, поэтому их доля — отдельный порог.
-- **Пороги, при которых ступень засчитывается:** ошибок меньше 1 %, p95 < 200 мс, p99 < 500 мс, не отправлено меньше 1 % запланированных платежей.
-- **Сборка и телеметрия.** Сервисы в Release. Трейсы — выборка 1 % (`OTEL_TRACES_SAMPLER=parentbased_traceidratio`, `OTEL_TRACES_SAMPLER_ARG=0.01`); метрики считаются по всем запросам.
-- **Прогрев.** Перед первой ступенью — 20 секунд нагрузки не выше 1000 в секунду без замера. Ступени запускает [load/ladder.ps1](../load/ladder.ps1); графики каждой ступени он сохраняет в HTML-отчёт k6.
-- **Чистое состояние.** Ступень начинается при пустом outbox.
-- **Корректность.** После каждой ступени — `/invariants` (двойная запись, совпадение балансов с проводками, нулевая сумма балансов), после серии — сверка базы платежей с журналом.
-- **Отставание журнала.** Сравниваю прирост `payments` в `/invariants` с числом проведённых платежей. Проведённых — 98 % успешных запросов: остальные 2 % отклоняет банк (по сверке 31 492 из 1 584 604).
+- **An open load model.** The `constant-arrival-rate` scenario in [load/payments.js](../load/payments.js): payments arrive at a given rate, however slowly the service responds. In a closed model, where N users send requests in a loop, a slow service quietly reduces its own load.
+- **Virtual users (VUs).** 10% of the given rate are created in advance (at least 50), 500 in total at most. If there is no free VU at the moment of sending, k6 does not send the payment and counts it in `dropped_iterations`. Such payments are neither in the load nor in the percentiles, so their share is a separate threshold.
+- **The thresholds at which a step counts:** fewer than 1% errors, p95 < 200 ms, p99 < 500 ms, less than 1% of the planned payments not sent.
+- **Build and telemetry.** The services are in Release. Traces are sampled at 1% (`OTEL_TRACES_SAMPLER=parentbased_traceidratio`, `OTEL_TRACES_SAMPLER_ARG=0.01`); metrics are counted for all requests.
+- **Warm-up.** Before the first step, 20 seconds of load of no more than 1000 per second without a measurement. The steps are run by [load/ladder.ps1](../load/ladder.ps1); it saves the charts of each step to a k6 HTML report.
+- **A clean state.** A step starts with an empty outbox.
+- **Correctness.** After every step `/invariants` (double entry, balances matching the postings, a zero sum of balances), and after the series a reconciliation of the payments database with the journal.
+- **Journal lag.** I compare the growth of `payments` in `/invariants` with the number of captured payments. Captured payments are 98% of the successful requests: the other 2% are declined by the bank (31,492 of 1,584,604 by the reconciliation).
 
-К этой методике я пришёл не сразу. Первые серии шли в Debug, без прогрева и с трейсом каждого запроса. Что это меняет — в разделе [«Что исказило первые серии»](#что-исказило-первые-серии).
+I did not arrive at this method right away. The first series ran in Debug, without a warm-up and with a trace of every request. What this changes is in the section ["What distorted the first series"](#what-distorted-the-first-series).
 
-## Ступенчатая нагрузка
+## Stepped load
 
-Серия 21.10, 19:47–19:53: Release, выборка трейсов 1 %, прогрев, по минуте на ступень.
+The series of 21 Oct, 19:47–19:53: Release, 1% trace sampling, a warm-up, one minute per step.
 
-| Цель, /с | Факт, /с | p50, мс | p95, мс | p99, мс | Максимум, мс | Не отправлено | Ошибки |
+| Target, /s | Actual, /s | p50, ms | p95, ms | p99, ms | Maximum, ms | Not sent | Errors |
 |---|---|---|---|---|---|---|---|
-| 1500 | 1499 | 3,3 | 16 | 48 | 189 | 0,07 % | 0 |
-| 2000 | 1949 | 6,1 | 161 | 290 | 1 300 | 2,3 % | 0 |
-| 2500 | 1844 | 195 | 481 | 686 | 1 880 | 26 % | 0 |
-| 3000 | 2085 | 202 | 383 | 523 | 979 | 30 % | 147 |
+| 1500 | 1499 | 3.3 | 16 | 48 | 189 | 0.07% | 0 |
+| 2000 | 1949 | 6.1 | 161 | 290 | 1,300 | 2.3% | 0 |
+| 2500 | 1844 | 195 | 481 | 686 | 1,880 | 26% | 0 |
+| 3000 | 2085 | 202 | 383 | 523 | 979 | 30% | 147 |
 
-![Ступенчатая нагрузка](img/load-ladder.png)
+![Stepped load](img/load-ladder.png)
 
-- **1500 — все пороги пройдены.** Отдельный двухминутный прогон на 1500 дал p50 = 3,6 мс, p99 = 76 мс, не отправлено 0,3 %, и журнал к концу прогона полностью догнал платежи.
-- **2000 — колено.** p99 вырос в 6 раз, а k6 не отправил 2,3 % платежей.
-- **2500 и 3000 — насыщение.** Фактическая скорость перестаёт расти и держится около 1850–2100 в секунду. k6 упёрся в лимит 500 VU (`Insufficient VUs` в логе), поэтому дальше задержка не растёт: при 500 запросах в работе и ~1850 ответах в секунду она около 500 / 1850 ≈ 0,27 с (закон Литтла). Всё, что сверх, уходит в «не отправлено».
-- **147 ошибок на 3000 — отказы TCP в первую секунду** (`connectex: ... actively refused it`). k6 открывает 300 соединений разом, очередь входящих соединений переполняется, и Windows отвечает отказом. Сам сервис не вернул ни одной ошибки ни на одной ступени.
+- **1500: all thresholds met.** A separate two-minute run at 1500 gave p50 = 3.6 ms, p99 = 76 ms, 0.3% not sent, and by the end of the run the journal had fully caught up with the payments.
+- **2000 is the knee.** p99 grew sixfold, and k6 did not send 2.3% of the payments.
+- **2500 and 3000 are saturation.** The actual rate stops growing and stays at about 1850–2100 per second. k6 hit the limit of 500 VUs (`Insufficient VUs` in the log), so the latency does not grow any further: with 500 requests in progress and ~1850 responses per second it is about 500 / 1850 ≈ 0.27 s (Little's law). Everything above that goes into "not sent".
+- **The 147 errors at 3000 are TCP refusals in the first second** (`connectex: ... actively refused it`). k6 opens 300 connections at once, the queue of incoming connections overflows, and Windows answers with a refusal. The service itself did not return a single error at any step.
 
-## Корректность под перегрузкой
+## Correctness under overload
 
-Сверка после ступеней, когда очередь разобралась:
+The reconciliation after the steps, once the queue had been worked through:
 
 | | |
 |---|---|
-| Проведено в базе платежей (`status = 'captured'`) | 1 553 112 |
-| Учтено в журнале (`processed_payments`) | 1 553 112 |
-| Отклонено банком | 31 492 (2,0 %) |
-| Зависших в `created` | 0 |
-| Строк в outbox | 0 |
-| `/invariants` | ok: несбалансированных платежей 0, расхождений балансов с проводками 0, сумма всех балансов 0 |
+| Captured in the payments database (`status = 'captured'`) | 1,553,112 |
+| Recorded in the journal (`processed_payments`) | 1,553,112 |
+| Declined by the bank | 31,492 (2.0%) |
+| Stuck in `created` | 0 |
+| Rows in the outbox | 0 |
+| `/invariants` | ok: 0 unbalanced payments, 0 mismatches between balances and postings, the sum of all balances is 0 |
 
-Это итог за все прогоны с начала тестов, включая ступени до 3000 в секунду. Ни один платёж не потерян и не учтён дважды. Так работают три механизма: строка outbox пишется той же SQL-командой, что и смена статуса; Kafka доставляет событие хотя бы один раз; журнал отсекает повторы по `processed_payments`. После прогонов A–C (ниже), где отставание доходило примерно до 220 тысяч событий, `/invariants` тоже каждый раз возвращал ok.
+This is the total for all runs since the start of the tests, including the steps of up to 3000 per second. Not a single payment was lost or recorded twice. Three mechanisms do this: an outbox row is written with the same SQL command as the status change; Kafka delivers an event at least once; the journal filters out repeats by `processed_payments`. After runs A–C (below), where the lag reached about 220,000 events, `/invariants` also returned ok every time.
 
-## Во что упирается приём платежей
+## What limits payment intake
 
-![Процессор во время ступени 2500/с](img/load-cpu.png)
+![The processor during the 2500/s step](img/load-cpu.png)
 
-- **Процессор ноутбука занят на 94 %:** PostgreSQL — 47,5 %, Payments.Api — 19,9 %, k6 — 16,3 %.
-- **База не заставляет себя ждать.** В `pg_stat_activity` из соединений Payments.Api 11–18 простаивают (`idle`, `ClientRead`), активны 1–5. Запросы ждут процессора в самом приложении, а не ответа базы.
-- **Прогноз из исследования PostgreSQL подтвердился.** Там без горячих строк база давала ~4600 транзакций в секунду, «то есть грубо ~2 300 платежей при двух транзакциях на платёж». Вышло 1850–2100, и теперь процессор делят ещё k6, сервисы и Kafka.
-- **k6 сам отнимает шестую часть процессора.** На отдельной машине для генератора нагрузки потолок был бы выше.
+- **The laptop's processor is 94% busy:** PostgreSQL 47.5%, Payments.Api 19.9%, k6 16.3%.
+- **The database does not keep anyone waiting.** In `pg_stat_activity`, 11–18 of the Payments.Api connections are idle (`idle`, `ClientRead`) and 1–5 are active. Requests wait for the processor in the application itself, not for a response from the database.
+- **The forecast from the PostgreSQL study was confirmed.** There, without hot rows, the database gave ~4600 transactions per second, "that is roughly ~2,300 payments at two transactions per payment". The result was 1850–2100, and now k6, the services and Kafka share the processor too.
+- **k6 itself takes a sixth of the processor.** With a separate machine for the load generator the ceiling would be higher.
 
-## Асинхронная часть: почему отстаёт журнал
+## The asynchronous part: why the journal lags
 
-### Наблюдение
+### Observation
 
-На ступенях от 2000 outbox рос почти со скоростью проведения платежей. Оценка — по снимкам `count(*)` раз в несколько секунд:
+At steps from 2000 the outbox grew almost at the rate at which payments were captured. The estimate is from `count(*)` snapshots every few seconds:
 
-| Ступень | Рост outbox | Проводится платежей |
+| Step | Outbox growth | Payments captured |
 |---|---|---|
-| 2000 | ~1870 в секунду | ~1910 в секунду |
-| 2500 | ~2000 в секунду | ~1810 в секунду |
-| 3000 | ~2160 в секунду | ~2040 в секунду |
+| 2000 | ~1870 per second | ~1910 per second |
+| 2500 | ~2000 per second | ~1810 per second |
+| 3000 | ~2160 per second | ~2040 per second |
 
-Значит, под нагрузкой relay почти ничего не переносил. Ledger в это время простаивал: событий не поступало. Как только ступень заканчивалась, outbox быстро разбирался. Ошибок relay в логах Payments.Api нет — он не падал, а голодал.
+So under load the relay moved almost nothing. The Ledger was idle at that time: no events were arriving. As soon as a step ended, the outbox was worked through quickly. There are no relay errors in the Payments.Api logs: it was not failing, it was starving.
 
-### Где relay теряет время
+### Where the relay loses time
 
-Метрика `payments.outbox.stage.duration` делит цикл relay на этапы. P50 при нагрузке 2000 в секунду:
+The metric `payments.outbox.stage.duration` divides the relay loop into stages. P50 at a load of 2000 per second:
 
-| Этап | Пачка 500 (прогон A) | Пачка 5000 (прогон B) |
+| Stage | Batch of 500 (run A) | Batch of 5000 (run B) |
 |---|---|---|
-| Чтение пачки из outbox (`read`) | 5–25 мс | 25–75 мс |
-| Отправка в Kafka и ожидание подтверждений (`produce`) | от 2,5 до 10 с и больше | 10 с и больше |
-| Удаление отправленных строк (`delete`) | 5–50 мс | до 50 мс, разовый выброс 500 мс |
+| Reading a batch from the outbox (`read`) | 5–25 ms | 25–75 ms |
+| Sending to Kafka and waiting for confirmations (`produce`) | from 2.5 to 10 s and more | 10 s and more |
+| Deleting the sent rows (`delete`) | 5–50 ms | up to 50 ms, a one-off spike of 500 ms |
 
-10 с — верхняя граница корзин гистограммы по умолчанию, на деле могло быть дольше. Когда outbox небольшой (прогон на 1500 в секунду), то же чтение занимает меньше миллисекунды: `EXPLAIN ANALYZE` показал 0,9 мс. Postgres для relay не узкое место — узкое место отправка в Kafka.
+10 s is the upper bound of the default histogram buckets; in reality it could have been longer. When the outbox is small (the run at 1500 per second), the same read takes less than a millisecond: `EXPLAIN ANALYZE` showed 0.9 ms. Postgres is not the relay's bottleneck; the bottleneck is sending to Kafka.
 
-### Эксперименты A, B, C
+### Experiments A, B, C
 
-Нагрузка 2000 в секунду, 2 минуты, прогрев, пустой outbox на старте.
+A load of 2000 per second, 2 minutes, a warm-up, an empty outbox at the start.
 
 | | A | B | C |
 |---|---|---|---|
-| Пачка relay | 500 | 5000 | 5000 |
-| Приоритет `com.docker.backend` | `Idle` (режим эффективности) | `Idle` | `Normal` |
-| Проведено за прогон, с прогревом | 246 тыс. | 251 тыс. | 243 тыс. |
-| Дошло до журнала за прогон | 32 тыс. (13 %) | 29 тыс. (12 %) | 71 тыс. (29 %) |
-| Приём: p50 / p95 / p99, мс | 13 / 260 / 425 | 9 / 126 / 266 | 36 / 290 / 412 |
-| Не отправлено | 3,5 % | 1,4 % | 4,8 % |
+| Relay batch | 500 | 5000 | 5000 |
+| Priority of `com.docker.backend` | `Idle` (efficiency mode) | `Idle` | `Normal` |
+| Captured during the run, with the warm-up | 246,000 | 251,000 | 243,000 |
+| Reached the journal during the run | 32,000 (13%) | 29,000 (12%) | 71,000 (29%) |
+| Intake: p50 / p95 / p99, ms | 13 / 260 / 425 | 9 / 126 / 266 | 36 / 290 / 412 |
+| Not sent | 3.5% | 1.4% | 4.8% |
 
-![Relay под нагрузкой](img/load-relay.png)
+![The relay under load](img/load-relay.png)
 
-- **B: большие пачки не помогли.** Если бы relay ограничивало время одного обмена с Kafka, пачка в 10 раз больше дала бы в 10 раз больше событий. Вместо этого время отправки выросло вместе с пачкой: путь до Kafka ограничен объёмом данных, а не числом обменов.
-- **Почему путь до Kafka такой узкий.** Kafka работает в виртуальной машине Docker Desktop, а порт 9092 на Windows слушает процесс `com.docker.backend` и копирует байты внутрь неё. Windows держала этот процесс в режиме эффективности, то есть с приоритетом `Idle` и правом выполнять его на медленных ядрах. При загрузке процессора 94 % он получал время только в паузах. Виртуальная машина с Kafka в это время занимала 0,6 % процессора: до брокера почти ничего не доходило.
-- **C: обычный приоритет помог больше чем вдвое.** До журнала дошла 71 тысяча событий против 29–32, но и это меньше трети проведённых платежей. По оценке из `pg_stat_user_tables` relay под нагрузкой переносил около 1000 событий в секунду, а до журнала к концу прогона дошло меньше: Ledger читает Kafka через тот же процесс Docker.
-- **Процессор приходится делить.** Время, которое получила асинхронная часть, ушло у приёма платежей: в C время ответа хуже, чем в B. Разброс между прогонами большой — A и B отличаются вдвое при одном изменённом параметре, — но направление логичное.
+- **B: large batches did not help.** If the relay were limited by the time of one exchange with Kafka, a batch 10 times larger would give 10 times more events. Instead the sending time grew together with the batch: the path to Kafka is limited by the volume of data, not by the number of exchanges.
+- **Why the path to Kafka is so narrow.** Kafka runs in the Docker Desktop virtual machine, and on Windows port 9092 is listened to by the process `com.docker.backend`, which copies the bytes into it. Windows kept this process in efficiency mode, that is, with the priority `Idle` and the right to run it on slow cores. With the processor 94% busy, it got time only in the pauses. The virtual machine with Kafka took 0.6% of the processor at that time: almost nothing reached the broker.
+- **C: the normal priority helped more than twofold.** 71,000 events reached the journal against 29,000–32,000, but that is still less than a third of the captured payments. By an estimate from `pg_stat_user_tables` the relay moved about 1000 events per second under load, and fewer had reached the journal by the end of the run: the Ledger reads Kafka through the same Docker process.
+- **The processor has to be shared.** The time the asynchronous part got was taken from payment intake: the response time in C is worse than in B. The spread between runs is large (A and B differ twofold with one parameter changed), but the direction is logical.
 
-**Итог.** На 2000 в секунду этому ноутбуку не хватает процессора на обе половины системы: приём держится, только пока асинхронная часть голодает. Без отставания журнала стенд держит около 1500 в секунду. Выше outbox работает как буфер и разбирается после пика, без потерь.
+**Result.** At 2000 per second this laptop does not have enough processor for both halves of the system: intake holds only as long as the asynchronous part starves. Without a journal lag the stand sustains about 1500 per second. Above that the outbox works as a buffer and is worked through after the peak, without losses.
 
-## Что исказило первые серии
+## What distorted the first series
 
-| | Серия 1, 20.10 | Серия 2, 21.10, ночь | Серия 3, 21.10, вечер |
+| | Series 1, 20 Oct | Series 2, 21 Oct, night | Series 3, 21 Oct, evening |
 |---|---|---|---|
-| Сборка и трейсы | Debug, трейс каждого запроса | Debug, трейс каждого запроса | Release, выборка 1 % |
-| Прогрев | нет | нет | 20 с |
-| Заранее созданных VU | 50 | 10 % от частоты | 10 % от частоты |
+| Build and traces | Debug, a trace of every request | Debug, a trace of every request | Release, 1% sampling |
+| Warm-up | no | no | 20 s |
+| VUs created in advance | 50 | 10% of the rate | 10% of the rate |
 
-Серия 1:
+Series 1:
 
-| Цель, /с | Факт, /с | p50, мс | p95, мс | p99, мс | Не отправлено |
+| Target, /s | Actual, /s | p50, ms | p95, ms | p99, ms | Not sent |
 |---|---|---|---|---|---|
-| 200 | 200 | 3,4 | 7,7 | 18 | 0 |
-| 500 | 491 | 4,4 | 37 | 125 | 1,8 % |
-| 1000 | 997 | 6,5 | 26 | 51 | 0,3 % |
+| 200 | 200 | 3.4 | 7.7 | 18 | 0 |
+| 500 | 491 | 4.4 | 37 | 125 | 1.8% |
+| 1000 | 997 | 6.5 | 26 | 51 | 0.3% |
 
-Серия 2 (ступень 1000 шла сразу после перезапуска сервисов, с открытой живой страницей k6):
+Series 2 (step 1000 ran right after a restart of the services, with the live k6 page open):
 
-| Цель, /с | Факт, /с | p50, мс | p95, мс | p99, мс | Не отправлено |
+| Target, /s | Actual, /s | p50, ms | p95, ms | p99, ms | Not sent |
 |---|---|---|---|---|---|
-| 1000 | 990 | 7,8 | 56 | 144 | 1,0 % |
-| 1500 | 1362 | 86 | 348 | 658 | 9,1 % |
-| 2000 | 1675 | 183 | 423 | 670 | 16 % |
-| 2500 | 1894 | 213 | 383 | 639 | 24 % |
-| 3000 | 1815 | 241 | 433 | 637 | 39 % |
+| 1000 | 990 | 7.8 | 56 | 144 | 1.0% |
+| 1500 | 1362 | 86 | 348 | 658 | 9.1% |
+| 2000 | 1675 | 183 | 423 | 670 | 16% |
+| 2500 | 1894 | 213 | 383 | 639 | 24% |
+| 3000 | 1815 | 241 | 433 | 637 | 39% |
 
-![Release против Debug](img/load-release-vs-debug.png)
+![Release against Debug](img/load-release-vs-debug.png)
 
-1. **Release и выборка трейсов.** `dotnet run` по умолчанию собирает Debug. Трейс на каждый запрос — это тысячи спанов в секунду, которые дашборд принимает на том же ноутбуке. Медиана на 1500 в секунду упала с 86 до 3,3 мс.
-2. **Прогрев.** Первый прогон в Release (1500 в секунду, 2 минуты) прошёл без прогрева: медиана уже 4,2 мс, но p99 = 656 мс и не отправлено 3,7 %. Тот же прогон с прогревом и пустым outbox: p99 = 76 мс, не отправлено 0,3 %.
-3. **Пул VU.** В серии 1 k6 заранее создавал 50 VU. Любая заминка длиннее 50 / RATE секунды превращалась в неотправленные платежи, которых нет в перцентилях, и хвост выглядел лучше, чем был. Теперь пул — 10 % от частоты.
-4. **Один прогон — не замер.** В серии 1 ступень 500 вышла хуже 1000 (p99 125 мс против 51) из-за заминки посреди прогона, а прогоны A и B различаются вдвое. Сравнивать можно только прогоны из одинакового состояния, а неожиданный результат — проверять повтором.
-5. **Живая страница k6 держит процесс.** Пока открыта вкладка web dashboard, k6 не завершается: так задумано, чтобы успеть скачать отчёт. В `ladder.ps1` живая страница выключена, графики сохраняются в HTML.
+1. **Release and trace sampling.** By default `dotnet run` builds Debug. A trace for every request means thousands of spans per second, which the dashboard receives on the same laptop. The median at 1500 per second fell from 86 to 3.3 ms.
+2. **Warm-up.** The first run in Release (1500 per second, 2 minutes) went without a warm-up: the median is already 4.2 ms, but p99 = 656 ms and 3.7% were not sent. The same run with a warm-up and an empty outbox: p99 = 76 ms, 0.3% not sent.
+3. **The VU pool.** In series 1 k6 created 50 VUs in advance. Any hitch longer than 50 / RATE seconds turned into unsent payments, which are not in the percentiles, and the tail looked better than it was. Now the pool is 10% of the rate.
+4. **One run is not a measurement.** In series 1 step 500 came out worse than 1000 (p99 125 ms against 51) because of a hitch in the middle of the run, and runs A and B differ twofold. Only runs from the same state can be compared, and an unexpected result has to be checked with a repeat.
+5. **The live k6 page keeps the process running.** While the web dashboard tab is open, k6 does not finish: this is by design, to leave time to download the report. In `ladder.ps1` the live page is off, and the charts are saved to HTML.
 
-## Особенности стенда
+## Peculiarities of the stand
 
-- **Генератор нагрузки на той же машине** забирает 16 % процессора.
-- **Проброс порта Docker Desktop и режим эффективности Windows.** Перед прогоном проверяй приоритет процесса, который слушает порт Kafka, — должен быть `Normal`. После перезапуска Docker Desktop режим эффективности может вернуться.
-- **Лимит 500 VU** ограничивает сверху измеренную задержку на насыщении.
-- **Отказы TCP в первую секунду**, когда заранее создано 250–300 VU и больше.
-- **`/invariants` читает все проводки.** При 3,5–4,5 миллиона проводок проверка под нагрузкой не укладывалась в `statement_timeout` = 10 с и возвращала 500. Теперь у неё свой лимит — 2 минуты (`SET LOCAL statement_timeout`), а консьюмер сохраняет свои 10 секунд.
-- **Retention Kafka на стенде — 1 час и 64 МБ на партицию.** Если Ledger отстанет сильнее, события удалятся непрочитанными. В продакшене retention должен быть с запасом больше худшего отставания.
-- **Оценка размера outbox.** `n_live_tup` из статистики — приблизительная. `count(*)` точнее, но под нагрузкой по раздутой таблице сам выполнялся секундами.
+- **The load generator on the same machine** takes 16% of the processor.
+- **Docker Desktop port forwarding and the Windows efficiency mode.** Before a run, check the priority of the process that listens on the Kafka port: it must be `Normal`. After a restart of Docker Desktop, efficiency mode may come back.
+- **The limit of 500 VUs** caps the latency measured at saturation.
+- **TCP refusals in the first second** when 250–300 VUs or more are created in advance.
+- **`/invariants` reads all postings.** With 3.5–4.5 million postings the check under load did not fit into `statement_timeout` = 10 s and returned 500. Now it has its own limit of 2 minutes (`SET LOCAL statement_timeout`), and the consumer keeps its 10 seconds.
+- **Kafka retention on the stand is 1 hour and 64 MB per partition.** If the Ledger lags further than that, events are deleted unread. In production the retention must exceed the worst lag with a margin.
+- **Estimating the outbox size.** `n_live_tup` from the statistics is approximate. `count(*)` is more precise, but under load on a bloated table it took seconds itself.
 
-## Что из этого следует для продакшена
+## What follows from this for production
 
-- **Kafka — на своих машинах**, без посредника между сервисом и брокером. Relay и консьюмеры масштабируются отдельно от приёма платежей.
-- **Метрики отставания асинхронной части и алерт на них:** возраст самой старой строки outbox и lag консьюмера Ledger. В этих прогонах они сразу показали бы проблему, а не по сверке.
-- **Рабочая нагрузка — с запасом ниже точки, где система держится целиком.** Для этого стенда это около 1100–1200 платежей в секунду.
-- **Outbox как буфер — достоинство архитектуры:** приём платежей не зависит от Kafka. Но буфер нужно мониторить, а retention брокера — считать от худшего отставания.
-- **Замерять в Release и с выборкой трейсов, генератор нагрузки — на отдельной машине.**
+- **Kafka on its own machines**, without a middleman between the service and the broker. The relay and the consumers scale separately from payment intake.
+- **Lag metrics for the asynchronous part and an alert on them:** the age of the oldest outbox row and the lag of the Ledger consumer. In these runs they would have shown the problem at once, without waiting for the reconciliation.
+- **The working load should be well below the point where the system holds as a whole.** For this stand that is about 1100–1200 payments per second.
+- **The outbox as a buffer is a virtue of the architecture:** payment intake does not depend on Kafka. But the buffer has to be monitored, and the broker's retention calculated from the worst lag.
+- **Measure in Release and with trace sampling, with the load generator on a separate machine.**
 
-## Дальнейшие шаги
+## Next steps
 
-- Метрики отставания: возраст самой старой строки outbox (gauge в Payments.Api) и lag консьюмера Ledger.
-- Точное колено: ступени от 1500 до 2000 через 100.
-- Длительный прогон: 10–15 минут на ~1200 в секунду — чекпоинты, автовакуум, стабильность.
-- Снизить нагрузку на процессор от Postgres: автоподготовка запросов в Npgsql (`Max Auto Prepare`), микропачки в Payments.Api.
-- Статистика клиента Kafka (librdkafka: `rtt`, `int_latency`): разделить задержку внутри клиента и на пути до брокера.
-- Хаос-тест (этап 3): остановить Ledger и Payments.Api посреди нагрузки и проверить сверку.
+- Lag metrics: the age of the oldest outbox row (a gauge in Payments.Api) and the lag of the Ledger consumer.
+- The exact knee: steps from 1500 to 2000 in increments of 100.
+- A long run: 10–15 minutes at ~1200 per second, for checkpoints, autovacuum and stability.
+- Reduce the processor load from Postgres: automatic statement preparation in Npgsql (`Max Auto Prepare`), micro-batches in Payments.Api.
+- Kafka client statistics (librdkafka: `rtt`, `int_latency`): separate the latency inside the client from that on the path to the broker.
+- A chaos test (stage 3): stop the Ledger and Payments.Api in the middle of the load and check the reconciliation.
 
-## Как воспроизвести
+## How to reproduce
 
-Сервисы — каждый в своём окне:
+The services, each in its own window:
 
 ```powershell
 docker compose up -d
 
-# окно Ledger
+# Ledger window
 $env:OTEL_TRACES_SAMPLER = "parentbased_traceidratio"
 $env:OTEL_TRACES_SAMPLER_ARG = "0.01"
 dotnet run -c Release --project src\Ledger.Service
 
-# окно Payments.Api: те же две переменные и метрики раз в 5 секунд
+# Payments.Api window: the same two variables and metrics every 5 seconds
 $env:OTEL_TRACES_SAMPLER = "parentbased_traceidratio"
 $env:OTEL_TRACES_SAMPLER_ARG = "0.01"
 $env:OTEL_METRIC_EXPORT_INTERVAL = "5000"
 dotnet run -c Release --project src\Payments.Api
 ```
 
-Приоритет процесса, который пробрасывает порт Kafka, — должен быть `Normal`:
+The priority of the process that forwards the Kafka port must be `Normal`:
 
 ```powershell
 Get-Process -Id (Get-NetTCPConnection -LocalPort 9092 -State Listen).OwningProcess | Select-Object Id, ProcessName, PriorityClass
 ```
 
-Во время прогона — что делают соединения Postgres и сколько строк в outbox (`psql -p 5433 -U postgres -d payments`):
+During the run: what the Postgres connections are doing and how many rows are in the outbox (`psql -p 5433 -U postgres -d payments`):
 
 ```sql
 SELECT datname, state, wait_event_type, wait_event, count(*),
@@ -225,543 +227,543 @@ GROUP BY 1, 2, 3, 4
 ORDER BY 5 DESC \watch 2
 ```
 
-Ступени и эксперимент с пачкой relay:
+The steps and the experiment with the relay batch:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File load\ladder.ps1 -Rates "1500,2000,2500,3000"
 powershell -ExecutionPolicy Bypass -File load\ladder.ps1 -Rates "2000" -Duration 120s
 
-# пачка relay 5000: в окне Payments.Api перед dotnet run
+# relay batch of 5000: in the Payments.Api window before dotnet run
 $env:Outbox__BatchSize = "5000"
 ```
 
-Этапы цикла relay — в дашборде: Metrics → `payments-api` → `payments.outbox.stage.duration`, фильтр `stage`.
+The stages of the relay loop are in the dashboard: Metrics → `payments-api` → `payments.outbox.stage.duration`, filter `stage`.
 
-Сверка, когда outbox опустеет: `captured` должно совпасть с `payments` из `/invariants`, `stuck` и `outbox` — нули.
+The reconciliation once the outbox is empty: `captured` must match `payments` from `/invariants`, and `stuck` and `outbox` must be zeros.
 
 ```powershell
 psql -p 5433 -U postgres -d payments -c "SELECT count(*) FILTER (WHERE status = 'captured') AS captured, count(*) FILTER (WHERE status = 'declined') AS declined, count(*) FILTER (WHERE status = 'created') AS stuck, (SELECT count(*) FROM outbox) AS outbox FROM payments"
 Invoke-RestMethod http://localhost:5200/invariants
 ```
 
-Очистка перед новой серией — после сверки, при остановленных сервисах:
+Cleanup before a new series, after the reconciliation and with the services stopped:
 
 ```powershell
 psql -p 5433 -U postgres -d payments -c "TRUNCATE payments, outbox"
 psql -p 5433 -U postgres -d ledger -c "TRUNCATE postings, processed_payments, accounts"
 ```
 
-# Этап 3: горячий продавец
+# Stage 3: the hot merchant
 
-Один продавец получает половину или 90 % всех платежей. Вопрос: мешает ли он остальным 49 — при приёме платежей и в асинхронной части, где все его события попадают в одну партицию Kafka. Ниже замер **до** изменений лимитера и **после** шага 4а, где лимитер перестал выключаться при сбоях Redis.
+One merchant gets half or 90% of all payments. The question: does it get in the way of the other 49, in payment intake and in the asynchronous part, where all of its events go to one Kafka partition. Below is a measurement **before** the changes to the limiter and one **after** step 4a, where the limiter stopped turning off when Redis fails.
 
-## Коротко
+## In short
 
-- **Лимитер защищает остальных продавцов, пока отвечает Redis.** На 1500 платежей в секунду с горячим продавцом на 90 % у остальных p99 = 126 мс и пороги пройдены. Без лимитера — 758 мс, и k6 не отправил 15 % платежей.
-- **Когда Redis не отвечает, лимитер выключается — и горячий продавец перегружает стенд.** Лимитер ждёт Redis 100 мс и после таймаута пропускает всех без лимита 5 секунд. В повторе 5c таких таймаутов было 211: горячий продавец получил 512 платежей в секунду при лимите 200, p99 остальных вырос до 1053 мс, не отправлено 18 %. В прогоне 2 (горячий на 50 %) медиана — 2962 платежа сверх лимита за 2 минуты.
-- **Kafka изолирует горячего продавца в асинхронной части.** Без лимитера его партиция получает 1000–1200 событий в секунду, её lag доходит до 9 500 (медиана максимумов; в 6a — 18 000), у остальных партиций — около 170. Журнал догоняет за 1–5 секунд после конца нагрузки.
-- **Колено стенда без перекоса — между 1000 и 1500 в секунду.** На этапе 1 оно было между 1500 и 2000, но тогда банк был заглушкой внутри Payments.Api. Теперь это эмулятор по HTTP с задержкой 50 ± 20 мс, и на каждый платёж есть запрос к Redis.
-- **Деньги сходятся:** `/invariants` ok после каждого из 18 повторов.
-- **После шага 4а сбой Redis больше не снимает лимит.** На время сбоя каждый экземпляр Payments.Api ограничивает продавцов сам. В остальное время платёж проходит, только если согласны и Redis, и локальный бакет. Сверх лимита — 0 во всех 15 повторах с лимитером. До шага 4а худший повтор дал 37 036.
-- **Таймауты Redis на 1500 в секунду — от загрузки ноутбука, а не от Redis.** Redis отвечает всегда, просто иногда позже 100 мс: медиана таких ответов — 121 мс. Ответ ждёт процессора вместе со всем стендом.
-- **Раз в 5 минут стенд тормозил из-за пула соединений Npgsql.** Пул закрывал простаивающие соединения, а нагрузка тут же открывала их снова. С `Minimum Pool Size`, равным максимуму, это прошло.
-- **С двумя экземплярами Payments.Api сбой Redis на 10 секунд стоит около 3 000 платежей сверх лимита**, с одним — от 0 до 83. Локальный бакет каждого экземпляра видит только половину платежей продавца и к началу сбоя полон.
-- **Квота горячего продавца (шаг 5) работает как условие договора.** С квотой 1000 в секунду он получает 429 только сверх неё, у остальных нет ни одного 429, а их p99 — как при равномерной нагрузке того же объёма: 185 мс против 167.
-- **Отказ банка одному продавцу больше не останавливает остальных (шаг 6).** Пока все вызовы банка шли через один circuit breaker, отказы горячего продавца размыкали его для всех: у остальных 99,9 % ответов — 202. Со своим конвейером у продавца с квотой — 0 %.
-- **Горячему продавцу второй экземпляр Ledger не помогает (шаг 7).** Его партиция целиком у одного экземпляра. С медленным писателем (пачка в один платёж) она пишется около 330 платежей в секунду и с одним экземпляром, и с двумя, а равномерную нагрузку второй экземпляр ускоряет в 1,76 раза. Соседи горячего продавца по экземпляру отстают вместе с ним: экземпляр пишет все свои партиции одним циклом. Солёный ключ у крупного продавца разносит его поток по всем партициям, и оба экземпляра пишут его так же быстро, как равномерную нагрузку; цена — отстают все партиции, а не только соседние.
-- **Итог этапа: при 90 % у горячего продавца остальные его не замечают.** p99 остальных — 209 мс против 202 при равномерной нагрузке того же объёма, lag прочих партиций — 92 против 92, сверх лимита — 0, ответов 202 — 0. Горячий продавец получает 429 только сверх своей квоты. Таблица «до» и «после» — в разделе «Итог этапа 3».
+- **The limiter protects the other merchants as long as Redis responds.** At 1500 payments per second with a hot merchant at 90%, the others have p99 = 126 ms and the thresholds are met. Without the limiter it is 758 ms, and k6 did not send 15% of the payments.
+- **When Redis does not respond, the limiter turns off, and the hot merchant overloads the stand.** The limiter waits for Redis for 100 ms and after a timeout lets everyone through without a limit for 5 seconds. In repeat 5c there were 211 such timeouts: the hot merchant got 512 payments per second with a limit of 200, the p99 of the others grew to 1053 ms, and 18% were not sent. In run 2 (hot at 50%) the median is 2962 payments above the limit in 2 minutes.
+- **Kafka isolates the hot merchant in the asynchronous part.** Without the limiter its partition gets 1000–1200 events per second and its lag reaches 9,500 (the median of the maximums; 18,000 in 6a), while the other partitions have about 170. The journal catches up in 1–5 seconds after the end of the load.
+- **The knee of the stand without skew is between 1000 and 1500 per second.** At stage 1 it was between 1500 and 2000, but then the bank was a stub inside Payments.Api. Now it is an emulator over HTTP with a delay of 50 ± 20 ms, and there is a request to Redis for every payment.
+- **The money adds up:** `/invariants` is ok after each of the 18 repeats.
+- **After step 4a a Redis failure no longer lifts the limit.** During a failure each Payments.Api instance limits merchants itself. The rest of the time a payment passes only if both Redis and the local bucket agree. Above the limit: 0 in all 15 repeats with the limiter. Before step 4a the worst repeat gave 37,036.
+- **The Redis timeouts at 1500 per second come from the load on the laptop, not from Redis.** Redis always responds, only sometimes later than 100 ms: the median of such responses is 121 ms. The response waits for the processor together with the whole stand.
+- **Once every 5 minutes the stand slowed down because of the Npgsql connection pool.** The pool was closing idle connections, and the load opened them again at once. With `Minimum Pool Size` equal to the maximum this went away.
+- **With two Payments.Api instances a Redis failure of 10 seconds costs about 3,000 payments above the limit**, with one, from 0 to 83. The local bucket of each instance sees only half of the merchant's payments and is full by the start of the failure.
+- **The hot merchant's quota (step 5) works like a term of a contract.** With a quota of 1000 per second it gets 429 only above it, the others get not a single 429, and their p99 is like that under an even load of the same volume: 185 ms against 167.
+- **A bank failure for one merchant no longer stops the others (step 6).** While all bank calls went through one circuit breaker, the hot merchant's failures opened it for everyone: the others got 202 for 99.9% of their responses. With a separate pipeline for a merchant with a quota it is 0%.
+- **A second Ledger instance does not help the hot merchant (step 7).** Its whole partition is with one instance. With a slow writer (a batch of one payment) it is written at about 330 payments per second with one instance and with two, while an even load is sped up by the second instance 1.76 times. The hot merchant's neighbors in the instance lag together with it: an instance writes all its partitions in one loop. A salted key for a large merchant spreads its flow over all partitions, and both instances write it as fast as an even load; the price is that all partitions lag, not only the neighboring ones.
+- **The result of the stage: with 90% at the hot merchant the others do not notice it.** The p99 of the others is 209 ms against 202 under an even load of the same volume, the lag of the other partitions is 92 against 92, above the limit 0, 202 responses 0. The hot merchant gets 429 only above its quota. The "before" and "after" table is in the section "Stage 3 result".
 
-## Стенд и методика
+## Stand and method
 
-Отличия от этапа 1:
+Differences from stage 1:
 
 | | |
 |---|---|
-| Банк | эмулятор на Go по HTTP: задержка 50 ± 20 мс, отклоняет 2 % |
-| Лимитер | токен-бакет в Redis на продавца: 200 в секунду, всплеск 400. До шага 4а: Redis не ответил за 100 мс — лимит не действует 5 секунд (`RedisCircuitBreaker`). Что изменилось — в разделе «После» |
-| Kafka | apache/kafka 4.3.2: в 4.0.0 координатор групп после сдвига часов назад переставал записывать состояние группы, и Ledger терял партиции ([KAFKA-19888](https://issues.apache.org/jira/browse/KAFKA-19888)) |
-| Нагрузка | 50 продавцов; горячий — продавец 1, остальные платежи поровну у 49 других. Пороги — на запросах `merchant:other`: p95 < 200 мс, p99 < 500 мс, ошибок < 1 %, не отправлено < 1 % |
+| Bank | a Go emulator over HTTP: a delay of 50 ± 20 ms, declines 2% |
+| Limiter | a token bucket in Redis per merchant: 200 per second, a burst of 400. Before step 4a: if Redis did not respond within 100 ms, the limit was off for 5 seconds (`RedisCircuitBreaker`). What changed is in the section "After" |
+| Kafka | apache/kafka 4.3.2: in 4.0.0, after the clock moved back, the group coordinator stopped writing the group's state, and the Ledger lost its partitions ([KAFKA-19888](https://issues.apache.org/jira/browse/KAFKA-19888)) |
+| Load | 50 merchants; the hot one is merchant 1, and the other payments are split equally between the other 49. The thresholds are on the `merchant:other` requests: p95 < 200 ms, p99 < 500 ms, errors < 1%, not sent < 1% |
 
-- **Матрица** — [load/Matrix](../load/Matrix): шесть прогонов по 120 секунд, каждый трижды; повторы идут по кругу (1a, 2a … 6a, потом 1b …), чтобы медленная минута ноутбука не попала в один прогон. Прогон 6 — без лимитера, после перезапуска Payments.Api.
-- **Одна стартовая точка.** Матрица запущена с `--fresh`: базы payments и ledger пусты, топик и группа Ledger созданы заново. К концу матрицы в журнале 1,9 млн платежей. Без очистки сравнивать матрицы нельзя: проверка `/invariants` и поиск зависших платежей в `PaymentRecovery` медленнее на больших таблицах. На 6 млн платежей `PaymentRecovery` почти на каждом проходе сканировал всю таблицу `payments` и падал по таймауту, и стенд был заметно медленнее. Теперь восстановление ищет зависшие платежи в очереди `pending_payments` (раздел «Индекс для поиска зависших»), но `/invariants` по-прежнему читает весь журнал.
-- **Прогрев** — 60 секунд после каждого запуска Payments.Api.
-- **Outbox и lag** матрица замеряет раз в секунду; замер, на который Postgres или Kafka отвечали дольше 2 секунд, отбрасывается — lag в нём завышен.
-- В таблице — медиана трёх повторов.
+- **The matrix** is [load/Matrix](../load/Matrix): six runs of 120 seconds, three times each; the repeats go in a circle (1a, 2a … 6a, then 1b …), so that a slow minute of the laptop does not fall on one run. Run 6 is without the limiter, after a restart of Payments.Api.
+- **One starting point.** The matrix was started with `--fresh`: the payments and ledger databases are empty, and the topic and the Ledger group are created anew. By the end of the matrix the journal has 1.9 million payments. Without the cleanup matrices cannot be compared: the `/invariants` check and the search for stuck payments in `PaymentRecovery` are slower on large tables. With 6 million payments `PaymentRecovery` scanned the whole `payments` table on almost every pass and failed with a timeout, and the stand was noticeably slower. Now recovery looks for stuck payments in the queue `pending_payments` (the section "Index for finding stuck payments"), but `/invariants` still reads the whole journal.
+- **The warm-up** is 60 seconds after every start of Payments.Api.
+- **The outbox and lag** are measured by the matrix once a second; a sample for which Postgres or Kafka took longer than 2 seconds is dropped, since its lag is inflated.
+- The table shows the median of three repeats.
 
-## До изменений лимитера
+## Before the changes to the limiter
 
-Матрица 08.11, 18:19–18:59.
+The matrix of 8 Nov, 18:19–18:59.
 
-| Прогон | Платежей/с | Горячий | Лимитер | p99 остальных, мс | p99 горячего (201), мс | Горячему прошло, /с | Сверх лимита | Отключений лимитера | Не отправлено | Lag: горячая / прочие партиции | Пороги |
+| Run | Payments/s | Hot | Limiter | p99 of the others, ms | p99 of the hot one (201), ms | Hot let through, /s | Above the limit | Limiter turned off | Not sent | Lag: hot / other partitions | Thresholds |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | 1000 | — | вкл. | 181 | — | — | — | 9 | 0,21 % | — / 116 | не прошли в 1 из 3 |
-| 2 | 1000 | 50 % | вкл. | 209 | 285 | 228 | 2 962 | 13 | 0,62 % | 185 / 52 | не прошли в 1 из 3 |
-| 3 | 1000 | 90 % | вкл. | 93 | 101 | 203 | 0 | 0 | 0 % | 32 / 6 | ok |
-| 4 | 1500 | — | вкл. | 460 | — | — | — | 113 | 2,3 % | — / 267 | не прошли в 3 из 3 |
-| 5 | 1500 | 90 % | вкл. | 126 | 172 | 204 | 38 | 5 | 0,5 % | 101 / 16 | не прошли в 1 из 3 |
-| 6 | 1500 | 90 % | выкл. | 758 | 750 | 1 139 | — | — | 15 % | 9 516 / 167 | не прошли в 3 из 3 |
+| 1 | 1000 | — | on | 181 | — | — | — | 9 | 0.21% | — / 116 | not met in 1 of 3 |
+| 2 | 1000 | 50% | on | 209 | 285 | 228 | 2,962 | 13 | 0.62% | 185 / 52 | not met in 1 of 3 |
+| 3 | 1000 | 90% | on | 93 | 101 | 203 | 0 | 0 | 0% | 32 / 6 | ok |
+| 4 | 1500 | — | on | 460 | — | — | — | 113 | 2.3% | — / 267 | not met in 3 of 3 |
+| 5 | 1500 | 90% | on | 126 | 172 | 204 | 38 | 5 | 0.5% | 101 / 16 | not met in 1 of 3 |
+| 6 | 1500 | 90% | off | 758 | 750 | 1,139 | — | — | 15% | 9,516 / 167 | not met in 3 of 3 |
 
-**Сверх лимита** — на сколько принятых платежей горячего продавца больше, чем пропускает его бакет за прогон: 400 + 200 × 120 = 24 400. **Отключений лимитера** — сколько раз Redis не ответил за 100 мс.
+**Above the limit** is how many more of the hot merchant's payments were accepted than its bucket lets through in a run: 400 + 200 × 120 = 24,400. **Limiter turned off** is how many times Redis did not respond within 100 ms.
 
-- **С лимитером горячий продавец на 90 % облегчает стенд, а не нагружает.** Прогоны 3 и 5 быстрее прогонов 1 и 4 без перекоса: ответ 429 стоит дёшево, а принятых платежей горячего продавца — около 200 в секунду. Прогон 5 при 1500 в секунду быстрее прогона 1 при 1000.
-- **Без лимитера (прогон 6) горячий продавец забирает процессор у всех.** Payments.Api принимает 1100–1200 его платежей в секунду, и остальные получают p99 = 758 мс — в 6 раз хуже прогона 5 с той же нагрузкой.
-- **Утечки лимитера идут от таймаутов Redis.** В 3b, 3c и 5b таймаутов не было — и сверх лимита ноль. Один таймаут в повторе 3a — 4 075 лишних платежей: 5 секунд без лимита при 900 запросах горячего продавца в секунду. В повторе 5c таймауты шли сериями, лимит не действовал большую часть минуты, и стенд вёл себя почти как без лимитера.
-- **Асинхронная часть изолирует горячую партицию.** В прогоне 6 lag горячей партиции растёт всю нагрузку, до 9 500 сообщений, у остальных держится около 150: один писатель на партицию в Ledger не даёт горячему продавцу задерживать чужие события. Outbox при этом не копится — не старше 1,3 секунды.
-- **1500 без перекоса — уже за коленом** (прогон 4): p99 = 460 мс, не отправлено 2,3 %, пороги не пройдены ни в одном повторе. При 1000 пороги пройдены в двух повторах из трёх.
+- **With the limiter, a hot merchant at 90% relieves the stand rather than loading it.** Runs 3 and 5 are faster than runs 1 and 4 without skew: a 429 response is cheap, and only about 200 of the hot merchant's payments per second are accepted. Run 5 at 1500 per second is faster than run 1 at 1000.
+- **Without the limiter (run 6) the hot merchant takes the processor from everyone.** Payments.Api accepts 1100–1200 of its payments per second, and the others get p99 = 758 ms, 6 times worse than run 5 with the same load.
+- **The limiter's leaks come from Redis timeouts.** In 3b, 3c and 5b there were no timeouts, and above the limit is zero. One timeout in repeat 3a means 4,075 extra payments: 5 seconds without a limit at 900 requests per second from the hot merchant. In repeat 5c the timeouts came in series, the limit was off for most of a minute, and the stand behaved almost as if there were no limiter.
+- **The asynchronous part isolates the hot partition.** In run 6 the lag of the hot partition grows throughout the load, to 9,500 messages, while the others stay at about 150: one writer per partition in the Ledger keeps the hot merchant from delaying others' events. The outbox does not build up meanwhile: it is no older than 1.3 seconds.
+- **1500 without skew is already past the knee** (run 4): p99 = 460 ms, 2.3% not sent, and the thresholds were not met in any repeat. At 1000 the thresholds were met in two repeats out of three.
 
-**Оговорки.**
-- Первый круг повторов медленнее остальных и после 60 секунд прогрева: 1a — 562 мс против 180 и 181 у 1b и 1c, 4a — 876 против 460 и 365. Медиана трёх повторов это сглаживает, а причину стоит найти: возможно, база, только что очищенная, растёт с нуля, или Kafka после пересоздания.
-- Повтор 5c — сбой Redis посреди нагрузки, не свойство прогона: в 5a и 5b таймаутов 5 и 0. Но этот сбой и показывает главный риск нынешнего лимитера.
-- Приоритет процесса Docker матрица проверить не смогла: порт 9092 на Windows не слушает ни один процесс. `com.docker.backend` работал с приоритетом `Normal`.
+**Caveats.**
+- The first round of repeats is slower than the others even after a 60-second warm-up: 1a is 562 ms against 180 and 181 in 1b and 1c, 4a is 876 against 460 and 365. The median of three repeats smooths this out, but the cause is worth finding: perhaps the freshly cleaned database grows from zero, or it is Kafka after being recreated.
+- Repeat 5c is a Redis failure in the middle of the load, not a property of the run: 5a and 5b had 5 and 0 timeouts. But this failure is exactly what shows the main risk of the current limiter.
+- The matrix could not check the priority of the Docker process: no process on Windows was listening on port 9092. `com.docker.backend` ran with the priority `Normal`.
 
-## После: локальный лимит при сбое Redis
+## After: a local limit when Redis fails
 
-Шаг 4а изменил две вещи в `Payments.Api/RateLimiting`:
+Step 4a changed two things in `Payments.Api/RateLimiting`:
 
-- **Пока Redis не отвечает, лимит считает сам экземпляр.** Раньше после таймаута лимит не действовал 5 секунд. Теперь в это время решает `LocalMerchantLimiter` — токен-бакет на продавца в памяти процесса (`PartitionedRateLimiter`) с тем же лимитом, 200 в секунду и всплеск 400.
-- **Breaker замыкает только пробный запрос.** Раньше его замыкал любой ответ Redis, в том числе на запрос, отправленный до сбоя. Под нагрузкой breaker мерцал: размыкался и замыкался по нескольку раз в секунду, и каждый раз запросы снова ждали зависший Redis. Теперь после паузы в 5 секунд в Redis идёт один пробный запрос, и только его ответ возвращает общий лимит.
+- **While Redis does not respond, the instance counts the limit itself.** Previously the limit was off for 5 seconds after a timeout. Now `LocalMerchantLimiter` decides during that time: a token bucket per merchant in the process memory (`PartitionedRateLimiter`) with the same limit, 200 per second and a burst of 400.
+- **Only a trial request closes the breaker.** Previously any Redis response closed it, including one to a request sent before the failure. Under load the breaker flickered: it opened and closed several times per second, and each time requests waited for the hung Redis again. Now, after a 5-second pause, one trial request goes to Redis, and only its response brings the shared limit back.
 
-Матрица 09.11, 17:00–17:40, с теми же настройками и тоже с `--fresh`. Медианы трёх повторов, «до» → «после»:
+The matrix of 9 Nov, 17:00–17:40, with the same settings and also with `--fresh`. Medians of three repeats, "before" → "after":
 
-| Прогон | Платежей/с | Горячий | Лимитер | p99 остальных, мс | Не отправлено | Сверх лимита | Сбоев Redis |
+| Run | Payments/s | Hot | Limiter | p99 of the others, ms | Not sent | Above the limit | Redis failures |
 |---|---|---|---|---|---|---|---|
-| 1 | 1000 | — | вкл. | 181 → 157 | 0,21 → 0,05 % | — | 9 → 0 |
-| 2 | 1000 | 50 % | вкл. | 209 → 128 | 0,62 → 0,13 % | 2 962 → 774 | 13 → 1 |
-| 3 | 1000 | 90 % | вкл. | 93 → 93 | 0 → 0 % | 0 → 0 | 0 → 0 |
-| 4 | 1500 | — | вкл. | 460 → 360 | 2,3 → 1,1 % | — | 113 → 16 |
-| 5 | 1500 | 90 % | вкл. | 126 → 125 | 0,5 → 0,12 % | 38 → 754 | 5 → 1 |
-| 6 | 1500 | 90 % | выкл. | 758 → 383 | 15 → 0,81 % | — | — |
+| 1 | 1000 | — | on | 181 → 157 | 0.21 → 0.05% | — | 9 → 0 |
+| 2 | 1000 | 50% | on | 209 → 128 | 0.62 → 0.13% | 2,962 → 774 | 13 → 1 |
+| 3 | 1000 | 90% | on | 93 → 93 | 0 → 0% | 0 → 0 | 0 → 0 |
+| 4 | 1500 | — | on | 460 → 360 | 2.3 → 1.1% | — | 113 → 16 |
+| 5 | 1500 | 90% | on | 126 → 125 | 0.5 → 0.12% | 38 → 754 | 5 → 1 |
+| 6 | 1500 | 90% | off | 758 → 383 | 15 → 0.81% | — | — |
 
-**Сбоев Redis** — строк `Redis did not answer` в логе Payments.Api. До шага 4а мерцающий breaker писал по строке на каждое размыкание, поэтому число «до» больше числа сбоев. После — строка на сбой.
+**Redis failures** are the lines `Redis did not answer` in the Payments.Api log. Before step 4a the flickering breaker wrote a line on every opening, so the "before" number is larger than the number of failures. After it, there is one line per failure.
 
-- **Худший случай закрыт.** Из девяти повторов с горячим продавцом и лимитером больше всего сверх лимита — 1 858 (2a, три сбоя Redis). До шага 4а был повтор 5c: 37 036 сверх лимита, горячий продавец получал 512 платежей в секунду при лимите 200, а остальные — p99 = 1053 мс.
-- **Цена одного сбоя — около двух всплесков бакета.** Один сбой Redis — 754–784 платежа сверх лимита (5a, 5c, 2c). Первые 400: локальный бакет в начале сбоя полный, он не знает, сколько продавец уже потратил в Redis. Ещё до 400: бакет в Redis за время сбоя пополняется, потому что не видит платежей, пропущенных локально. Оба компромисса записаны в `LocalMerchantLimiter`.
-- **Типичный повтор прогона 5 стал хуже: 38 → 754.** До шага 4а большинство «отключений» были мерцанием: breaker замыкался через миллисекунды, и короткий сбой почти ничего не пропускал. Теперь каждый сбой — это 5 секунд локального лимита и два всплеска. Это плата за то, что длинный сбой больше не снимает лимит совсем.
-- **Мерцания больше нет.** В логе строки идут парами: «did not answer», затем «answers again», когда ответил пробный запрос, — обычно через 5 секунд, изредка через 10, если первый пробный тоже не дождался Redis. На 1500 в секунду без перекоса (прогон 4) Redis не отвечал за 100 мс 16 раз за повтор. Продавцам это ничем не грозило: у каждого около 30 платежей в секунду, ниже лимита.
-- **Время ответа между матрицами сравнивать нельзя.** Прогон 6 идёт без лимитера, шаг 4а его не касается, а p99 остальных упал с 758 до 383 мс, «не отправлено» — с 15 % до 0,81 %. Так же отличаются от дня ко дню и прогоны 1 и 4. Поэтому о шаге 4а говорят столбцы «Сверх лимита» и «Сбоев Redis», а не p99.
-- **Первый круг повторов по-прежнему медленнее:** 1a — 456 мс против 157 и 147 у 1b и 1c.
+- **The worst case is closed.** Of the nine repeats with a hot merchant and the limiter, the most above the limit is 1,858 (2a, three Redis failures). Before step 4a there was repeat 5c: 37,036 above the limit, the hot merchant getting 512 payments per second with a limit of 200, and the others p99 = 1053 ms.
+- **The price of one failure is about two bucket bursts.** One Redis failure is 754–784 payments above the limit (5a, 5c, 2c). The first 400: the local bucket is full at the start of the failure, and it does not know how much the merchant has already spent in Redis. Up to 400 more: the bucket in Redis refills during the failure because it does not see the payments let through locally. Both trade-offs are written down in `LocalMerchantLimiter`.
+- **A typical repeat of run 5 got worse: 38 → 754.** Before step 4a most of the times the limiter "turned off" were flickering: the breaker closed within milliseconds, and a short failure let almost nothing through. Now every failure means 5 seconds of the local limit and two bursts. This is the price for a long failure no longer lifting the limit altogether.
+- **There is no more flickering.** The lines in the log come in pairs: "did not answer", then "answers again", when the trial request got a response, usually after 5 seconds and occasionally after 10, if the first trial did not get an answer from Redis either. At 1500 per second without skew (run 4) Redis failed to respond within 100 ms 16 times per repeat. This was no threat to the merchants: each has about 30 payments per second, below the limit.
+- **Response times cannot be compared between matrices.** Run 6 goes without the limiter and step 4a does not concern it, yet the p99 of the others fell from 758 to 383 ms and "not sent" from 15% to 0.81%. Runs 1 and 4 differ from day to day in the same way. So it is the columns "Above the limit" and "Redis failures" that speak about step 4a, not p99.
+- **The first round of repeats is still slower:** 1a is 456 ms against 157 and 147 in 1b and 1c.
 
-### Локальный бакет следует за Redis
+### The local bucket follows Redis
 
-Пока Redis отвечает, фильтр на каждый пропущенный Redis платёж тратит токен и в локальном бакете. Сбой начинается с того, что у продавца осталось, а не с полного бакета. Матрица 09.11, 17:51–18:30, медианы; в скобках — матрица после первой части шага 4а:
+While Redis responds, for every payment let through by Redis the filter also spends a token in the local bucket. A failure starts with what the merchant had left, not with a full bucket. The matrix of 9 Nov, 17:51–18:30, medians; in parentheses, the matrix after the first part of step 4a:
 
-| Прогон | Платежей/с | Горячий | Лимитер | p99 остальных, мс | Не отправлено | Сверх лимита | Сбоев Redis |
+| Run | Payments/s | Hot | Limiter | p99 of the others, ms | Not sent | Above the limit | Redis failures |
 |---|---|---|---|---|---|---|---|
-| 1 | 1000 | — | вкл. | 140 (157) | 0 % (0,05 %) | — | 0 (0) |
-| 2 | 1000 | 50 % | вкл. | 126 (128) | 0 % (0,13 %) | 0 (774) | 1 (1) |
-| 3 | 1000 | 90 % | вкл. | 84 (93) | 0 % (0 %) | 0 (0) | 0 (0) |
-| 4 | 1500 | — | вкл. | 277 (360) | 0,45 % (1,1 %) | — | 12 (16) |
-| 5 | 1500 | 90 % | вкл. | 112 (125) | 0,04 % (0,12 %) | 465 (754) | 1 (1) |
-| 6 | 1500 | 90 % | выкл. | 762 (383) | 8,2 % (0,81 %) | — | — |
+| 1 | 1000 | — | on | 140 (157) | 0% (0.05%) | — | 0 (0) |
+| 2 | 1000 | 50% | on | 126 (128) | 0% (0.13%) | 0 (774) | 1 (1) |
+| 3 | 1000 | 90% | on | 84 (93) | 0% (0%) | 0 (0) | 0 (0) |
+| 4 | 1500 | — | on | 277 (360) | 0.45% (1.1%) | — | 12 (16) |
+| 5 | 1500 | 90% | on | 112 (125) | 0.04% (0.12%) | 465 (754) | 1 (1) |
+| 6 | 1500 | 90% | off | 762 (383) | 8.2% (0.81%) | — | — |
 
-- **Один сбой Redis теперь стоит около 400 платежей сверх лимита вместо 750–800.** Повторы с одним сбоем — 408, 411, 465; 5c с четырьмя сбоями — 1 551, по 390 на сбой. Худший повтор — 1 551 против 1 858 в прошлой матрице и 37 036 до шага 4а.
-- **Оставшиеся ~400 — второй всплеск.** Бакет в Redis не видит платежей, пропущенных локально, за 5 секунд сбоя наполняется до 400 и после сбоя пропускает их разом. Убрать его можно, если и после сбоя пропускать платёж, только когда согласны и Redis, и локальный бакет; локальный видит лишь часть платежей продавца при том же лимите, так что общий лимит не ужесточает. Цена — расхождения часов двух бакетов у продавца, который ровно на лимите.
-- **Прогон 6 снова на уровне «до» — 762 мс.** Прошлая матрица дала 383 мс на том же коде без лимитера: ещё одно подтверждение, что время ответа между матрицами отличается вдвое и без изменений в коде.
-- **Первый круг повторов на этот раз не медленнее остальных:** 1a — 146 мс, 1b и 1c — 140 и 122. Значит, и это различие между матрицами — разброс стенда, а не свойство первого круга.
+- **One Redis failure now costs about 400 payments above the limit instead of 750–800.** Repeats with one failure: 408, 411, 465; 5c with four failures: 1,551, 390 per failure. The worst repeat is 1,551 against 1,858 in the previous matrix and 37,036 before step 4a.
+- **The remaining ~400 are the second burst.** The bucket in Redis does not see the payments let through locally, refills to 400 during the 5 seconds of the failure and lets them through at once after it. This can be removed if after a failure too a payment passes only when both Redis and the local bucket agree; the local one sees only part of the merchant's payments with the same limit, so it does not tighten the shared limit. The price is the clock difference between the two buckets for a merchant that is exactly at the limit.
+- **Run 6 is back at the "before" level, 762 ms.** The previous matrix gave 383 ms on the same code without the limiter: one more confirmation that the response time differs twofold between matrices even without changes to the code.
+- **This time the first round of repeats is no slower than the others:** 1a is 146 ms, 1b and 1c are 140 and 122. So this difference between matrices is also the spread of the stand, not a property of the first round.
 
-### Redis и локальный бакет решают вместе
+### Redis and the local bucket decide together
 
-Последняя часть шага 4а:
+The last part of step 4a:
 
-- **Платёж проходит, только если согласны оба бакета** — не только во время сбоя, но и после. Redis разрешил — фильтр берёт токен и из локального бакета; токена нет — 429. Бакет Redis, наполнившийся за время сбоя, больше не пропускает лишний всплеск: его токены уходят на платежи, которые не пропустил локальный бакет.
-- **Пауза breaker — 1 секунда вместо 5.** Общий лимит возвращается быстрее. Пока Redis не отвечает, пробный запрос уходит раз в секунду на экземпляр.
-- **Сбой пишет в лог, что делал процесс.** Сколько из 100 мс ожидания процесс простоял в GC, сколько потоков в пуле и сколько работы ждёт в очереди. Отдельной строкой — через сколько Redis всё-таки ответил.
+- **A payment passes only if both buckets agree**, not only during a failure but also after it. If Redis allowed it, the filter also takes a token from the local bucket; no token means 429. The Redis bucket that refilled during a failure no longer lets an extra burst through: its tokens go to payments that the local bucket did not let through.
+- **The breaker's pause is 1 second instead of 5.** The shared limit comes back faster. While Redis does not respond, one trial request goes out per second per instance.
+- **A failure logs what the process was doing.** How much of the 100 ms wait the process spent in GC, how many threads the pool had and how much work was waiting in the queue. A separate line says after how long Redis did respond.
 
-Матрица 09.11, 19:00–19:40, медианы; в скобках — предыдущая матрица, 17:51–18:30:
+The matrix of 9 Nov, 19:00–19:40, medians; in parentheses, the previous matrix, 17:51–18:30:
 
-| Прогон | Платежей/с | Горячий | Лимитер | p99 остальных, мс | Не отправлено | Сверх лимита | Сбоев Redis |
+| Run | Payments/s | Hot | Limiter | p99 of the others, ms | Not sent | Above the limit | Redis failures |
 |---|---|---|---|---|---|---|---|
-| 1 | 1000 | — | вкл. | 147 (140) | 0 % (0 %) | — | 0 (0) |
-| 2 | 1000 | 50 % | вкл. | 128 (126) | 0,13 % (0 %) | 0 (0) | 1 (1) |
-| 3 | 1000 | 90 % | вкл. | 89 (84) | 0 % (0 %) | 0 (0) | 0 (0) |
-| 4 | 1500 | — | вкл. | 359 (277) | 1,2 % (0,45 %) | — | 37 (12) |
-| 5 | 1500 | 90 % | вкл. | 117 (112) | 0,02 % (0,04 %) | 0 (465) | 1 (1) |
-| 6 | 1500 | 90 % | выкл. | 253 (762) | 0,63 % (8,2 %) | — | — |
+| 1 | 1000 | — | on | 147 (140) | 0% (0%) | — | 0 (0) |
+| 2 | 1000 | 50% | on | 128 (126) | 0.13% (0%) | 0 (0) | 1 (1) |
+| 3 | 1000 | 90% | on | 89 (84) | 0% (0%) | 0 (0) | 0 (0) |
+| 4 | 1500 | — | on | 359 (277) | 1.2% (0.45%) | — | 37 (12) |
+| 5 | 1500 | 90% | on | 117 (112) | 0.02% (0.04%) | 0 (465) | 1 (1) |
+| 6 | 1500 | 90% | off | 253 (762) | 0.63% (8.2%) | — | — |
 
-- **Сверх лимита — 0 во всех 15 повторах с лимитером**, в том числе в пяти повторах прогонов 2 и 5, где Redis сбоил. В прошлой матрице — от 408 до 1 551 в четырёх повторах из шести.
-- **Цена — 27–38 платежей за прогон в другую сторону.** Горячий продавец получил 24 362–24 373 платежа из 24 400, которые пропускает его бакет; в прошлой матрице в 2a и 2b, где сверх лимита не прошло ничего, — 24 397 и 24 394. Это расхождение двух бакетов на границе лимита: локальный пополняется раз в 100 мс, Redis — непрерывно, и локальный иногда отказывает в платеже, который Redis уже разрешил. Каждый такой отказ оставляет в локальном бакете лишний токен, так что отказы прекращаются сами. Разница одинакова в повторах со сбоем и без — около двух порций по 20 токенов.
-- **Сбоев Redis в прогоне 4 втрое больше: 37 против 12.** Самих сбоев больше не стало, просто раньше их не было видно: с паузой 5 секунд следующий сбой часто приходился на паузу и в лог не попадал. В прошлой матрице строки шли раз в 6–8 секунд: 5 секунд паузы и ещё несколько секунд до следующего сбоя.
-- **Прогон 4 медленнее: 359 мс против 277**, не отправлено 1,2 % против 0,45 %. Прогон 6 без лимитера при этом втрое быстрее — 253 против 762, так что в основном это разброс стенда. Но часть разницы может дать и короткая пауза: с паузой 5 секунд прогон 4 около 60 секунд из 120 обходился без Redis, теперь — около 37.
+- **Above the limit: 0 in all 15 repeats with the limiter**, including five repeats of runs 2 and 5 in which Redis failed. In the previous matrix it was from 408 to 1,551 in four repeats out of six.
+- **The price is 27–38 payments per run in the other direction.** The hot merchant got 24,362–24,373 payments of the 24,400 its bucket lets through; in the previous matrix, in 2a and 2b, where nothing passed above the limit, it was 24,397 and 24,394. This is the difference between the two buckets at the edge of the limit: the local one is refilled once every 100 ms and Redis continuously, and the local one sometimes refuses a payment that Redis has already allowed. Every such refusal leaves an extra token in the local bucket, so the refusals stop by themselves. The difference is the same in repeats with a failure and without one, about two portions of 20 tokens.
+- **There are three times as many Redis failures in run 4: 37 against 12.** The failures themselves have not become more frequent; previously they were simply not visible: with a 5-second pause the next failure often fell within the pause and did not get into the log. In the previous matrix the lines came every 6–8 seconds: 5 seconds of pause and a few more seconds until the next failure.
+- **Run 4 is slower: 359 ms against 277**, with 1.2% not sent against 0.45%. At the same time run 6 without the limiter is three times faster, 253 against 762, so this is mostly the spread of the stand. But part of the difference may also come from the short pause: with a 5-second pause run 4 went without Redis for about 60 seconds out of 120, and now for about 37.
 
-### Откуда таймауты Redis на 1500 в секунду
+### Where the Redis timeouts at 1500 per second come from
 
-По новым строкам лога, матрица 19:00–19:40. Сбоев 132: 111 — в прогоне 4, 7 — на прогреве, 14 — в остальных прогонах.
+From the new log lines, the matrix of 19:00–19:40. There are 132 failures: 111 in run 4, 7 in the warm-up, 14 in the other runs.
 
-- **Redis отвечает всегда, просто поздно.** Все 132 вызова, которые лимитер перестал ждать, получили ответ, ни один не упал по таймауту самого StackExchange.Redis. Для 114 известно, через сколько: медиана — 121 мс, 9 из 10 — до 178 мс, самый долгий — 462 мс.
-- **GC ни при чём.** За 100 мс ожидания GC останавливал процесс в 19 сбоях из 132, на 17–82 мс, и ни разу на все 100.
-- **Дело в нагрузке стенда, а не Redis.** Почти все сбои — в прогоне 4, где принимаются все 1500 платежей в секунду. В прогоне 5 запросов к Redis столько же, но три четверти из них кончаются быстрым 429, и сбой один на повтор. В момент сбоя в пуле Payments.Api 10–11 потоков, а в очереди ждёт работа: медиана — 32 задачи, до 287. Работа идёт, но процессора не хватает: ноутбук на 4 ядрах держит весь стенд, и ответ Redis ждёт своей очереди, как и всё остальное. Самые долгие задержки задевают и звонки в банк: в те же секунды бывают пачки таймаутов по 300 мс, до 185 за секунду, а эмулятор банка работает не в Docker.
-- **Лимиту эти сбои больше не вредят.** Секунда локального лимита у одного экземпляра — тот же лимит. Поэтому таймаут 100 мс увеличивать не нужно: он ограничивает, сколько платёж ждёт Redis, который действительно завис.
-- **Отдельно — сбой раз в 5 минут.** Сбои вне прогона 4 почти все приходятся на 5, 10, 15… минут после старта Payments.Api — с точностью до нескольких секунд, в обеих матрицах. Это пул соединений Npgsql, ниже.
+- **Redis always responds, only late.** All 132 calls that the limiter stopped waiting for got a response, and none failed with StackExchange.Redis's own timeout. For 114 it is known after how long: the median is 121 ms, 9 out of 10 are within 178 ms, and the longest is 462 ms.
+- **GC has nothing to do with it.** During the 100 ms wait GC stopped the process in 19 failures out of 132, for 17–82 ms, and never for all 100.
+- **The cause is the load on the stand, not Redis.** Almost all the failures are in run 4, where all 1500 payments per second are accepted. Run 5 has just as many requests to Redis, but three quarters of them end in a quick 429, and there is one failure per repeat. At the moment of a failure the Payments.Api pool has 10–11 threads, and work is waiting in the queue: the median is 32 tasks, up to 287. The work goes on, but there is not enough processor: a laptop with 4 cores carries the whole stand, and a Redis response waits its turn like everything else. The longest delays also affect the calls to the bank: in the same seconds there are bursts of 300 ms timeouts, up to 185 per second, and the bank emulator does not run in Docker.
+- **These failures no longer harm the limit.** A second of the local limit on a single instance is the same limit. So the 100 ms timeout does not have to be increased: it bounds how long a payment waits for a Redis that has really hung.
+- **Separately, a failure once every 5 minutes.** Almost all the failures outside run 4 fall at 5, 10, 15… minutes after the start of Payments.Api, to within a few seconds, in both matrices. This is the Npgsql connection pool, described below.
 
-### Сбой раз в 5 минут: пул соединений Npgsql
+### A failure once every 5 minutes: the Npgsql connection pool
 
-- **Тормозил весь стенд, а не Redis.** В матрицах 17:51 и 19:00 в секунды +5, +10, +15… минут от старта Payments.Api собственные запросы матрицы к Postgres отвечали 15–55 мс вместо 1–3, к Kafka — 48–183 мс вместо 10–15, а в outbox на секунду копилось до 220 строк вместо обычных 10–50.
-- **Причина — чистка пула в Npgsql.** Раз в `Connection Idle Lifetime`, по умолчанию 300 секунд, Npgsql закрывает столько соединений, сколько простаивало в медиане его замеров; замеры он делает раз в 10 секунд. Под нагрузкой эти соединения нужны снова, и пул открывает их все разом. В песочнице ровно через 5 минут после открытия пула 11 из 16 соединений Payments.Api и соединение Ledger открылись заново за 0,4 секунды. На Windows каждое соединение с Postgres — новый процесс сервера.
-- **Исправление — `Minimum Pool Size`, равный `Maximum Pool Size`**: 16 у Payments.Api, 8 у Ledger. Ниже минимума Npgsql соединения не закрывает. В песочнице через 5 минут 40 секунд все соединения остались теми, что открылись при старте.
-- **На ноутбуке всплески пропали.** В двух сериях с паузой Redis (ниже) в отметки +5 и +10 минут Postgres отвечал матрице за 1–9 мс, Kafka — за 7–33 мс, и сбоев Redis в эти секунды не было.
+- **The whole stand slowed down, not Redis.** In the matrices of 17:51 and 19:00, in the seconds +5, +10, +15… minutes from the start of Payments.Api, the matrix's own queries to Postgres took 15–55 ms instead of 1–3, those to Kafka 48–183 ms instead of 10–15, and the outbox held up to 220 rows for a second instead of the usual 10–50.
+- **The cause is the pool cleanup in Npgsql.** Once every `Connection Idle Lifetime`, 300 seconds by default, Npgsql closes as many connections as were idle in the median of its samples; it takes a sample every 10 seconds. Under load these connections are needed again, and the pool opens them all at once. In a sandbox, exactly 5 minutes after the pool was opened, 11 of the 16 Payments.Api connections and one Ledger connection were reopened within 0.4 seconds. On Windows every Postgres connection is a new server process.
+- **The fix is `Minimum Pool Size` equal to `Maximum Pool Size`**: 16 for Payments.Api, 8 for the Ledger. Npgsql does not close connections below the minimum. In the sandbox, after 5 minutes 40 seconds all the connections were still the ones opened at the start.
+- **On the laptop the spikes disappeared.** In two series with a Redis pause (below), at the marks of +5 and +10 minutes Postgres answered the matrix in 1–9 ms and Kafka in 7–33 ms, and there were no Redis failures in those seconds.
 
-### Два экземпляра Payments.Api
+### Two instances of Payments.Api
 
-Два новых параметра матрицы. `--instances 2` запускает второй экземпляр на порту 5101, и k6 шлёт запросы обоим по очереди; outbox и поиск зависших платежей ведёт один из них, тот, что взял лидерскую блокировку. `--redis-pause 10` в середине каждого повтора на 10 секунд задерживает все команды к Redis (`CLIENT PAUSE`) — как зависший Redis, одинаково в каждом повторе. Две серии 09.11, прогоны 2 и 5 по три повтора, обе с `--fresh`: 20:21–20:34 с одним экземпляром, 20:36–20:50 с двумя. Медианы:
+Two new matrix parameters. `--instances 2` starts a second instance on port 5101, and k6 sends requests to both in turn; the outbox and the search for stuck payments are handled by one of them, the one that took the leader lock. `--redis-pause 10` delays all commands to Redis for 10 seconds in the middle of every repeat (`CLIENT PAUSE`), like a hung Redis, in the same way in every repeat. Two series of 9 Nov, runs 2 and 5 with three repeats each, both with `--fresh`: 20:21–20:34 with one instance, 20:36–20:50 with two. Medians:
 
-| Прогон | Платежей/с | Горячий | Экземпляров | p99 остальных, мс | p99 горячего (201), мс | Горячему прошло, /с | Сверх лимита | Сбоев Redis | Lag горячей партиции |
+| Run | Payments/s | Hot | Instances | p99 of the others, ms | p99 of the hot one (201), ms | Hot let through, /s | Above the limit | Redis failures | Lag of the hot partition |
 |---|---|---|---|---|---|---|---|---|---|
-| 2 | 1000 | 50 % | 1 | 123 | 135 | 203 | 0 | 1 | 151 |
-| 2 | 1000 | 50 % | 2 | 141 | 163 | 229 | 3 050 | 2 | 301 |
-| 5 | 1500 | 90 % | 1 | 112 | 143 | 204 | 51 | 1 | 53 |
-| 5 | 1500 | 90 % | 2 | 122 | 320 | 227 | 2 879 | 2 | 654 |
+| 2 | 1000 | 50% | 1 | 123 | 135 | 203 | 0 | 1 | 151 |
+| 2 | 1000 | 50% | 2 | 141 | 163 | 229 | 3,050 | 2 | 301 |
+| 5 | 1500 | 90% | 1 | 112 | 143 | 204 | 51 | 1 | 53 |
+| 5 | 1500 | 90% | 2 | 122 | 320 | 227 | 2,879 | 2 | 654 |
 
-**Сбоев Redis** с двумя экземплярами — по строке от каждого: одна пауза дала две строки.
+**Redis failures** with two instances are one line from each: one pause gave two lines.
 
-- **С одним экземпляром пауза почти ничего не стоит:** сверх лимита от 0 до 83 за повтор, меньше полсекунды лимита. Локальный бакет к началу сбоя пуст, как и бакет Redis, а после сбоя не даёт Redis пропустить наполнившийся за паузу всплеск.
-- **С двумя — около 3 000 за одну паузу.** Каждый экземпляр видит половину платежей, которые пропустил Redis, — 100 в секунду при пополнении 200, — так что к началу сбоя его локальный бакет полон. Пауза вместе с ожиданием пробного запроса длится около 10,2 секунды, и за это время каждый экземпляр пропускает свои 400 и по 200 в секунду: вместе около 4 900, а по лимиту — около 2 000. После паузы оба бакета пусты, но пополняются вдвое быстрее, чем Redis, и пропускают ещё около 200 из его всплеска. Итого около 3 000; медианы — 3 050 и 2 879.
-- **Повторы выше медианы — с лишним сбоем.** В 2b (3 592) и 5b (3 477) Redis ещё раз не ответил вне паузы. Пока бакеты полны, секунда локального лимита добавляет ещё сотни платежей: всплеск и секунду лимита на каждый экземпляр, который не дождался Redis.
-- **Платят горячий продавец и его партиция, не остальные.** p99 остальных — 141 и 122 мс против 123 и 112 с одним экземпляром, пороги пройдены во всех повторах. Платежей горячего продавца за паузу проходит больше: его p99 в прогоне 5 — 320 мс против 143, lag его партиции — 654 против 53.
-- **Это тот компромисс, что записан в `LocalMerchantLimiter`.** Бакет, который следует за Redis, помогает, только если экземпляр видит все платежи продавца. При N ≥ 2 экземплярах сбой длиной T стоит около N × всплеск + (N − 1) × лимит × T.
+- **With one instance the pause costs almost nothing:** from 0 to 83 above the limit per repeat, less than half a second of the limit. By the start of the failure the local bucket is as empty as the Redis bucket, and after the failure it does not let Redis pass the burst that built up during the pause.
+- **With two it is about 3,000 per pause.** Each instance sees half of the payments that Redis let through, 100 per second with a refill of 200, so by the start of the failure its local bucket is full. The pause together with waiting for the trial request lasts about 10.2 seconds, and in that time each instance lets through its 400 and 200 per second more: about 4,900 together, while the limit is about 2,000. After the pause both buckets are empty but refill twice as fast as Redis, and let through about 200 more of its burst. That makes about 3,000; the medians are 3,050 and 2,879.
+- **The repeats above the median had an extra failure.** In 2b (3,592) and 5b (3,477) Redis failed to respond once more outside the pause. While the buckets are full, a second of the local limit adds hundreds more payments: a burst and a second of the limit for every instance that got no answer from Redis.
+- **The hot merchant and its partition pay, not the others.** The p99 of the others is 141 and 122 ms against 123 and 112 with one instance, and the thresholds were met in all repeats. More of the hot merchant's payments pass during the pause: its p99 in run 5 is 320 ms against 143, and the lag of its partition is 654 against 53.
+- **This is the trade-off written down in `LocalMerchantLimiter`.** A bucket that follows Redis helps only if the instance sees all of the merchant's payments. With N ≥ 2 instances a failure of length T costs about N × burst + (N − 1) × limit × T.
 
-**Что ещё можно сделать:**
-- Давать локальному бакету долю лимита: 1/N лимита и всплеска на каждый из N экземпляров. Тогда во время сбоя они вместе пропускают один лимит, а пока Redis отвечает, каждый видит свою долю платежей и снова следует за Redis. Для этого нужно знать N — например, каждый экземпляр раз в несколько секунд отмечается в Redis ключом с коротким TTL, а во время сбоя действует последнее известное число. Цена — неровная балансировка: если продавцу шлёт запросы в основном один экземпляр, его доля станет узким местом и, пока Redis отвечает, будет отказывать в платежах, которые Redis пропускает.
+**What else can be done:**
+- Give the local bucket a share of the limit: 1/N of the limit and the burst for each of the N instances. Then during a failure they let through one limit together, and while Redis responds, each sees its share of the payments and follows Redis again. This requires knowing N: for example, every few seconds each instance leaves a mark in Redis as a key with a short TTL, and during a failure the last known number applies. The price is uneven balancing: if a merchant's requests go mostly to one instance, its share becomes a bottleneck, and while Redis responds it will refuse payments that Redis lets through.
 
-## Шаг 5: квоты продавцов
+## Step 5: merchant quotas
 
-У крупного продавца своя квота поверх общего лимита: `RateLimiting:Merchant:Overrides` в `appsettings.json`, merchantId → скорость и всплеск. Квоты перечитываются при изменении файла, без перезапуска, а отказы размечены атрибутом `quota` — `default` или `override`. Горячему продавцу дана квота 1000 в секунду и всплеск 2000 (`--hot-quota 1000`): стенд держит около 1500 в секунду, и 500 остаётся остальным.
+A large merchant has its own quota on top of the common limit: `RateLimiting:Merchant:Overrides` in `appsettings.json`, merchantId → rate and burst. The quotas are reread when the file changes, without a restart, and the refusals are marked with the attribute `quota`, `default` or `override`. The hot merchant was given a quota of 1000 per second and a burst of 2000 (`--hot-quota 1000`): the stand sustains about 1500 per second, and 500 is left for the others.
 
-Матрица 09.11, 23:22–23:48, с `--fresh`, прогоны 1, 3, 4 и 5 по три повтора. Медианы:
+The matrix of 9 Nov, 23:22–23:48, with `--fresh`, runs 1, 3, 4 and 5 with three repeats each. Medians:
 
-| Прогон | Платежей/с | Горячий | Стенд принимает, /с | p99 остальных, мс | 429 у горячего | Горячему прошло, /с | Lag: горячая / прочие партиции |
+| Run | Payments/s | Hot | The stand accepts, /s | p99 of the others, ms | 429 for the hot one | Hot let through, /s | Lag: hot / other partitions |
 |---|---|---|---|---|---|---|---|
-| 1 | 1000 | — | ≈ 1 000 | 167 | — | — | — / 125 |
-| 3 | 1000 | 90 % | ≈ 1 000 | 185 | 0 % | 900 | 543 / 11 |
-| 4 | 1500 | — | ≈ 1 500 | 265 | — | — | — / 230 |
-| 5 | 1500 | 90 % | ≈ 1 165 | 199 | 25 % | 1 015 | 472 / 14 |
+| 1 | 1000 | — | ≈ 1,000 | 167 | — | — | — / 125 |
+| 3 | 1000 | 90% | ≈ 1,000 | 185 | 0% | 900 | 543 / 11 |
+| 4 | 1500 | — | ≈ 1,500 | 265 | — | — | — / 230 |
+| 5 | 1500 | 90% | ≈ 1,165 | 199 | 25% | 1,015 | 472 / 14 |
 
-- **429 у горячего продавца — только сверх квоты.** В прогоне 3 он шлёт 900 в секунду, меньше квоты, и отказов у него нет. В прогоне 5 шлёт 1 350, а проходит 1 015: 1000 в секунду и всплеск 2000, растянутый на 120 секунд. Сверх квоты — 0 во всех повторах, у остальных 49 продавцов — ни одного 429.
-- **Соседи замечают горячего продавца не больше, чем равномерную нагрузку того же объёма.** Прогон 3 принимает столько же, сколько прогон 1, и p99 остальных — 185 мс против 167. Прогон 5 принимает около 1 165 в секунду, и его 199 мс лежат между 167 при 1000 и 265 при 1500 без перекоса. Разница меньше разброса повторов: в 1c, без горячего продавца, p99 был 855 мс.
-- **Цена квоты — нагрузка, которую раньше отсекал лимит.** С общим лимитом 200 стенд в прогонах 3 и 5 принимал 300–350 платежей в секунду, и p99 остальных был 84–126 мс. С квотой горячий продавец проходит, и стенд работает у своего колена, как без перекоса.
-- **Горячая партиция отстаёт сильнее остальных.** При 900–1000 событиях в секунду её lag доходит до 472–543 сообщений (медианы максимумов), у прочих — 11–14, и журнал догоняет за секунду после нагрузки. С этих цифр начинается эксперимент шага 7.
-- **Серия — после перезагрузки ноутбука.** Предыдущая серия того же вечера шла на стенде, замедлившемся к концу дня в 3–10 раз даже в прогонах без горячего продавца: таймаутов звонков в банк было 7 660 против 979 здесь. В сравнение она не взята.
+- **The hot merchant gets 429 only above its quota.** In run 3 it sends 900 per second, less than the quota, and has no refusals. In run 5 it sends 1,350 and 1,015 pass: 1000 per second and the burst of 2000 spread over 120 seconds. Above the quota: 0 in all repeats, and the other 49 merchants have not a single 429.
+- **The neighbors notice the hot merchant no more than an even load of the same volume.** Run 3 accepts as much as run 1, and the p99 of the others is 185 ms against 167. Run 5 accepts about 1,165 per second, and its 199 ms lie between 167 at 1000 and 265 at 1500 without skew. The difference is smaller than the spread of the repeats: in 1c, without a hot merchant, p99 was 855 ms.
+- **The price of the quota is the load that the limit used to cut off.** With the common limit of 200 the stand accepted 300–350 payments per second in runs 3 and 5, and the p99 of the others was 84–126 ms. With the quota the hot merchant passes, and the stand works at its knee, as without skew.
+- **The hot partition lags more than the others.** At 900–1000 events per second its lag reaches 472–543 messages (medians of the maximums), the others have 11–14, and the journal catches up within a second after the load. The experiment of step 7 starts from these numbers.
+- **The series was run after a laptop reboot.** The previous series of the same evening ran on a stand that had slowed down 3–10 times by the end of the day, even in runs without a hot merchant: there were 7,660 timeouts of bank calls against 979 here. It was not used in the comparison.
 
-## Шаг 6: банк отказывает одному продавцу
+## Step 6: the bank fails for one merchant
 
-Эмулятор отвечает 500 на каждую авторизацию горячего продавца, а остальных обслуживает как обычно (`--bank-fails-hot`, в эмуляторе — `BANK_ERROR_MERCHANT`). Нагрузка — прогон 3: 1000 платежей в секунду, 90 % у горячего продавца. Квота 1000 в секунду (`--hot-quota 1000`) нужна, чтобы все его платежи доходили до банка. По одному повтору с `--fresh`, 10.11: «до» — 00:33–00:36 на коммите `0c0c6fa`, «после» — 00:37–00:40 на `11ddf30`.
+The emulator answers 500 to every authorization of the hot merchant and serves the others as usual (`--bank-fails-hot`, `BANK_ERROR_MERCHANT` in the emulator). The load is run 3: 1000 payments per second, 90% to the hot merchant. The quota of 1000 per second (`--hot-quota 1000`) is needed so that all of its payments reach the bank. One repeat each with `--fresh`, 10 Nov: "before" is 00:33–00:36 on commit `0c0c6fa`, "after" is 00:37–00:40 on `11ddf30`.
 
-До шага 6 все вызовы банка шли через один конвейер устойчивости с одним circuit breaker. После у продавца со своей квотой свой конвейер (`BankPipeline`), у остальных — общий.
+Before step 6 all bank calls went through one resilience pipeline with one circuit breaker. After it, a merchant with its own quota has its own pipeline (`BankPipeline`), and the others share one.
 
-| | 202 у остальных | 202 у горячего | p99 остальных, мс | Какой breaker размыкался | Восстановление |
+| | 202 for the others | 202 for the hot one | p99 of the others, ms | Which breaker opened | Recovery |
 |---|---|---|---|---|---|
-| До: один конвейер | 99,9 % (11 972 из 11 987) | 100 % | 10 | общий, 36 раз | стоит: 15 пауз «Bank unavailable», ни одного разобранного платежа |
-| После: свой у горячего | 0 % (из 12 139) | 100 % | 117 | только `merchant-1`, 36 раз | отклонило 92 000 платежей горячего продавца |
+| Before: one pipeline | 99.9% (11,972 of 11,987) | 100% | 10 | the shared one, 36 times | stands still: 15 "Bank unavailable" pauses, not a single payment processed |
+| After: the hot one has its own | 0% (of 12,139) | 100% | 117 | only `merchant-1`, 36 times | declined 92,000 payments of the hot merchant |
 
-Размыкания breaker — по логу Payments.Api за прогрев и прогон, около трёх минут: раз в 5 секунд, после каждой паузы.
+Breaker openings are from the Payments.Api log over the warm-up and the run, about three minutes: once every 5 seconds, after each pause.
 
-- **До: отказ банка одному продавцу останавливает всех.** 90 % вызовов — отказы горячего продавца, и общий breaker (размыкается при 50 % отказов) после каждой паузы почти сразу размыкается снова. Остальные 49 продавцов получают 202 почти на каждый платёж, хотя банк их обслуживает. Их p99 = 10 мс — это быстрый отказ без вызова банка, а не хорошая работа.
-- **И восстановление тоже стоит.** Поиск решения шёл через тот же breaker, а проход восстановления прерывается на первом платеже без ответа. Когда банк снова ответит, платежи остальных продавцов будут отклонены: банк их не видел. Для клиента это 202, а потом отказ.
-- **После: размыкается только breaker горячего продавца.** Общий не разомкнулся ни разу, у остальных ни одного 202, пороги пройдены. Горячий продавец получает 202 сразу, без трёх попыток: его breaker открыт.
-- **Восстановление работает без пауз.** Поиск решения идёт через общий конвейер, банк отвечает на него 404 — решения нет, — и платежи горячего продавца отклоняются: 92 000 к концу прогона.
-- **p99 остальных — 117 мс, меньше 185 в прогоне 3 шага 5.** Платежи горячего продавца до банка не доходят и не проводятся: ни outbox, ни Kafka, ни журнала, только запись в `created` и ответ 202. Стенд проводит около 100 платежей в секунду, а не 1000, зато параллельно восстановление отклоняет сотни в секунду.
+- **Before: a bank failure for one merchant stops everyone.** 90% of the calls are the hot merchant's failures, and the shared breaker (it opens at 50% failures) opens again almost immediately after every pause. The other 49 merchants get 202 for almost every payment although the bank serves them. Their p99 = 10 ms is a fast refusal without a bank call, not good performance.
+- **Recovery stands still too.** The search for a decision went through the same breaker, and a recovery pass is cut short at the first payment without an answer. When the bank answers again, the other merchants' payments will be declined: the bank has not seen them. For the client this means a 202 and then a refusal.
+- **After: only the hot merchant's breaker opens.** The shared one never opened, the others have not a single 202, and the thresholds are met. The hot merchant gets 202 at once, without three attempts: its breaker is open.
+- **Recovery works without pauses.** The search for a decision goes through the shared pipeline, the bank answers it with 404 (there is no decision), and the hot merchant's payments are declined: 92,000 by the end of the run.
+- **The p99 of the others is 117 ms, less than the 185 in run 3 of step 5.** The hot merchant's payments do not reach the bank and are not captured: no outbox, no Kafka, no journal, only a write in `created` and a 202 response. The stand captures about 100 payments per second rather than 1000, but in parallel recovery declines hundreds per second.
 
-## Шаг 7: горячая партиция и один писатель
+## Step 7: a hot partition and one writer
 
-Ключ сообщения — merchantId, поэтому весь поток горячего продавца идёт в одну партицию, а группа отдаёт партицию одному экземпляру Ledger целиком. Вопрос: упирается ли горячий продавец в этого одного писателя и поможет ли второй экземпляр. С обычной пачкой до 500 платежей писатель успевает: в шаге 5 горячая партиция отставала не больше чем на 543 сообщения. Поэтому писатель здесь замедлен нарочно: `--ledger-batch 1` — одна SQL-команда и один коммит смещения на платёж.
+The message key is merchantId, so the hot merchant's whole flow goes to one partition, and the group gives a partition entirely to one Ledger instance. The question: is the hot merchant limited by this one writer, and does a second instance help. With the ordinary batch of up to 500 payments the writer keeps up: at step 5 the hot partition lagged by no more than 543 messages. So here the writer is slowed down on purpose: `--ledger-batch 1` means one SQL command and one offset commit per payment.
 
-Две серии 10.11, обе с `--fresh`, прогоны 1 и 3 по одному повтору в 60 секунд, квота горячего продавца 1000 в секунду, код матрицы — коммит `ad8e35a`: 00:52–01:03 с одним экземпляром Ledger, 01:04–01:13 с двумя (`--ledgers 2`).
+Two series of 10 Nov, both with `--fresh`, runs 1 and 3 with one repeat of 60 seconds each, the hot merchant's quota 1000 per second, the matrix code at commit `ad8e35a`: 00:52–01:03 with one Ledger instance, 01:04–01:13 with two (`--ledgers 2`).
 
-| Прогон | Экземпляров Ledger | Партиции экземпляров: сообщений в секунду | Запись журнала, пик /с | Запись горячей партиции, пик /с | Lag горячей партиции, макс. | Lag прочих партиций, макс. | Догнал за, с |
+| Run | Ledger instances | Partitions of the instances: messages per second | Journal writes, peak /s | Hot partition writes, peak /s | Hot partition lag, max. | Lag of the other partitions, max. | Caught up in, s |
 |---|---|---|---|---|---|---|---|
-| 1, без перекоса | 1 | все 8: 981 | 353 | — | — | 8 641 | 154 |
-| 1, без перекоса | 2 | 0–3: 477; 4–7: 502 | 621 | — | — | 8 105 | 82 |
-| 3, горячий 90 % | 1 | все 8: 981 | 355 | 323 | 47 689 | 850 | 152 |
-| 3, горячий 90 % | 2 | 0–3: 47; 4–7 с горячей 7: 933 | 346 | 331 | 47 377 | 904 | 175 |
+| 1, no skew | 1 | all 8: 981 | 353 | — | — | 8,641 | 154 |
+| 1, no skew | 2 | 0–3: 477; 4–7: 502 | 621 | — | — | 8,105 | 82 |
+| 3, hot 90% | 1 | all 8: 981 | 355 | 323 | 47,689 | 850 | 152 |
+| 3, hot 90% | 2 | 0–3: 47; 4–7 with the hot 7: 933 | 346 | 331 | 47,377 | 904 | 175 |
 
-**Запись, пик** — на сколько продвинулись закоммиченные смещения за 10 секунд замеров, в секунду; пока партиция отстаёт, это скорость её писателя.
+**Writes, peak** is how far the committed offsets advanced over 10 seconds of samples, per second; while a partition lags, this is the speed of its writer.
 
-- **Экземпляр с пачкой в один платёж пишет около 350 платежей в секунду**, около 2,8 мс на платёж, а приходит 980. Lag растёт во всех четырёх прогонах.
-- **Равномерную нагрузку второй экземпляр ускоряет в 1,76 раза:** 621 платёж в секунду против 353, и журнал догоняет за 82 секунды вместо 154. Не вдвое: оба экземпляра делят процессор ноутбука, Postgres и Kafka.
-- **Горячему продавцу второй экземпляр не помогает:** его партиция пишется со скоростью 331 в секунду против 323, lag тот же — около 47 тысяч. Партиция 7 досталась одному экземпляру целиком. Второму достались партиции 0–3 и 47 сообщений в секунду: он простаивал, и весь журнал писался не быстрее, чем с одним экземпляром.
-- **Горячий продавец задерживает соседей по экземпляру.** Экземпляр пишет все свои партиции одним циклом, по очереди, а сообщения всех его партиций приходят в одну очередь консьюмера. Сообщения прочих партиций ждут там за сообщениями горячей. С одним экземпляром отставали все 7 прочих партиций, до 850 сообщений. С двумя — только три, что делят экземпляр с горячей (4–6, до 904); 0–3 не отставали. Платежи этих соседей попадали в журнал вместе с хвостом горячей партиции, до 2,5–3 минут после конца нагрузки. Изоляция партицией работает, пока писатель успевает: партиция у горячего продавца своя, а цикл записи — общий.
+- **An instance with a batch of one payment writes about 350 payments per second**, about 2.8 ms per payment, while 980 arrive. The lag grows in all four runs.
+- **A second instance speeds an even load up 1.76 times:** 621 payments per second against 353, and the journal catches up in 82 seconds instead of 154. Not twofold: both instances share the laptop's processor, Postgres and Kafka.
+- **A second instance does not help the hot merchant:** its partition is written at 331 per second against 323, and the lag is the same, about 47,000. Partition 7 went entirely to one instance. The other got partitions 0–3 and 47 messages per second: it was idle, and the whole journal was written no faster than with one instance.
+- **The hot merchant delays its neighbors in the instance.** An instance writes all its partitions in one loop, in turn, and the messages of all its partitions come into one consumer queue. The messages of the other partitions wait there behind those of the hot one. With one instance all 7 other partitions lagged, by up to 850 messages. With two, only the three that share the instance with the hot one did (4–6, up to 904); 0–3 did not lag. The payments of these neighbors reached the journal together with the tail of the hot partition, up to 2.5–3 minutes after the end of the load. Isolation by partition works as long as the writer keeps up: the hot merchant has its own partition, but the write loop is shared.
 
-### Солёный ключ
+### A salted key
 
-Решение шага 7: у крупного продавца, то есть у продавца со своей квотой, ключ сообщения — `merchantId:n`, где n — последний байт paymentId по модулю 8 (`Topics.PaymentsCapturedKey`). Восемь ключей продавца попадают в восемь разных партиций: партиционер librdkafka берёт CRC32 ключа по модулю 8, а ключи отличаются только младшими тремя битами последнего байта. Ledger пишет продавцу на суб-счёт своей партиции, `merchant:{id}:p{n}`, баланс продавца — сумма суб-счетов.
+The solution of step 7: for a large merchant, that is, a merchant with its own quota, the message key is `merchantId:n`, where n is the last byte of paymentId modulo 8 (`Topics.PaymentsCapturedKey`). The merchant's eight keys fall into eight different partitions: the librdkafka partitioner takes the CRC32 of the key modulo 8, and the keys differ only in the three lowest bits of the last byte. The Ledger writes to the merchant on the sub-account of its partition, `merchant:{id}:p{n}`, and the merchant's balance is the sum of the sub-accounts.
 
-Тот же прогон с двумя экземплярами Ledger и пачкой в один платёж, 10.11, 01:54–02:02, с `--fresh`, после перезагрузки ноутбука:
+The same run with two Ledger instances and a batch of one payment, 10 Nov, 01:54–02:02, with `--fresh`, after a laptop reboot:
 
-| Прогон | Ключ горячего продавца | Партиции экземпляров: сообщений в секунду | Запись журнала, пик /с | Lag, макс. | Догнал за, с |
+| Run | Key of the hot merchant | Partitions of the instances: messages per second | Journal writes, peak /s | Lag, max. | Caught up in, s |
 |---|---|---|---|---|---|
-| 1, без перекоса | — | 0–3: 482; 4–7: 497 | 595 | 8 092 | 92 |
-| 3, горячий 90 % | merchantId (серия выше) | 0–3: 47; 4–7 с горячей: 933 | 346 | 47 377, одна партиция | 175 |
-| 3, горячий 90 % | с солью | 0–3: 489; 4–7: 490 | 627 | 6 617, все партиции поровну | 85 |
+| 1, no skew | — | 0–3: 482; 4–7: 497 | 595 | 8,092 | 92 |
+| 3, hot 90% | merchantId (the series above) | 0–3: 47; 4–7 with the hot one: 933 | 346 | 47,377, one partition | 175 |
+| 3, hot 90% | salted | 0–3: 489; 4–7: 490 | 627 | 6,617, all partitions equally | 85 |
 
-![Lag по партициям без соли и с солью](img/stage3-salt-lag.png)
+![Lag by partition without salt and with salt](img/stage3-salt-lag.png)
 
-- **С солью горячий продавец пишется так же быстро, как равномерная нагрузка:** 627 платежей в секунду при 595 у прогона 1 той же серии. Без соли — 346, в 1,8 раза медленнее. Оба экземпляра получают по половине потока, отставание ровное по всем восьми партициям, и журнал догоняет за 85 секунд вместо 175.
-- **Цена видна в той же таблице: отстают все партиции.** Без соли с двумя экземплярами партиции 0–3 не отставали совсем. С солью у каждой партиции есть доля горячего продавца, и соседи всех партиций ждут вместе с ним. Соль меняет изоляцию на пропускную способность. Соседей по экземпляру защитила бы запись партиций параллельно, каждой своей задачей, с паузой выборки (`Pause`/`Resume` консьюмера) у партиции, чей писатель не успевает. Это [задача 8](backlog.md).
-- **Пороги пройдены в обоих прогонах**, p99 остальных — 185 и 202 мс. Первая попытка той же ночи шла на замедлившемся стенде: p99 прогона 1 — 349 мс, не отправлено 1,5 % платежей, Redis 48 раз не ответил лимитеру. В сравнение она не взята, но отношение прогонов 3 и 1 в ней было тем же: 547 к 541.
+- **With salt the hot merchant is written as fast as an even load:** 627 payments per second against 595 in run 1 of the same series. Without salt it is 346, 1.8 times slower. Both instances get half of the flow each, the lag is even across all eight partitions, and the journal catches up in 85 seconds instead of 175.
+- **The price is visible in the same table: all partitions lag.** Without salt, with two instances, partitions 0–3 did not lag at all. With salt every partition has a share of the hot merchant, and the neighbors in all partitions wait together with it. Salt trades isolation for throughput. The neighbors in an instance would be protected by writing the partitions in parallel, each with its own task, with paused fetching (`Pause`/`Resume` of the consumer) for a partition whose writer cannot keep up. This is [task 8](backlog.md).
+- **The thresholds were met in both runs**, with the p99 of the others at 185 and 202 ms. The first attempt on the same night ran on a stand that had slowed down: the p99 of run 1 was 349 ms, 1.5% of the payments were not sent, and Redis failed to answer the limiter 48 times. It was not used in the comparison, but the ratio of runs 3 and 1 in it was the same: 547 to 541.
 
-## Итог этапа 3: до и после
+## Stage 3 result: before and after
 
-Итоговая матрица 10.11, 13:02–13:29, на коммите `ade1645`, с `--fresh`: прогоны 1, 3, 4 и 5 по три повтора, квота горячего продавца 1000 в секунду, его ключ — с солью. Прогоны 2 и 6 (горячий на 50 % и без лимитера) мерили лимитер до шага 4а и в итог не входят. Медианы трёх повторов:
+The final matrix of 10 Nov, 13:02–13:29, on commit `ade1645`, with `--fresh`: runs 1, 3, 4 and 5 with three repeats each, the hot merchant's quota 1000 per second, its key salted. Runs 2 and 6 (hot at 50% and without the limiter) measured the limiter before step 4a and are not part of the result. Medians of three repeats:
 
-| Прогон | Платежей/с | Горячий | p99 остальных, мс: до → шаг 5 → итог | Горячему прошло, /с: до → итог | Lag, макс., горячая / прочие партиции: до → шаг 5 → итог | Не отправлено, итог | Пороги, итог |
+| Run | Payments/s | Hot | p99 of the others, ms: before → step 5 → result | Hot let through, /s: before → result | Lag, max., hot / other partitions: before → step 5 → result | Not sent, result | Thresholds, result |
 |---|---|---|---|---|---|---|---|
-| 1 | 1000 | — | 181 → 167 → 202 | — | — / 116 → — / 125 → — / 92 | 0,21 % | ok |
-| 3 | 1000 | 90 % | 93 → 185 → 209 | 203 → 900 | 32 / 6 → 543 / 11 → 80 / 92 | 0,11 % | не прошли в 1 из 3 |
-| 4 | 1500 | — | 460 → 265 → 369 | — | — / 267 → — / 230 → — / 226 | 1,3 % | не прошли в 3 из 3 |
-| 5 | 1500 | 90 % | 126 → 199 → 211 | 204 → 1 015 | 101 / 16 → 472 / 14 → 80 / 92 | 0,11 % | ok |
+| 1 | 1000 | — | 181 → 167 → 202 | — | — / 116 → — / 125 → — / 92 | 0.21% | ok |
+| 3 | 1000 | 90% | 93 → 185 → 209 | 203 → 900 | 32 / 6 → 543 / 11 → 80 / 92 | 0.11% | not met in 1 of 3 |
+| 4 | 1500 | — | 460 → 265 → 369 | — | — / 267 → — / 230 → — / 226 | 1.3% | not met in 3 of 3 |
+| 5 | 1500 | 90% | 126 → 199 → 211 | 204 → 1,015 | 101 / 16 → 472 / 14 → 80 / 92 | 0.11% | ok |
 
-«До» — матрица 08.11, до шага 4а: общий лимит 200 в секунду у всех продавцов. «Шаг 5» — матрица 09.11: квота 1000 в секунду у горячего продавца, ключ без соли.
+"Before" is the matrix of 8 Nov, before step 4a: a common limit of 200 per second for all merchants. "Step 5" is the matrix of 9 Nov: a quota of 1000 per second for the hot merchant, an unsalted key.
 
-- **Критерий этапа выполнен.** При 90 % у горячего продавца p99 остальных и отставание журнала такие же, как при равномерной нагрузке того же объёма: 209 мс против 202, lag прочих партиций — 92 против 92, журнал догоняет за секунду. Деньги сходятся: `/invariants` ok во всех 12 повторах. Сверх лимита — 0, ответов 202 нет ни у одного продавца.
-- **429 — только сверх квоты.** В прогоне 3 горячий продавец шлёт 900 платежей в секунду и отказов не получает. В прогоне 5 шлёт 1 350 и получает 429 на четверть запросов. Поэтому прогон 5 при 1500 в секунду легче прогона 4: стенд принимает около 1 165 платежей в секунду, и p99 остальных — 211 мс против 369.
-- **Соль видна и при обычной пачке.** Без соли горячая партиция отставала до 543 сообщений, теперь его поток делят все партиции: lag каждой — до 80–92, и журнал по-прежнему догоняет за секунду. Цена та же, что в шаге 7: у прочих партиций lag вырос с 11 до 92, то есть события соседей горячего продавца ждут дольше, хотя всё ещё доли секунды. Как это выглядит при медленном писателе — на графике в разделе «Солёный ключ».
-- **p99 «до» и «после» сравнимы только в прогонах без перекоса.** «До» горячему продавцу в прогонах 3 и 5 проходило около 200 платежей в секунду, остальное получало дешёвый 429. С квотой он проходит полностью, и стенд принимает в 3–4 раза больше: 93 → 209 мс — цена принятой нагрузки, а не ухудшение. А прогоны 1 и 4 от матрицы к матрице плавают сильнее, чем их меняли шаги этапа: 181 → 167 → 202 и 460 → 265 → 369.
-- **Разброс повторов больше разницы медиан.** p99 прогона 3 по повторам — 209, 134 и 466 мс: в 3c Redis 7 раз не ответил вовремя, и k6 не отправил 2,7 % платежей. Прогона 1 — 232, 202 и 118.
-- **1500 в секунду без перекоса — по-прежнему за коленом:** пороги не пройдены ни в одном повторе прогона 4, как и до этапа.
+- **The criterion of the stage is met.** With 90% at the hot merchant, the p99 of the others and the journal lag are the same as under an even load of the same volume: 209 ms against 202, the lag of the other partitions 92 against 92, and the journal catches up within a second. The money adds up: `/invariants` is ok in all 12 repeats. Above the limit is 0, and no merchant has 202 responses.
+- **429 only above the quota.** In run 3 the hot merchant sends 900 payments per second and gets no refusals. In run 5 it sends 1,350 and gets 429 for a quarter of the requests. So run 5 at 1500 per second is easier than run 4: the stand accepts about 1,165 payments per second, and the p99 of the others is 211 ms against 369.
+- **The salt is visible with the ordinary batch too.** Without salt the hot partition lagged by up to 543 messages; now all partitions share its flow: the lag of each is up to 80–92, and the journal still catches up within a second. The price is the same as at step 7: the lag of the other partitions grew from 11 to 92, that is, the events of the hot merchant's neighbors wait longer, although still for a fraction of a second. What this looks like with a slow writer is on the chart in the section "A salted key".
+- **p99 "before" and "after" can be compared only in the runs without skew.** "Before", about 200 of the hot merchant's payments per second passed in runs 3 and 5, and the rest got a cheap 429. With the quota it passes completely, and the stand accepts 3–4 times more: 93 → 209 ms is the price of the accepted load, not a deterioration. And runs 1 and 4 fluctuate from matrix to matrix more than the steps of the stage changed them: 181 → 167 → 202 and 460 → 265 → 369.
+- **The spread of the repeats is larger than the difference of the medians.** The p99 of run 3 by repeat is 209, 134 and 466 ms: in 3c Redis failed to respond in time 7 times, and k6 did not send 2.7% of the payments. That of run 1 is 232, 202 and 118.
+- **1500 per second without skew is still past the knee:** the thresholds were not met in any repeat of run 4, as before the stage.
 
-### Повтор 16.11
+### Repeat of 16 Nov
 
-Та же матрица (`--fresh --runs 1,3,4,5 --repeats 3 --hot-quota 1000`) через шесть дней, после работ над кластером: изменения в коде за это время — таймауты клиентов Kafka и проверка топика в OutboxRelay, на приём платежей при здоровой Kafka они почти не влияют. Кластер k3d на время замера остановлен (`k3d cluster stop highload`), посторонние приложения закрыты. Медианы трёх повторов:
+The same matrix (`--fresh --runs 1,3,4,5 --repeats 3 --hot-quota 1000`) six days later, after the work on the cluster: the code changes in that time are the Kafka client timeouts and the topic check in OutboxRelay, and with a healthy Kafka they hardly affect payment intake. The k3d cluster was stopped during the measurement (`k3d cluster stop highload`), and other applications were closed. Medians of three repeats:
 
-| Прогон | Нагрузка | p99 остальных, мс: 10.11 → 16.11 | Lag, макс.: 10.11 → 16.11 | Не отправлено, 16.11 | Пороги, 16.11 |
+| Run | Load | p99 of the others, ms: 10 Nov → 16 Nov | Lag, max.: 10 Nov → 16 Nov | Not sent, 16 Nov | Thresholds, 16 Nov |
 |---|---|---|---|---|---|
-| 1 | 1000/с, без перекоса | 202 → 124 | 92 → 61 | 0 | ok 3 из 3 |
-| 3 | 1000/с, 90 % у горячего | 209 → 117 | 92 → 46 | 0 | ok 3 из 3 |
-| 4 | 1500/с, без перекоса | 369 → 387 | 226 → 194 | ~1 % | не прошли 3 из 3 |
-| 5 | 1500/с, 90 % у горячего | 211 → 240 | 92 → 133 | ~0,1 % | ok 3 из 3 |
+| 1 | 1000/s, no skew | 202 → 124 | 92 → 61 | 0 | ok 3 of 3 |
+| 3 | 1000/s, 90% to the hot one | 209 → 117 | 92 → 46 | 0 | ok 3 of 3 |
+| 4 | 1500/s, no skew | 369 → 387 | 226 → 194 | ~1% | not met 3 of 3 |
+| 5 | 1500/s, 90% to the hot one | 211 → 240 | 92 → 133 | ~0.1% | ok 3 of 3 |
 
-- **Выводы этапа подтвердились.** При 90 % у горячего продавца p99 остальных не хуже, чем при равномерной нагрузке того же объёма; горячему проходит вся квота (около 900 и 1 015 в секунду), журнал догоняет за секунду, деньги сходятся во всех 12 повторах.
-- **На 1000 в секунду почти вдвое лучше и стабильнее**: 115–128 мс по повторам против 134–466. Код приёма платежей тот же — разница в ноутбуке: без кластера k3d и посторонних приложений процессор достаётся стенду. Стенд на одной машине чувствителен к фоновой нагрузке сильнее, чем к большинству изменений, которые им меряют; сравнивать стоит только серии, снятые в одинаковых условиях.
-- **Предел тот же.** 1500 в секунду без перекоса за коленом: пороги не пройдены ни в одном повторе, как и 10.11.
+- **The conclusions of the stage were confirmed.** With 90% at the hot merchant the p99 of the others is no worse than under an even load of the same volume; the hot one gets its whole quota (about 900 and 1,015 per second), the journal catches up within a second, and the money adds up in all 12 repeats.
+- **At 1000 per second it is almost twice as good and more stable**: 115–128 ms by repeat against 134–466. The payment intake code is the same; the difference is in the laptop: without the k3d cluster and other applications the processor goes to the stand. A stand on one machine is more sensitive to background load than to most of the changes measured on it; only series taken under the same conditions are worth comparing.
+- **The limit is the same.** 1500 per second without skew is past the knee: the thresholds were not met in any repeat, as on 10 Nov.
 
-## Как воспроизвести
+## How to reproduce
 
-Нужны Postgres и `docker compose up -d`; эмулятор банка и сервисы матрица запускает сама:
+You need Postgres and `docker compose up -d`; the matrix starts the bank emulator and the services itself:
 
 ```powershell
 dotnet run --project load\Matrix -c Release -- --fresh --repeats 3
 
-# Пауза Redis на 10 секунд в каждом повторе: один экземпляр Payments.Api, потом два
+# A Redis pause of 10 seconds in every repeat: one Payments.Api instance, then two
 dotnet run --project load\Matrix -c Release -- --fresh --runs 2,5 --repeats 3 --redis-pause 10
 dotnet run --project load\Matrix -c Release -- --fresh --runs 2,5 --repeats 3 --redis-pause 10 --instances 2
 
-# Квота 1000 в секунду для горячего продавца и прогоны без перекоса для сравнения:
-# шаг 5 — на коде шага 5, итог этапа — на коммите ade1645
+# A quota of 1000 per second for the hot merchant, and runs without skew for comparison:
+# step 5 on the code of step 5, the result of the stage on commit ade1645
 dotnet run --project load\Matrix -c Release -- --fresh --runs 1,3,4,5 --repeats 3 --hot-quota 1000
 
-# Банк отказывает горячему продавцу: «до» — на коммите 0c0c6fa, «после» — на 11ddf30
+# The bank fails for the hot merchant: "before" on commit 0c0c6fa, "after" on 11ddf30
 dotnet run --project load\Matrix -c Release -- --fresh --runs 3 --repeats 1 --hot-quota 1000 --bank-fails-hot
 
-# Медленный писатель Ledger: один экземпляр, потом два
+# A slow Ledger writer: one instance, then two
 dotnet run --project load\Matrix -c Release -- --fresh --runs 1,3 --repeats 1 --duration 60 --hot-quota 1000 --ledger-batch 1
 dotnet run --project load\Matrix -c Release -- --fresh --runs 1,3 --repeats 1 --duration 60 --hot-quota 1000 --ledger-batch 1 --ledgers 2
 ```
 
-Серии «без соли» — на коммите `ad8e35a`, «с солью» — на коде после `187fbce`: соль включается квотой горячего продавца (`--hot-quota`).
+The series "without salt" are on commit `ad8e35a`, and "with salt" on the code after `187fbce`: the salt is turned on by the hot merchant's quota (`--hot-quota`).
 
-Итог — `load\reports\matrix-<время>\table.md`, рядом итоги и графики k6, замеры outbox и lag по секундам, логи сервисов. Полная матрица — около 50 минут, серия с паузой Redis — около 18, прогон шага 6 — около 5, каждая серия шага 7 — около 10.
+The result is `load\reports\matrix-<time>\table.md`, and next to it are the k6 results and charts, the outbox and lag samples by second and the service logs. The full matrix takes about 50 minutes, a series with a Redis pause about 18, a run of step 6 about 5, and each series of step 7 about 10.
 
-# Индекс для поиска зависших
+# Index for finding stuck payments
 
-`PaymentRecovery` раз в 10 секунд ищет платежи, которые дольше 30 секунд остаются в `created`: банк по ним не ответил. Индекса для этого поиска не было, и он читал всю таблицу `payments`, а она растёт всегда: архивации нет. На 6 млн строк такой поиск уже падал по `statement_timeout` (этап 3, «Стенд и методика»). Простого индекса здесь нет: признак «зависший» — это `status`, а он меняется у каждого платежа. Сравнили три варианта.
+Every 10 seconds `PaymentRecovery` looks for payments that have been in `created` for longer than 30 seconds: the bank did not answer for them. There was no index for this search, and it read the whole `payments` table, which always grows: there is no archiving. With 6 million rows such a search was already failing on `statement_timeout` (stage 3, "Stand and method"). There is no simple index here: the sign of being "stuck" is `status`, and it changes for every payment. Three options were compared.
 
-Матрица 10.11 с `--fresh` и `--prefill 5000000`: до прогрева в `payments` записано 5 млн проведённых платежей суточной давности, как на стенде, проработавшем несколько дней. Прогоны 1 и 4 по три повтора, медианы:
+The matrix of 10 Nov with `--fresh` and `--prefill 5000000`: before the warm-up, 5 million captured payments one day old were written to `payments`, as on a stand that has been running for several days. Runs 1 and 4 with three repeats each, medians:
 
-| Вариант | Серия | Поиск зависших | HOT-обновлений: 1000 / 1500 в секунду | p99 остальных, мс: 1000 / 1500 в секунду | Не отправлено при 1500 в секунду | Срывов поиска по таймауту |
+| Variant | Series | Finding stuck payments | HOT updates: 1000 / 1500 per second | p99 of the others, ms: 1000 / 1500 per second | Not sent at 1500 per second | Searches failed on a timeout |
 |---|---|---|---|---|---|---|
-| Без индекса: проход по `payments` | 13:44–13:59 | 0,5–1,1 с, `Seq Scan` | 98,9 / 90,4 % | 151 / 400 | 1,7 % | 2 |
-| Частичный индекс `(created_at) WHERE status = 'created'` | 14:00–14:15 | 0,2 мс, `Index Scan` | 0 / 0 % | 167 / 671 | 12 % | 0 |
-| Очередь `pending_payments` | 14:55–15:10, `86e12bc` | 0,0–0,1 мс, `Index Scan` | 100 / 96,1 % | 182 / 460 | 2,7 % | 0 |
+| No index: a scan of `payments` | 13:44–13:59 | 0.5–1.1 s, `Seq Scan` | 98.9 / 90.4% | 151 / 400 | 1.7% | 2 |
+| A partial index `(created_at) WHERE status = 'created'` | 14:00–14:15 | 0.2 ms, `Index Scan` | 0 / 0% | 167 / 671 | 12% | 0 |
+| The queue `pending_payments` | 14:55–15:10, `86e12bc` | 0.0–0.1 ms, `Index Scan` | 100 / 96.1% | 182 / 460 | 2.7% | 0 |
 
-**Поиск зависших** — выборка восстановления по `EXPLAIN ANALYZE` после каждого повтора; **HOT-обновлений** — доля смен статуса без новых записей в индексах, по `pg_stat_user_tables`.
+**Finding stuck payments** is recovery's select measured with `EXPLAIN ANALYZE` after every repeat; **HOT updates** are the share of status changes without new index entries, from `pg_stat_user_tables`.
 
-- **Без индекса поиск читает всю таблицу.** На 5 млн строк в простое — 0,5–1,1 секунды раз в 10 секунд. Под нагрузкой 1500 в секунду он дважды не уложился в 5 секунд `statement_timeout`, и проход восстановления сорвался. Время растёт вместе с таблицей.
-- **Частичный индекс делает поиск мгновенным, но приём — медленнее.** Столбец из условия частичного индекса Postgres тоже считает индексируемым, и ни одна смена статуса не осталась HOT: каждая пишет новые записи в первичный ключ и в `(merchant_id, idempotency_key)`. При 1000 в секунду это почти незаметно, 167 мс против 151. При 1500 p99 — 671 мс против 400, k6 не отправил 12 % платежей против 1,7, и от повтора к повтору становилось хуже: 603, 671, 970 мс.
-- **Очередь сохраняет и быстрый поиск, и HOT.** Строка очереди вставляется той же командой, что и платёж, и удаляется той же, что меняет статус, а поиск читает только очередь — платежи в работе, сотни строк. Цена — вставка и удаление в маленькой таблице на каждый платёж: при 1500 в секунду p99 460 мс против 400 без индекса, не отправлено 2,7 % против 1,7. Серия шла на самом спокойном стенде из трёх — 24 таймаута вызова банка против 176 и 305, — так что разница скорее цена очереди, чем шум. При 1000 в секунду разница в пределах разброса повторов: 135–200 мс против 139–167.
-- **Выбрана очередь.** Её цена постоянна, а цена прохода по таблице растёт с таблицей и уже на 5 млн строк срывает восстановление. У частичного индекса цена выше и растёт от повтора к повтору.
-- Первая серия очереди, 14:35–14:51, сразу после перезагрузки ноутбука, в сравнение не взята: две вспышки таймаутов вызова банка — 482 из 504 за серию, в 14:38–14:39 и 14:42–14:43 — испортили повторы 4a и 1b, до 1062 и 832 мс. Её спокойные повторы 1c и 4c — 141 и 374 мс.
+- **Without an index the search reads the whole table.** With 5 million rows and no load it takes 0.5–1.1 seconds every 10 seconds. Under a load of 1500 per second it twice failed to fit into the 5 seconds of `statement_timeout`, and the recovery pass broke off. The time grows together with the table.
+- **A partial index makes the search instant but intake slower.** Postgres also treats a column from the condition of a partial index as indexed, and not a single status change remained HOT: each writes new entries to the primary key and to `(merchant_id, idempotency_key)`. At 1000 per second this is hardly noticeable, 167 ms against 151. At 1500 p99 is 671 ms against 400, k6 did not send 12% of the payments against 1.7, and it got worse from repeat to repeat: 603, 671, 970 ms.
+- **The queue keeps both the fast search and HOT.** A queue row is inserted with the same command as the payment and deleted with the same one that changes the status, and the search reads only the queue: the payments in progress, hundreds of rows. The price is an insert and a delete in a small table for every payment: at 1500 per second p99 is 460 ms against 400 without an index, and 2.7% were not sent against 1.7. The series ran on the calmest stand of the three (24 timeouts of bank calls against 176 and 305), so the difference is the price of the queue rather than noise. At 1000 per second the difference is within the spread of the repeats: 135–200 ms against 139–167.
+- **The queue was chosen.** Its price is constant, while the price of a table scan grows with the table and already breaks recovery at 5 million rows. The partial index costs more, and its price grows from repeat to repeat.
+- The first series of the queue, 14:35–14:51, right after a laptop reboot, was not used in the comparison: two bursts of bank call timeouts (482 of the series' 504, at 14:38–14:39 and 14:42–14:43) spoiled repeats 4a and 1b, up to 1062 and 832 ms. Its calm repeats 1c and 4c are 141 and 374 ms.
 
-Платежи, которые висели в `created` до появления очереди, `schema.sql` переносит в неё один раз, когда создаёт таблицу.
+Payments that were stuck in `created` before the queue appeared are moved into it by `schema.sql` once, when it creates the table.
 
-Как воспроизвести:
+How to reproduce:
 
 ```powershell
-# Без индекса и с частичным индексом: на коммите 551767f, где поиск ещё читает payments
+# No index and a partial index: on commit 551767f, where the search still reads payments
 dotnet run --project load\Matrix -c Release -- --fresh --prefill 5000000 --stale-index off --runs 1,4 --repeats 3
 dotnet run --project load\Matrix -c Release -- --fresh --prefill 5000000 --stale-index on --runs 1,4 --repeats 3
 
-# Очередь pending_payments: на коммите 86e12bc и позже. --stale-index off убирает индекс прошлой серии: --fresh индексы не трогает
+# The queue pending_payments: on commit 86e12bc and later. --stale-index off removes the index of the previous series: --fresh does not touch indexes
 dotnet run --project load\Matrix -c Release -- --fresh --prefill 5000000 --stale-index off --runs 1,4 --repeats 3
 ```
 
-# Стенд в Kubernetes (k3d)
+# The stand in Kubernetes (k3d)
 
-Тот же код в кластере k3d ([deploy/k8s](../deploy/k8s)): сколько платежей в секунду он держит и что мешает держать больше. Путь платежа добавил три перехода: k6 → проброс порта Docker Desktop → Traefik → Payments.Api, а из пода в PostgreSQL на Windows — через `host.docker.internal`, то есть снова через Docker Desktop.
+The same code in a k3d cluster ([deploy/k8s](../deploy/k8s)): how many payments per second it sustains and what keeps it from sustaining more. The path of a payment got three more hops: k6 → Docker Desktop port forwarding → Traefik → Payments.Api, and from the pod to PostgreSQL on Windows through `host.docker.internal`, that is, through Docker Desktop again.
 
-## Коротко
+## In short
 
-- **200 в секунду — с запасом: p99 = 149 мс, ошибок нет.** Это рабочая нагрузка для демонстраций этапа 2: rolling update, самовосстановление, HPA.
-- **Потолок — около 420 в секунду, втрое ниже нативного стенда.** Дальше растёт только задержка: k6 упирается в 500 VU, и по закону Литтла 500 / 422 ≈ 1,2 с.
-- **Вторая реплика Payments.Api ничего не добавила: 421,6 в секунду против 422,1.** Поды сожгли больше процессора — 2,6 ядра вместо 1,7, — а платежей не прибавилось. Упирается не под, а ноутбук: все три ноды k3d — контейнеры на одних и тех же четырёх ядрах.
-- **Деньги сходятся и здесь.** Ни одной ошибки ни на одной ступени, после всех прогонов `/invariants` — `ok`, 991 936 платежей.
-- **Rolling update под нагрузкой — без ошибок.** Было около 290 упавших запросов на выкатку и зависания до 30 секунд; после раздельных проб и паузы `preStop` — ноль. Отказ Postgres выводит поды из балансировки на время отказа, а не перезапускает их; отказ Redis или Kafka сервис переживает без потерь.
-- **Потеря ноды с одной из двух реплик — около 1 % ошибок, плановый вывод ноды — ноль.** Сначала падение ноды стоило 5,8 % ошибок и 12 тысяч неотправленных платежей: помогли таймаут подключения 1 с и 5 повторов в Traefik и вторая реплика CoreDNS. Падение ноды с единственным Traefik кладёт сервис целиком — 72 % ошибок при двух здоровых репликах приложения.
+- **200 per second with a margin: p99 = 149 ms, no errors.** This is the working load for the stage 2 demonstrations: rolling update, self-healing, HPA.
+- **The ceiling is about 420 per second, a third of the native stand's.** Beyond it only the latency grows: k6 hits 500 VUs, and by Little's law 500 / 422 ≈ 1.2 s.
+- **A second Payments.Api replica added nothing: 421.6 per second against 422.1.** The pods burned more processor, 2.6 cores instead of 1.7, but there were no more payments. The limit is not the pod but the laptop: all three k3d nodes are containers on the same four cores.
+- **The money adds up here too.** Not a single error at any step, and after all runs `/invariants` is `ok`, 991,936 payments.
+- **A rolling update under load goes without errors.** It used to be about 290 failed requests per rollout and hangs of up to 30 seconds; after separate probes and a `preStop` pause it is zero. A Postgres failure takes the pods out of the load balancing for the time of the failure instead of restarting them; the service survives a failure of Redis or Kafka without losses.
+- **Losing a node with one of two replicas gives about 1% errors, a planned node drain gives zero.** At first a node crash cost 5.8% errors and 12,000 unsent payments: a 1 s connection timeout and 5 retries in Traefik and a second CoreDNS replica helped. A crash of the node with the only Traefik takes the whole service down: 72% errors with two healthy application replicas.
 
-## Стенд и методика
+## Stand and method
 
 | | |
 |---|---|
-| Кластер | k3d (k3s в Docker Desktop, WSL2): 1 server + 2 agent; ресурсы нод не ограничены, все делят ноутбук |
-| Ноутбук | тот же: i5-8250U, 4 ядра / 8 потоков, 24 ГБ |
-| PostgreSQL | 15, нативно на Windows, порт 5433; из подов — `host.docker.internal`, в `pg_stat_activity` соединения видны с `127.0.0.1` |
-| Kafka, Redis, дашборд | в кластере (`kafka.yaml`, `redis.yaml`, `dashboard.yaml`) |
-| Вход | Traefik k3s, `localhost:8080` (`ingress.yaml`) |
-| Payments.Api, Ledger.Service | образы `aspnet:10.0-noble-chiseled`, Release; по одной реплике, если не сказано иначе; requests 250m CPU, лимита CPU нет |
-| Банк | эмулятор на Go, по умолчанию: 50 мс + до 20 мс, 2 % отказов |
-| Нагрузка | [load/payments.js](../load/payments.js), `BASE_URL=http://localhost:8080`, 10 000 продавцов без перекоса, k6 на том же ноутбуке |
+| Cluster | k3d (k3s in Docker Desktop, WSL2): 1 server + 2 agents; the nodes' resources are not limited, and they all share the laptop |
+| Laptop | the same: i5-8250U, 4 cores / 8 threads, 24 GB |
+| PostgreSQL | 15, native on Windows, port 5433; from the pods it is `host.docker.internal`, and in `pg_stat_activity` the connections appear to come from `127.0.0.1` |
+| Kafka, Redis, dashboard | in the cluster (`kafka.yaml`, `redis.yaml`, `dashboard.yaml`) |
+| Entry | Traefik k3s, `localhost:8080` (`ingress.yaml`) |
+| Payments.Api, Ledger.Service | images `aspnet:10.0-noble-chiseled`, Release; one replica each unless stated otherwise; requests 250m CPU, no CPU limit |
+| Bank | the Go emulator, by default: 50 ms + up to 20 ms, 2% declines |
+| Load | [load/payments.js](../load/payments.js), `BASE_URL=http://localhost:8080`, 10,000 merchants without skew, k6 on the same laptop |
 
-Серия 14.11. Перед каждым замером — прогон на 30 секунд как прогрев. Разницу с нативным стендом нельзя считать точной: там банк был тем же эмулятором, но матрица запускала 50 продавцов, прогревалась 60 секунд и сама следила за приоритетом процесса Docker.
+The series of 14 Nov. Before every measurement there is a 30-second run as a warm-up. The difference from the native stand cannot be considered exact: the bank there was the same emulator, but the matrix ran 50 merchants, warmed up for 60 seconds and watched the priority of the Docker process itself.
 
-## Результаты
+## Results
 
-| Реплик Payments.Api | Трейсы | Цель, /с | Факт, /с | p50, мс | p95, мс | p99, мс | Максимум, мс | Не отправлено | Ошибки |
+| Payments.Api replicas | Traces | Target, /s | Actual, /s | p50, ms | p95, ms | p99, ms | Maximum, ms | Not sent | Errors |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 | 100 %, без прогрева | 200 | 199 | 108 | 185 | 240 | 580 | 0,2 % | 0 |
-| 1 | 1 % | 200 | 200 | 86 | 113 | 149 | 241 | 0 | 0 |
-| 1 | 1 % | 500 | 398 | 1 150 | 1 470 | 1 600 | 1 790 | 18 % | 0 |
-| 1 | 1 % | 1000 | 422 | 1 150 | 1 320 | 1 390 | 1 470 | 57 % | 0 |
-| 2 | 1 % | 500 | 393 | 791 | 2 570 | 2 760 | 3 250 | 19 % | 0 |
-| 2 | 1 % | 1000 | 422 | 1 170 | 2 010 | 2 180 | 2 690 | 57 % | 0 |
+| 1 | 100%, no warm-up | 200 | 199 | 108 | 185 | 240 | 580 | 0.2% | 0 |
+| 1 | 1% | 200 | 200 | 86 | 113 | 149 | 241 | 0 | 0 |
+| 1 | 1% | 500 | 398 | 1,150 | 1,470 | 1,600 | 1,790 | 18% | 0 |
+| 1 | 1% | 1000 | 422 | 1,150 | 1,320 | 1,390 | 1,470 | 57% | 0 |
+| 2 | 1% | 500 | 393 | 791 | 2,570 | 2,760 | 3,250 | 19% | 0 |
+| 2 | 1% | 1000 | 422 | 1,170 | 2,010 | 2,180 | 2,690 | 57% | 0 |
 
-Ступени 500 в таблице — одновременно прогрев перед 1000, поэтому их хвосты выше.
+The 500 steps in the table are also the warm-up before 1000, so their tails are higher.
 
-Процессор во время ступени 1000 (`kubectl top`, ядра):
+The processor during the 1000 step (`kubectl top`, cores):
 
-| | 1 реплика | 2 реплики |
+| | 1 replica | 2 replicas |
 |---|---|---|
-| Payments.Api | 1,7 | 1,55 + 1,02 |
-| Traefik | — (не снимали) | 1,0 |
-| Эмулятор банка | 0,45 | 0,41 |
-| Kafka | 0,12 | 0,19 |
-| Redis | 0,15 | 0,09 |
-| Ledger.Service | 0,06 | 0,11 |
-| Все ноды k3d вместе | — | 4,9 |
+| Payments.Api | 1.7 | 1.55 + 1.02 |
+| Traefik | — (not recorded) | 1.0 |
+| Bank emulator | 0.45 | 0.41 |
+| Kafka | 0.12 | 0.19 |
+| Redis | 0.15 | 0.09 |
+| Ledger.Service | 0.06 | 0.11 |
+| All k3d nodes together | — | 4.9 |
 
-Диспетчер задач Windows в ту же ступень, две реплики: процессор занят на **96 %**. Из них виртуальная машина WSL2 со всем кластером (`VmmemWSL`) — 41,9 %, приложение Claude — 18,2 %, Docker Desktop Backend — 8,1 %, PostgreSQL — 7,5 %, Диспетчер задач — 5,5 %, k6 — 3,8 %. Проценты — от всех 8 логических ядер.
+Windows Task Manager at the same step, two replicas: the processor is **96%** busy. Of this, the WSL2 virtual machine with the whole cluster (`VmmemWSL`) is 41.9%, the Claude application 18.2%, Docker Desktop Backend 8.1%, PostgreSQL 7.5%, Task Manager 5.5%, k6 3.8%. The percentages are of all 8 logical cores.
 
-## Что из этого следует
+## What follows from this
 
-- **Трейсы на каждый запрос стоят дороже всего остального.** Переход со 100 % на 1 % вместе с прогревом опустил p95 на 200 в секунду со 185 до 113 мс, как и на нативном стенде. Прогрев в той же паре прогонов показал холодный старт отдельно: p99 = 480 мс и 77 неотправленных платежей сразу после перезапуска подов.
-- **На стенд приходится около 25 мс из медианы 86.** Остальное — эмулятор банка, который отвечает за 50–70 мс.
-- **Потолок задаёт ноутбук, а не сервис.** Процессор занят на 96 %. Ноды k3d вместе заняли около 4,9 из 8 логических ядер — больше, чем у i5-8250U физических, — а снаружи кластера в это же время работали PostgreSQL, Docker Desktop, который копирует трафик внутрь виртуальной машины и обратно, и сам k6. Вторая реплика получила свою долю ядер, но не новые ядра: она отняла их у первой.
-- **Каждый слой берёт свою долю.** Payments.Api в поде тратит около 4 мс процессора на платёж, на нативном стенде весь стенд держал 1500 в секунду на том же процессоре. Traefik тратит целое ядро на 420 запросов в секунду. Сюда же — виртуальная машина WSL2, kubelet, containerd и два прохода через Docker Desktop на каждый платёж: на входе и к базе.
-- **Для продакшена:** реплики и HPA добавляют пропускную способность, только когда у кластера есть свободные ресурсы или он умеет добавлять ноды. Масштабировать поды на одной перегруженной машине бесполезно — здесь это видно по двум одинаковым потолкам.
-- **Стенду на ноутбуке досталось меньше половины процессора.** На кластер пришлось 42 %, на базу и Docker Desktop ещё 16 %, а почти четверть ушла на посторонние процессы: приложение Claude (18 %) и сам Диспетчер задач (5,5 %). Чистый замер — с закрытыми приложениями и без открытого Диспетчера: потолок может немного подняться, но не в разы.
-- **Режим эффективности на этот раз ни при чём.** Оба процесса `com.docker.backend` работали с приоритетом `Normal` (`Get-Process com.docker.backend | Select-Object Name, PriorityClass`), и в Диспетчере у них нет значка режима эффективности — в отличие от самого приложения Docker Desktop, Chrome и Claude. На нативном стенде именно этот процесс душил трафик Kafka ([выше](#асинхронная-часть-почему-отстаёт-журнал)); перед следующей серией его всё равно стоит проверить: после перезапуска Docker Desktop режим может вернуться.
+- **Traces for every request cost more than everything else.** Going from 100% to 1%, together with a warm-up, lowered p95 at 200 per second from 185 to 113 ms, as on the native stand. The warm-up in the same pair of runs showed the cold start separately: p99 = 480 ms and 77 unsent payments right after the pods restarted.
+- **The stand accounts for about 25 ms of the 86 ms median.** The rest is the bank emulator, which answers in 50–70 ms.
+- **The ceiling is set by the laptop, not the service.** The processor is 96% busy. The k3d nodes together took about 4.9 of the 8 logical cores, more than the i5-8250U has physical ones, while outside the cluster PostgreSQL, Docker Desktop, which copies the traffic into the virtual machine and back, and k6 itself were running at the same time. The second replica got its share of cores but not new cores: it took them from the first.
+- **Every layer takes its share.** Payments.Api in a pod spends about 4 ms of processor time per payment, while the whole native stand sustained 1500 per second on the same processor. Traefik spends a whole core on 420 requests per second. Add the WSL2 virtual machine, the kubelet, containerd and two passes through Docker Desktop for every payment: at the entry and on the way to the database.
+- **For production:** replicas and HPA add throughput only when the cluster has free resources or can add nodes. Scaling pods on one overloaded machine is useless, and the two identical ceilings here show it.
+- **The stand got less than half of the laptop's processor.** The cluster had 42%, the database and Docker Desktop another 16%, and almost a quarter went to unrelated processes: the Claude application (18%) and Task Manager itself (5.5%). A clean measurement means closed applications and no open Task Manager: the ceiling may rise a little, but not several times.
+- **This time efficiency mode has nothing to do with it.** Both `com.docker.backend` processes ran with the priority `Normal` (`Get-Process com.docker.backend | Select-Object Name, PriorityClass`), and in Task Manager they have no efficiency mode icon, unlike the Docker Desktop application itself, Chrome and Claude. On the native stand this very process choked the Kafka traffic ([above](#the-asynchronous-part-why-the-journal-lags)); it is still worth checking before the next series: after a restart of Docker Desktop the mode may come back.
 
-## Отказоустойчивость: пробы и корректное завершение
+## Fault tolerance: probes and graceful shutdown
 
-Что делает Kubernetes, когда отказывает зависимость или выкатывается новая версия, — до и после двух изменений:
+What Kubernetes does when a dependency fails or a new version is rolled out, before and after two changes:
 
-- **Раздельные пробы** (`Platform/HealthCheckEndpoints.cs`, `PostgresHealthCheck.cs`). `/health/live` ничего не проверяет: процесс жив — и всё. `/health/ready` проверяет только Postgres, без которого под не обслужит ни одного запроса. Redis и Kafka в readiness нет: у лимитера есть локальный бакет, у платежей — outbox, и без них сервис работает. Проверка Postgres берёт соединение из пула сервиса, поэтому у неё таймаут 2 с, а проба считает под неготовым только после трёх провалов подряд. Плюс `startupProbe` на 60 секунд запуска.
-- **Корректное завершение.** `preStop: sleep 5` — Kubernetes убирает под из Service и шлёт SIGTERM одновременно, а Traefik узнаёт об этом позже и какое-то время продолжает слать запросы; 5 секунд под их ещё обслуживает. `terminationGracePeriodSeconds: 35` и `HostOptions.ShutdownTimeout` = 25 с — запросам в работе и фоновым сервисам хватает времени до SIGKILL.
+- **Separate probes** (`Platform/HealthCheckEndpoints.cs`, `PostgresHealthCheck.cs`). `/health/live` checks nothing: the process is alive, and that is all. `/health/ready` checks only Postgres, without which a pod cannot serve a single request. Redis and Kafka are not in readiness: the limiter has a local bucket, payments have the outbox, and the service works without them. The Postgres check takes a connection from the service's pool, so it has a timeout of 2 s, and the probe considers the pod not ready only after three failures in a row. Plus a `startupProbe` with 60 seconds to start.
+- **Graceful shutdown.** `preStop: sleep 5`: Kubernetes removes the pod from the Service and sends SIGTERM at the same time, while Traefik learns about it later and keeps sending requests for a while; the pod still serves them for 5 seconds. `terminationGracePeriodSeconds: 35` and `HostOptions.ShutdownTimeout` = 25 s give requests in progress and the background services enough time before SIGKILL.
 
-### Rolling update под нагрузкой
+### Rolling update under load
 
-Payments.Api в двух репликах — вторая поднята прямо перед прогоном, без прогрева; 200 платежей в секунду, 90 секунд, `kubectl rollout restart` на 30-й секунде.
+Payments.Api with two replicas, the second started right before the run, without a warm-up; 200 payments per second, 90 seconds, `kubectl rollout restart` at second 30.
 
-| | Ошибки | p50, мс | p95, мс | p99, мс | Максимум, мс | Не отправлено |
+| | Errors | p50, ms | p95, ms | p99, ms | Maximum, ms | Not sent |
 |---|---|---|---|---|---|---|
-| До, повтор 1 (выкатка вручную) | 284 (1,61 %) | 116 | 277 | 2 480 | 30 070 | 372 |
-| До, повтор 2 | 293 (1,65 %) | 125 | 313 | 2 210 | 30 050 | 295 |
-| После: пробы и корректное завершение | **0** | 170 | 521 | 2 650 | 4 490 | 401 |
-| После + ReadyToRun | **0** | 134 | 575 | 2 320 | 3 530 | 379 |
+| Before, repeat 1 (rollout by hand) | 284 (1.61%) | 116 | 277 | 2,480 | 30,070 | 372 |
+| Before, repeat 2 | 293 (1.65%) | 125 | 313 | 2,210 | 30,050 | 295 |
+| After: probes and graceful shutdown | **0** | 170 | 521 | 2,650 | 4,490 | 401 |
+| After + ReadyToRun | **0** | 134 | 575 | 2,320 | 3,530 | 379 |
 
-Для сравнения: без выкатки, на прогретых подах — 0 ошибок, p99 = 149 мс.
+For comparison: without a rollout, on warmed-up pods, there are 0 errors and p99 = 149 ms.
 
-- **Ошибки при выкатке — от гонки с Traefik, и пауза её закрывает.** До изменений около 290 запросов на выкатку уходили на под, который уже останавливался. Максимум ровно 30 секунд — `terminationGracePeriodSeconds` по умолчанию: часть запросов висела на завершающемся поде, пока Kubernetes не убил его по SIGKILL.
-- **Хвост задержки на время выкатки остался.** p99 около 2,3–2,6 с против 149 мс без выкатки. ReadyToRun его не изменил — разница в пределах разброса повторов, — значит, дело не в JIT. Вероятнее — старт пода на ноутбуке, загруженном на 96 %: новый под сразу открывает 16 соединений с Postgres (`Minimum Pool Size` = 16), а на Windows каждое — новый процесс сервера; за выкатку таких подов два. Похожую остановку стенда при переоткрытии соединений Npgsql описывает раздел [Сбой раз в 5 минут](#сбой-раз-в-5-минут-пул-соединений-npgsql). Не проверено.
-- **ReadyToRun оставлен:** стоит 10 МБ образа, а на машине с запасом процессора холодный JIT заметнее, чем здесь.
+- **The errors during a rollout come from a race with Traefik, and the pause closes it.** Before the changes about 290 requests per rollout went to a pod that was already stopping. The maximum of exactly 30 seconds is the default `terminationGracePeriodSeconds`: some requests hung on the terminating pod until Kubernetes killed it with SIGKILL.
+- **The latency tail during the rollout remained.** p99 is about 2.3–2.6 s against 149 ms without a rollout. ReadyToRun did not change it (the difference is within the spread of the repeats), so JIT is not the cause. More likely it is the pod's start on a laptop that is 96% busy: a new pod opens 16 Postgres connections at once (`Minimum Pool Size` = 16), and on Windows each is a new server process; there are two such pods per rollout. A similar stall of the stand when Npgsql connections are reopened is described in the section [A failure once every 5 minutes](#a-failure-once-every-5-minutes-the-npgsql-connection-pool). Not checked.
+- **ReadyToRun was kept:** it costs 10 MB of the image, and on a machine with a processor reserve a cold JIT is more noticeable than here.
 
-### Отказ зависимостей
+### Dependency failures
 
-| Что отказало | До: liveness = readiness = `/health` с проверкой Postgres | После |
+| What failed | Before: liveness = readiness = `/health` with a Postgres check | After |
 |---|---|---|
-| PostgreSQL (служба остановлена на ~2 мин) | Все поды Payments.Api и Ledger.Service ушли в `Error` и `CrashLoopBackOff`, по 4–5 рестартов у каждого: liveness проваливалась, а без базы сервис не может стартовать. После возврата базы поды поднимались ещё больше минуты — по одному, в паузах `CrashLoopBackOff` | Поды `0/1` через ~14 с и выведены из балансировки, **рестартов 0**. Через ~4 с после возврата базы — снова `1/1` |
-| Redis (`scale --replicas=0`) | — | Payments.Api `1/1`, платёж проведён: лимитер работает на локальном бакете |
-| Kafka (`scale --replicas=0`) | — | Payments.Api и Ledger.Service `1/1`, платёж проведён; событие ждёт в outbox, журнал не меняется. Kafka вернулась — Ledger догнал: платежей в журнале на 1 больше, `/invariants` — `ok` |
+| PostgreSQL (the service stopped for ~2 min) | All pods of Payments.Api and Ledger.Service went to `Error` and `CrashLoopBackOff`, with 4–5 restarts each: liveness failed, and the service cannot start without the database. After the database came back, the pods took more than another minute to come up, one by one, in the pauses of `CrashLoopBackOff` | The pods are `0/1` after ~14 s and out of the load balancing, **0 restarts**. ~4 s after the database came back they are `1/1` again |
+| Redis (`scale --replicas=0`) | — | Payments.Api `1/1`, a payment captured: the limiter works on the local bucket |
+| Kafka (`scale --replicas=0`) | — | Payments.Api and Ledger.Service `1/1`, a payment captured; the event waits in the outbox, and the journal does not change. Kafka came back and the Ledger caught up: there is 1 more payment in the journal, and `/invariants` is `ok` |
 
-- **Liveness не должна проверять зависимости.** Отказ Postgres с liveness по базе превратился в падение всех подов и минуту простоя уже после того, как база вернулась. С раздельными пробами тот же отказ — это несколько секунд, пока под не в балансировке.
-- **Readiness — только то, без чего под не обслужит запрос.** Redis и Kafka в readiness положили бы весь сервис из-за зависимости, без которой он умеет работать.
+- **Liveness must not check dependencies.** With liveness on the database, a Postgres failure turned into a crash of all pods and a minute of downtime after the database had already come back. With separate probes the same failure is a few seconds while the pod is out of the load balancing.
+- **Readiness covers only what a pod cannot serve a request without.** Redis and Kafka in readiness would take the whole service down because of a dependency it can work without.
 
-### Самовосстановление: под, нода, обслуживание
+### Self-healing: a pod, a node, maintenance
 
-Что добавлено в манифесты: Payments.Api в двух репликах на разных нодах (`topologySpreadConstraints`), выселение с недоступной ноды через 30 секунд вместо 5 минут по умолчанию (`tolerations`), `PodDisruptionBudget` с `minAvailable: 1`. Все прогоны — 200 платежей в секунду, сценарий [load/node-failure.ps1](../load/node-failure.ps1).
+What was added to the manifests: Payments.Api with two replicas on different nodes (`topologySpreadConstraints`), eviction from an unavailable node after 30 seconds instead of the default 5 minutes (`tolerations`), a `PodDisruptionBudget` with `minAvailable: 1`. All runs are 200 payments per second, with the scenario [load/node-failure.ps1](../load/node-failure.ps1).
 
-**Убит под** (`kubectl delete pod --grace-period=0 --force` на 30-й секунде, прогон 60 с): 101 ошибка (0,86 %), максимум 2,56 с. Это запросы, которые были в работе, и те, что Traefik успел отправить, пока под не исчез из Service. Замена запустилась сразу.
+**A pod killed** (`kubectl delete pod --grace-period=0 --force` at second 30, a run of 60 s): 101 errors (0.86%), maximum 2.56 s. These are the requests in progress and those Traefik managed to send before the pod disappeared from the Service. The replacement started at once.
 
-**Упала нода** (`docker stop` контейнера ноды с одной из двух реплик на 30-й секунде, возврат через 90 с, прогон 150 с):
+**A node crashed** (`docker stop` of the container of a node with one of the two replicas at second 30, back after 90 s, a run of 150 s):
 
-| Прогон | Traefik | CoreDNS | Ошибки | Не отправлено | p95 | Максимум | Замена пода |
+| Run | Traefik | CoreDNS | Errors | Not sent | p95 | Maximum | Pod replacement |
 |---|---|---|---|---|---|---|---|
-| 1 | по умолчанию: подключение 30 с, без повторов | 1, на упавшей ноде | 1045 (5,8 %) | 12 018 | 30 с | 60 с | `CrashLoopBackOff`, пока нода не вернулась |
-| 2 | подключение 2 с, 3 попытки | 2 | 1230 (4,8 %) | 4218 | 6,2 с | 19 с | готова за ~14 с |
-| 3 | то же, повтор | 2 | 1412 (4,8 %) | 533 | 4,4 с | 8,3 с | готова за ~7 с |
-| 4 | подключение 1 с, 5 попыток | 2 | **339 (1,1 %)** | 415 | 2,4 с | 7,5 с | готова за ~5 с |
+| 1 | default: 30 s to connect, no retries | 1, on the crashed node | 1045 (5.8%) | 12,018 | 30 s | 60 s | `CrashLoopBackOff` until the node came back |
+| 2 | 2 s to connect, 3 attempts | 2 | 1230 (4.8%) | 4218 | 6.2 s | 19 s | ready after ~14 s |
+| 3 | the same, repeat | 2 | 1412 (4.8%) | 533 | 4.4 s | 8.3 s | ready after ~7 s |
+| 4 | 1 s to connect, 5 attempts | 2 | **339 (1.1%)** | 415 | 2.4 s | 7.5 s | ready after ~5 s |
 
-- **Упавшая нода хуже убитого пода, хотя потеряна та же одна реплика.** Убитый под отказывает в соединении сразу. Остановленная нода не отвечает ничем, а Kubernetes замечает это только через 45–55 секунд (`NotReady`) — и всё это время её под остаётся в балансировке. С таймаутом подключения Traefik по умолчанию каждый запрос к нему висел 30 секунд; зависшие запросы заняли все 500 VU k6, и живая реплика простаивала: отсюда 12 тысяч неотправленных платежей.
-- **Единственный CoreDNS — точка отказа всего кластера.** Он жил на упавшей ноде, а его выселение по умолчанию — через 5 минут. Замена пода Payments.Api стартовала на другой ноде и падала на первой же строке — накатке схемы: `host.docker.internal` не резолвился. С двумя репликами CoreDNS на разных нодах замена готова за секунды.
-- **Короткий таймаут и повтор на другом поде** (`deploy/k8s/traefik.yaml`). Повторять `POST /payments` безопасно из-за `Idempotency-Key`: если первый запрос всё-таки дошёл, повтор вернёт тот же платёж.
-- **Три попытки — мало: повтор идёт через тот же балансировщик и может снова выбрать мёртвый под.** Счётчики Traefik в прогоне 3: 9337 попыток кончились 504 (нет соединения за 2 с), а до клиента дошло 1412 ошибок — та доля запросов, у которых в мёртвый под попали все три попытки, примерно 1 из 4 при двух репликах. С пятью попытками — 1 из 16: в прогоне 4 неудачных попыток столько же (9501), а ошибок 339.
-- **Остаток — около 1 % — это время, пока Kubernetes не знает о потере ноды.** Повторами его не убрать: нужны активные проверки бэкендов на балансировщике или более быстрое обнаружение ноды (`node-monitor-grace-period`), ценой ложных срабатываний.
-- `tolerations` на 30 секунд работают: под выселен через ~30 с после `NotReady`.
+- **A crashed node is worse than a killed pod, although the same single replica is lost.** A killed pod refuses a connection at once. A stopped node does not answer at all, and Kubernetes notices it only after 45–55 seconds (`NotReady`); all that time its pod stays in the load balancing. With Traefik's default connection timeout every request to it hung for 30 seconds; the hung requests took all 500 k6 VUs, and the live replica was idle: hence the 12,000 unsent payments.
+- **A single CoreDNS is a point of failure for the whole cluster.** It lived on the crashed node, and by default it is evicted after 5 minutes. The replacement Payments.Api pod started on another node and crashed on the very first step, applying the schema: `host.docker.internal` did not resolve. With two CoreDNS replicas on different nodes the replacement is ready in seconds.
+- **A short timeout and a retry on another pod** (`deploy/k8s/traefik.yaml`). It is safe to retry `POST /payments` because of `Idempotency-Key`: if the first request did arrive after all, the retry returns the same payment.
+- **Three attempts are not enough: a retry goes through the same load balancer and may pick the dead pod again.** Traefik's counters in run 3: 9337 attempts ended with 504 (no connection within 2 s), and 1412 errors reached the client, the share of requests for which all three attempts hit the dead pod, about 1 in 4 with two replicas. With five attempts it is 1 in 16: run 4 has just as many failed attempts (9501) but 339 errors.
+- **The remaining 1% or so is the time while Kubernetes does not know about the loss of the node.** Retries cannot remove it: that takes active backend checks on the load balancer or faster node detection (`node-monitor-grace-period`), at the price of false alarms.
+- The `tolerations` of 30 seconds work: the pod was evicted ~30 s after `NotReady`.
 
-**Плановый вывод ноды** (`kubectl drain` на 30-й секунде): **0 ошибок**, p95 = 720 мс, максимум 3,6 с; в счётчиках Traefik ни одной неудачной попытки. `drain` занял 14 секунд: под остановлен с паузой `preStop`, как при выкатке, заодно выселен CoreDNS — вторая реплика удержала DNS. Тот же уход ноды, но о нём предупредили: 0 ошибок против 339.
+**A planned node drain** (`kubectl drain` at second 30): **0 errors**, p95 = 720 ms, maximum 3.6 s; Traefik's counters have not a single failed attempt. The `drain` took 14 seconds: the pod was stopped with the `preStop` pause, as in a rollout, and CoreDNS was evicted along with it, with the second replica keeping DNS alive. The same departure of a node, but with a warning: 0 errors against 339.
 
-**PDB при одной реплике** (без нагрузки): `ALLOWED DISRUPTIONS` = 0, `kubectl drain` шесть раз за 30 секунд получил `Cannot evict pod as it would violate the pod's disruption budget` и сдался. `minAvailable: 1` без запаса по репликам делает ноду невыводимой на обслуживание. От падения ноды PDB не защищает вовсе: он ограничивает только добровольные выселения.
+**A PDB with one replica** (without load): `ALLOWED DISRUPTIONS` = 0, and `kubectl drain` got `Cannot evict pod as it would violate the pod's disruption budget` six times in 30 seconds and gave up. `minAvailable: 1` without a spare replica makes a node impossible to take out for maintenance. A PDB does not protect against a node crash at all: it limits only voluntary evictions.
 
-**Нода с единственными экземплярами** — Traefik и эмулятор банка: **21 344 ошибки из 29 827 (71,6 %)**, около 107 секунд без сервиса из 150. Обе реплики Payments.Api всё это время были в порядке: одна на живой ноде, вторая пересоздана за 6 секунд — но до них было не достучаться. У Traefik и эмулятора выселение по умолчанию через 5 минут, нода лежала 90 секунд, так что они никуда не переехали и вернулись вместе с ней; сервис заработал ещё секунд через 15 после её запуска. Ошибки при этом быстрые — `EOF`, медиана ответа 2,6 мс.
+**A node with single instances**, Traefik and the bank emulator: **21,344 errors out of 29,827 (71.6%)**, about 107 seconds out of 150 without service. Both Payments.Api replicas were fine all that time, one on a live node, the other recreated within 6 seconds, but there was no way to reach them. Traefik and the emulator are evicted after 5 minutes by default and the node was down for 90 seconds, so they did not move anywhere and came back together with it; the service started working about 15 seconds after the node was started. The errors are fast, though: `EOF`, with a median response of 2.6 ms.
 
-- **Отказоустойчивость равна самому слабому звену на пути запроса.** Реплики приложения ничего не дают, пока вход в кластер один.
-- **Что осталось единственным на стенде и что с этим делают в продакшене.** Traefik — две реплики на разных нодах, для stateless-прокси это просто. Эмулятор банка хранит решения в памяти — ему сначала нужно общее хранилище. Kafka — один брокер с томом `local-path`, привязанным к ноде: на другую ноду он не переедет, нужен кластер из трёх брокеров с репликацией. Control plane — один сервер.
+- **Fault tolerance equals the weakest link on the path of a request.** Application replicas give nothing as long as there is only one entry to the cluster.
+- **What is still single on the stand and what is done about it in production.** Traefik: two replicas on different nodes, which is simple for a stateless proxy. The bank emulator keeps its decisions in memory: it needs shared storage first. Kafka: one broker with a `local-path` volume tied to a node; it will not move to another node and needs a cluster of three brokers with replication. The control plane is one server.
 
-### Автомасштабирование (HPA)
+### Autoscaling (HPA)
 
-`deploy/k8s/hpa.yaml`: Payments.Api от 2 до 4 реплик, цель — 70 % CPU от `requests` пода (250m). Вверх — сразу, вниз — после минуты низкой нагрузки и по одному поду раз в 30 секунд. В манифесте Deployment числа реплик нет: иначе каждый `kubectl apply` сбрасывал бы его. Прогон: 200 платежей в секунду, 3 минуты.
+`deploy/k8s/hpa.yaml`: Payments.Api from 2 to 4 replicas, with a target of 70% CPU of the pod's `requests` (250m). Up at once; down after a minute of low load, one pod every 30 seconds. The Deployment manifest has no replica count: otherwise every `kubectl apply` would reset it. The run: 200 payments per second, 3 minutes.
 
-| Момент | CPU от цели | Реплик |
+| Moment | CPU of the target | Replicas |
 |---|---|---|
-| До нагрузки | 4–9 % | 2 |
-| Первое решение под нагрузкой (через ~15 с) | 345 % | **2 → 4**, сразу до потолка |
-| Под нагрузкой, 3 минуты | 215–494 % | 4 |
-| Минута после нагрузки | 4 % | 4 — окно стабилизации |
-| Ещё 30 секунд | 4–5 % | **4 → 3 → 2** |
+| Before the load | 4–9% | 2 |
+| The first decision under load (after ~15 s) | 345% | **2 → 4**, straight to the ceiling |
+| Under load, 3 minutes | 215–494% | 4 |
+| A minute after the load | 4% | 4: the stabilization window |
+| Another 30 seconds | 4–5% | **4 → 3 → 2** |
 
-Ошибок — 0 из 35 569, p95 = 447 мс, p99 = 1,53 с: два новых пода получили трафик только после readiness.
+Errors: 0 of 35,569, p95 = 447 ms, p99 = 1.53 s: the two new pods got traffic only after readiness.
 
-- **HPA упёрся в `maxReplicas`, а загрузка не упала ниже 215 %.** HPA хотел около десяти реплик: на этом стенде новый под добавляет не процессор, а ещё одного претендента на те же четыре ядра — тот же вывод, что и из [замера с двумя репликами](#результаты). В облаке HPA добавляет мощность вместе с cluster autoscaler, который добавляет ноды.
-- **Потолок реплик задаёт не кластер, а база.** Каждая реплика держит 16 соединений с Postgres (`Minimum Pool Size` = `Maximum Pool Size`): 4 реплики — 64 соединения. Выше — только с меньшим пулом на реплику или с PgBouncer между подами и базой.
+- **HPA hit `maxReplicas`, and the load did not fall below 215%.** HPA wanted about ten replicas: on this stand a new pod adds not a processor but one more claimant to the same four cores, the same conclusion as from the [measurement with two replicas](#results). In the cloud HPA adds capacity together with the cluster autoscaler, which adds nodes.
+- **The replica ceiling is set by the database, not the cluster.** Each replica holds 16 Postgres connections (`Minimum Pool Size` = `Maximum Pool Size`): 4 replicas are 64 connections. Going higher takes a smaller pool per replica or PgBouncer between the pods and the database.
 
-## Как воспроизвести
+## How to reproduce
 
-Стенд — по [deploy/k8s/README.md](../deploy/k8s/README.md). Потом:
+The stand is set up by [deploy/k8s/README.md](../deploy/k8s/README.md). Then:
 
 ```powershell
-k6 run -e BASE_URL=http://localhost:8080 -e RATE=200 -e DURATION=30s load/payments.js    # прогрев
+k6 run -e BASE_URL=http://localhost:8080 -e RATE=200 -e DURATION=30s load/payments.js    # warm-up
 k6 run -e BASE_URL=http://localhost:8080 -e RATE=200 -e DURATION=60s load/payments.js
 
-k6 run -e BASE_URL=http://localhost:8080 -e RATE=500  -e DURATION=30s load/payments.js   # прогрев и ступень
+k6 run -e BASE_URL=http://localhost:8080 -e RATE=500  -e DURATION=30s load/payments.js   # warm-up and a step
 k6 run -e BASE_URL=http://localhost:8080 -e RATE=1000 -e DURATION=60s load/payments.js
 
-# Две реплики: перед прогревом
+# Two replicas: before the warm-up
 kubectl -n highload scale deployment/payments-api --replicas=2
 
-# Процессор: во втором окне, пока идёт ступень 1000
+# The processor: in a second window, while the 1000 step is running
 kubectl top nodes
 kubectl -n kube-system top pods
 kubectl -n highload top pods
 ```
 
-Rolling update под нагрузкой:
+A rolling update under load:
 
 ```powershell
 kubectl -n highload scale deployment/payments-api --replicas=1
@@ -778,113 +780,113 @@ k6 run -e BASE_URL=http://localhost:8080 -e RATE=200 -e DURATION=90s load/paymen
 Receive-Job $rollout -Wait; Remove-Job $rollout
 ```
 
-Падение и плановый вывод ноды — скрипт сам ставит реплику Payments.Api на нужную ноду, даёт нагрузку, пишет хронологию нод и подов и считает попытки Traefik по кодам ответа:
+A node crash and a planned drain: the script itself puts a Payments.Api replica on the right node, applies the load, writes the timeline of nodes and pods, and counts Traefik's attempts by response code:
 
 ```powershell
-kubectl -n kube-system scale deployment/coredns --replicas=2    # и проверить, что реплики на разных нодах
-.\load\node-failure.ps1 -Log node-failure.log                   # docker stop ноды agent-1 на 30-й секунде
-.\load\node-failure.ps1 -Mode Drain -Log drain.log              # kubectl drain вместо остановки
-.\load\node-failure.ps1 -Node k3d-highload-agent-0              # другая нода: сначала посмотреть, что на ней живёт
+kubectl -n kube-system scale deployment/coredns --replicas=2    # and check that the replicas are on different nodes
+.\load\node-failure.ps1 -Log node-failure.log                   # docker stop of node agent-1 at second 30
+.\load\node-failure.ps1 -Mode Drain -Log drain.log              # kubectl drain instead of a stop
+.\load\node-failure.ps1 -Node k3d-highload-agent-0              # another node: first look at what lives on it
 kubectl get pods -A -o wide
 ```
 
-Автомасштабирование — в двух окнах:
+Autoscaling, in two windows:
 
 ```powershell
 kubectl -n highload get hpa payments-api -w
 k6 run -e BASE_URL=http://localhost:8080 -e RATE=200 -e DURATION=180s load/payments.js
 ```
 
-Отказы зависимостей:
+Dependency failures:
 
 ```powershell
-Stop-Service postgresql-15          # от администратора; потом Start-Service postgresql-15
-kubectl -n highload scale deployment/redis --replicas=0        # потом --replicas=1
-kubectl -n highload scale statefulset/kafka --replicas=0       # потом --replicas=1
+Stop-Service postgresql-15          # as administrator; then Start-Service postgresql-15
+kubectl -n highload scale deployment/redis --replicas=0        # then --replicas=1
+kubectl -n highload scale statefulset/kafka --replicas=0       # then --replicas=1
 kubectl -n highload get pods -w
 ```
 
-# Этап 4: антифрод, первый замер
+# Stage 4: antifraud, first measurement
 
-Сколько проверок в секунду держит сервис антифрода сам по себе, без Payments.Api: k6 → `POST /v1/checks` → Redis. Критерий этапа — p99 не больше 20 мс при 1000 проверках в секунду. Это разведочный замер на нативном Windows: он показал, во что упирается сервис и чем стенд искажает цифры, но вывод о критерии по нему делать рано. Замер в Linux-контейнерах, по которому делаются выводы, — в следующем разделе, «Этап 4: антифрод, второй замер в Linux».
+How many checks per second the antifraud service sustains by itself, without Payments.Api: k6 → `POST /v1/checks` → Redis. The criterion of the stage is a p99 of at most 20 ms at 1000 checks per second. This is an exploratory measurement on native Windows: it showed what limits the service and how the stand distorts the numbers, but it is too early to judge the criterion by it. The measurement in Linux containers, from which conclusions are drawn, is in the next section, "Stage 4: antifraud, second measurement on Linux".
 
-## Коротко
+## In short
 
-- **Один процесс uvicorn держит около 450 проверок в секунду.** Критерий p99 ≤ 20 мс он выполняет до 200–250 в секунду: на 200 p99 = 9,7 мс. Колено — между 300 и 400: дальше очередь в цикле событий растёт, и время ответа сразу уходит в сотни миллисекунд.
-- **Четыре процесса — около 860 в секунду, в 1,9 раза больше, а не в 4.** Четыре ядра ноутбука делят процессы антифрода, k6, Redis и Docker. На 600 в секунду p99 = 84 мс: критерий не выполнен.
-- **Критерий этапа на нативном Windows не выполнен ни в одной конфигурации, но этот стенд его честно и не измеряет:** часы Windows огрубляют таймауты, `uvloop` нет, несколько процессов uvicorn запускаются ненадёжно, генератор нагрузки на том же процессоре. Следующий замер — антифрод в Linux-контейнере рядом с Redis, как в кластере.
-- **Таймаут Redis в 20 мс на Windows давал отказы почти без нагрузки.** На 100 проверках в секунду 40 % ответов были 503, хотя весь запрос в среднем занимал 6 мс. С таймаутом 500 мс на той же нагрузке — ни одного отказа и p99 = 8,9 мс.
-- **Память Redis — около 650 байт на проверку,** пока жив счётчик окна. Серия прогонов матрицы на 1,5–2 млн платежей — порядка 0,5–1 ГБ: перед задачей 7 Redis на стенде нужен лимит памяти или короткий срок хранения решений.
+- **One uvicorn process sustains about 450 checks per second.** It meets the criterion p99 ≤ 20 ms up to 200–250 per second: at 200 p99 = 9.7 ms. The knee is between 300 and 400: beyond it the queue in the event loop grows, and the response time goes straight to hundreds of milliseconds.
+- **Four processes sustain about 860 per second, 1.9 times more, not 4.** The antifraud processes, k6, Redis and Docker share the laptop's four cores. At 600 per second p99 = 84 ms: the criterion is not met.
+- **On native Windows the criterion of the stage is not met in any configuration, but this stand does not measure it honestly either:** the Windows clock coarsens the timeouts, there is no `uvloop`, several uvicorn processes start unreliably, and the load generator is on the same processor. The next measurement is the antifraud in a Linux container next to Redis, as in the cluster.
+- **The 20 ms Redis timeout on Windows gave failures almost without load.** At 100 checks per second 40% of the responses were 503, although a whole request took 6 ms on average. With a 500 ms timeout at the same load there was not a single failure and p99 = 8.9 ms.
+- **Redis memory is about 650 bytes per check** while the window counter is alive. A series of matrix runs of 1.5–2 million payments is on the order of 0.5–1 GB: before task 7 the stand's Redis needs a memory limit or a short retention of decisions.
 
-## Стенд и методика
+## Stand and method
 
 | | |
 |---|---|
-| Ноутбук | тот же: i5-8250U, 4 ядра / 8 потоков, 24 ГБ, Windows 11 |
-| Антифрод | нативно на Windows: Python 3.12, uvicorn, `--log-level warning`; 1 или 4 процесса (`--workers`) |
-| Redis | 7.4 в Docker Desktop (`docker compose`), без сохранения на диск; приоритет `com.docker.backend` — `Normal` |
-| Нагрузка | [load/antifraud.js](../load/antifraud.js) через [load/antifraud-ladder.ps1](../load/antifraud-ladder.ps1): открытая модель, 10 000 продавцов поровну — правило частоты не срабатывает, все решения `allow` |
-| Ступени | 30 секунд, перед первой — прогрев 15 секунд; перед каждой ступенью Redis очищается |
+| Laptop | the same: i5-8250U, 4 cores / 8 threads, 24 GB, Windows 11 |
+| Antifraud | native on Windows: Python 3.12, uvicorn, `--log-level warning`; 1 or 4 processes (`--workers`) |
+| Redis | 7.4 in Docker Desktop (`docker compose`), without saving to disk; the priority of `com.docker.backend` is `Normal` |
+| Load | [load/antifraud.js](../load/antifraud.js) through [load/antifraud-ladder.ps1](../load/antifraud-ladder.ps1): an open model, 10,000 merchants evenly, so the velocity rule does not trigger and all decisions are `allow` |
+| Steps | 30 seconds, with a 15-second warm-up before the first; Redis is cleared before every step |
 
-Серия 21.11, по одному прогону на ступень: разброс не оценён. Ступень 400 у одного процесса прошла дважды и дала p99 170 и 541 мс — у колена разброс большой.
+The series of 21 Nov, one run per step: the spread was not assessed. The 400 step with one process ran twice and gave a p99 of 170 and 541 ms: at the knee the spread is large.
 
-## Таймаут 20 мс на Windows
+## The 20 ms timeout on Windows
 
-Антифрод считает Redis недоступным, если тот не ответил за `ANTIFRAUD_REDIS_TIMEOUT_MS`, по умолчанию 20 мс, и отвечает 503. Для Payments.Api это исход «неизвестно».
+The antifraud considers Redis unavailable if it did not respond within `ANTIFRAUD_REDIS_TIMEOUT_MS`, 20 ms by default, and answers 503. For Payments.Api this is the outcome "unknown".
 
-| Нагрузка, /с | Таймаут 20 мс: 503 / p99 | Таймаут 500 мс: 503 / p99 / max |
+| Load, /s | 20 ms timeout: 503 / p99 | 500 ms timeout: 503 / p99 / max |
 |---|---|---|
-| 100 | 40 % / 18 мс | 0 % / 8,9 мс / 16 мс |
-| 200 | 27 % / 27 мс | 0 % / 9,7 мс / 28 мс |
-| 300 | 62 % / 182 мс | 0 % / 35 мс / 121 мс |
+| 100 | 40% / 18 ms | 0% / 8.9 ms / 16 ms |
+| 200 | 27% / 27 ms | 0% / 9.7 ms / 28 ms |
+| 300 | 62% / 182 ms | 0% / 35 ms / 121 ms |
 
-- **Redis отвечает быстро.** С таймаутом 500 мс весь запрос, с несколькими обращениями к Redis, в среднем занимает 5–6 мс. Отказы при 20 мс — не медленный Redis.
-- **Приоритет процесса Docker ни при чём:** `com.docker.backend`, который слушает порт 6379, работал с приоритетом `Normal`.
-- **Вероятная причина — зернистость часов Windows.** Таймеры и `time.monotonic()` там идут шагом около 15,6 мс, и `asyncio` отсчитывает таймауты этими шагами. Таймаут в 20 мс — один-два тика: обращение, начатое перед тиком, может «длиться» 31 мс, хотя на деле заняло 2. Это гипотеза, она объясняет главное: почти пустой сервис отвечает 503, а с запасом по таймауту отказов нет. На Linux, в кластере, такого огрубления нет; проверить — повторить замер в контейнере.
-- **Под перегрузкой таймаут превращается в отказ для всех.** В первом прогоне, с таймаутом 20 мс, на 400 и больше в секунду 503 получали 99–100 % проверок. Таймаут отсчитывается внутри того же перегруженного цикла событий: ответ Redis пришёл давно, но процесс добирается до него слишком поздно. Защита «Redis упал — ответить быстро» сама производит отказы.
+- **Redis responds quickly.** With a 500 ms timeout a whole request, with several Redis calls, takes 5–6 ms on average. The failures at 20 ms are not a slow Redis.
+- **The priority of the Docker process has nothing to do with it:** `com.docker.backend`, which listens on port 6379, ran with the priority `Normal`.
+- **The likely cause is the granularity of the Windows clock.** Timers and `time.monotonic()` there move in steps of about 15.6 ms, and `asyncio` counts timeouts in these steps. A 20 ms timeout is one or two ticks: a call that started before a tick may "last" 31 ms although it really took 2. This is a hypothesis, but it explains the main thing: an almost idle service answers 503, and with a margin in the timeout there are no failures. On Linux, in the cluster, there is no such coarsening; to check it, repeat the measurement in a container.
+- **Under overload the timeout turns into a failure for everyone.** In the first run, with a 20 ms timeout, at 400 per second and more, 99–100% of the checks got 503. The timeout is counted inside the same overloaded event loop: the Redis response arrived long ago, but the process gets to it too late. The protection "Redis is down, answer quickly" itself produces failures.
 
-Дальше в этом разделе — прогоны с таймаутом 500 мс.
+The rest of this section covers runs with a 500 ms timeout.
 
-## Результаты
+## Results
 
-**Один процесс:**
+**One process:**
 
-| Нагрузка, /с | Обработано, /с | p50 | p95 | p99 | Не отправлено k6, /с |
+| Load, /s | Processed, /s | p50 | p95 | p99 | Not sent by k6, /s |
 |---|---|---|---|---|---|
-| 100 | 100 | 5,5 мс | 7,5 мс | 8,9 мс | 0 |
-| 200 | 200 | 4,9 мс | 8,2 мс | 9,7 мс | 0 |
-| 300 | 300 | 5,4 мс | 10 мс | 35 мс | 0 |
-| 400 | ~395 | 16–82 мс | 114–482 мс | 170–541 мс | 2–5 |
-| 500 | 458 | 623 мс | 739 мс | 763 мс | 41 |
-| 600 | 452 | 649 мс | 735 мс | 1,1 с | 146 |
+| 100 | 100 | 5.5 ms | 7.5 ms | 8.9 ms | 0 |
+| 200 | 200 | 4.9 ms | 8.2 ms | 9.7 ms | 0 |
+| 300 | 300 | 5.4 ms | 10 ms | 35 ms | 0 |
+| 400 | ~395 | 16–82 ms | 114–482 ms | 170–541 ms | 2–5 |
+| 500 | 458 | 623 ms | 739 ms | 763 ms | 41 |
+| 600 | 452 | 649 ms | 735 ms | 1.1 s | 146 |
 
-**Четыре процесса:**
+**Four processes:**
 
-| Нагрузка, /с | Обработано, /с | p50 | p95 | p99 | Не отправлено k6, /с |
+| Load, /s | Processed, /s | p50 | p95 | p99 | Not sent by k6, /s |
 |---|---|---|---|---|---|
-| 600 | 596 | 10,5 мс | 25 мс | 84 мс | 3,7 |
-| 1000 | 845 | 330 мс | 414 мс | 468 мс | 154 |
-| 1500 | 868 | 341 мс | 415 мс | 459 мс | 628 |
+| 600 | 596 | 10.5 ms | 25 ms | 84 ms | 3.7 |
+| 1000 | 845 | 330 ms | 414 ms | 468 ms | 154 |
+| 1500 | 868 | 341 ms | 415 ms | 459 ms | 628 |
 
-Ни одного 503 ни на одной ступени. Выше потолка сервис не отказывает, а копит очередь: k6 не успевает отправлять, и время ответа растёт до сотен миллисекунд.
+Not a single 503 at any step. Above the ceiling the service does not refuse but builds up a queue: k6 cannot send in time, and the response time grows to hundreds of milliseconds.
 
-**Память Redis.** На ступени 1000 у четырёх процессов 25 353 проверки оставили 64 566 ключей и 16,6 МБ: около 2,5 ключа и 650 байт на проверку. Ключи — решение (`af:decision:*`, живёт сутки), отметка платежа в окне (`af:counted:*`, два окна, 2 минуты) и счётчик продавца на окно. Через 2 минуты остаётся в основном решение, около трети ключей.
+**Redis memory.** At the 1000 step with four processes 25,353 checks left 64,566 keys and 16.6 MB: about 2.5 keys and 650 bytes per check. The keys are the decision (`af:decision:*`, lives for a day), the mark of the payment in the window (`af:counted:*`, two windows, 2 minutes) and the merchant's counter for the window. After 2 minutes mostly the decision remains, about a third of the keys.
 
-## Что из этого следует
+## What follows from this
 
-- **Для клиента в Payments.Api.** Ниже колена попытки в 50 мс хватает с большим запасом: p99 около 10 мс. Выше колена любая проверка дольше 50 мс, и все проверки становятся «неизвестно» — сага уходит в fail open или оставляет платёж в `authorized`. Значит, антифроду нужен запас мощности: несколько процессов или подов на ожидаемую нагрузку.
-- **Перегрузку лучше отклонять, чем копить.** Сейчас при 1500 в секунду ни одного 503, но и ни одного ответа за 50 мс: Payments.Api не дождётся ни одной проверки. Лимит одновременных запросов с быстрым 503 сверх него оставил бы часть проверок в бюджете, а остальным честно сказал бы «неизвестно» за миллисекунду.
-- **Таймаут в единицы миллисекунд требует точных часов и ненагруженного цикла событий.** Для локальных замеров на Windows — `ANTIFRAUD_REDIS_TIMEOUT_MS=500`. Значение для кластера — по замеру на Linux.
-- **Память Redis под решения** — лимит или срок хранения для стенда до прогонов матрицы с `--antifraud`.
+- **For the client in Payments.Api.** Below the knee an attempt of 50 ms is enough with a large margin: p99 is about 10 ms. Above the knee any check takes longer than 50 ms, and all checks become "unknown": the saga goes to fail open or leaves the payment in `authorized`. So the antifraud needs spare capacity: several processes or pods for the expected load.
+- **It is better to refuse overload than to accumulate it.** Now at 1500 per second there is not a single 503 but also not a single answer within 50 ms: Payments.Api will not get a single check in time. A limit on concurrent requests with a quick 503 above it would keep part of the checks within the budget and honestly tell the rest "unknown" within a millisecond.
+- **A timeout of a few milliseconds requires a precise clock and an event loop that is not loaded.** For local measurements on Windows use `ANTIFRAUD_REDIS_TIMEOUT_MS=500`. The value for the cluster comes from the measurement on Linux.
+- **Redis memory for decisions:** a limit or a retention time for the stand before matrix runs with `--antifraud`.
 
-## Ограничения замера
+## Limitations of the measurement
 
-- **Windows вместо Linux:** часы с шагом около 15,6 мс, нет `uvloop`, `asyncio` на Proactor.
-- **Несколько процессов uvicorn на Windows запускаются ненадёжно:** один из четырёх упал на старте с `WinError 10022` на `sock.listen`, и uvicorn его перезапустил. Что все четыре принимали соединения во время прогона, не проверено.
-- **k6, Redis и Docker на тех же четырёх ядрах,** загрузка процессора не снималась.
-- **По одному прогону на ступень.**
+- **Windows instead of Linux:** a clock with a step of about 15.6 ms, no `uvloop`, `asyncio` on Proactor.
+- **Several uvicorn processes start unreliably on Windows:** one of four crashed at startup with `WinError 10022` on `sock.listen`, and uvicorn restarted it. It was not checked that all four were accepting connections during the run.
+- **k6, Redis and Docker on the same four cores;** the processor load was not recorded.
+- **One run per step.**
 
-## Как воспроизвести
+## How to reproduce
 
 ```powershell
 docker compose up -d redis
@@ -894,245 +896,245 @@ $env:ANTIFRAUD_REDIS_TIMEOUT_MS = "500"
 uv run uvicorn antifraud.main:app --host 127.0.0.1 --port 5400 --workers 1 --log-level warning
 ```
 
-Во втором окне, из корня репозитория:
+In a second window, from the repository root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File load\antifraud-ladder.ps1 -Label workers-1 -Duration 30s -Rates "100,200,300,400,500,600"
-# После перезапуска uvicorn с --workers 4:
+# After restarting uvicorn with --workers 4:
 powershell -ExecutionPolicy Bypass -File load\antifraud-ladder.ps1 -Label workers-4 -Duration 30s -Rates "600,1000,1500"
-# Сколько процессов uvicorn живо:
+# How many uvicorn processes are alive:
 (Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object CommandLine -match 'multiprocessing').Count
 ```
 
-Без `ANTIFRAUD_REDIS_TIMEOUT_MS` — таймаут 20 мс и ложные 503 из таблицы выше. `--log-level warning` обязателен: на уровне `info` uvicorn пишет строку на каждый запрос, и замер покажет консоль, а не сервис.
+Without `ANTIFRAUD_REDIS_TIMEOUT_MS` you get the 20 ms timeout and the false 503s from the table above. `--log-level warning` is mandatory: at the `info` level uvicorn writes a line for every request, and the measurement would show the console rather than the service.
 
-# Этап 4: антифрод, второй замер в Linux
+# Stage 4: antifraud, second measurement on Linux
 
-Тот же вопрос — сколько проверок в секунду держит антифрод, — но на стенде без Windows между частями: сервис, Redis и k6 работают в Linux-контейнерах в одной сети, как в кластере. Замер снимает [load/AntifraudBench](../load/AntifraudBench) одной командой.
+The same question, how many checks per second the antifraud sustains, but on a stand without Windows between the parts: the service, Redis and k6 run in Linux containers on one network, as in the cluster. The measurement is taken by [load/AntifraudBench](../load/AntifraudBench) with one command.
 
-## Коротко
+## In short
 
-- **Четыре процесса держат 600 проверок в секунду с p99 = 6 мс; критерий «p99 ≤ 20 мс при 1000 в секунду» на ноутбуке не выполнен — p99 55 мс, повторы дали 26 и 84.** На 1000 в секунду антифрод занимает 3,25 ядра, k6 — 1,07, Redis — 0,33: 4,65 ядра на 4 физических. Упирается ноутбук, а не сервис.
-- **Одна проверка стоит 2–3 мс процессора, один процесс держит около 550 проверок в секунду.** Процессами сервис масштабируется почти линейно, пока есть свободные ядра: 550 → 940 → больше 1000 в секунду. Для 1000 в секунду с запасом нужно около четырёх ядер — в кластере четыре пода по одному процессу.
-- **За пределом мощности сервис обваливается, а не деградирует.** Четыре процесса на 1500 в секунду ответили на 1463 запроса в секунду, но 95 % из них — 503: полезных ответов около 70 в секунду, в 14 раз меньше, чем на 1000. С одним и двумя процессами — то же. Причина — таймаут Redis, который отсчитывается внутри перегруженного цикла событий. **Ограничение одновременных запросов это лечит:** один процесс на 1500 в секунду с ним выдаёт 340 решений в секунду вместо 17–28, без единого таймаута Redis.
-- **Гипотеза про часы Windows подтвердилась.** С тем же таймаутом в 20 мс на Linux на 300 проверках в секунду ложных 503 нет; на Windows на 100 в секунду их было 40 %.
-- **Redis — не узкое место:** 10–33 % одного ядра. Память — около 620 байт на проверку, как в первом замере.
+- **Four processes sustain 600 checks per second with p99 = 6 ms; the criterion "p99 ≤ 20 ms at 1000 per second" is not met on the laptop: p99 is 55 ms, with 26 and 84 in the repeats.** At 1000 per second the antifraud takes 3.25 cores, k6 1.07 and Redis 0.33: 4.65 cores on 4 physical ones. The limit is the laptop, not the service.
+- **One check costs 2–3 ms of processor time, and one process sustains about 550 checks per second.** The service scales with processes almost linearly as long as there are free cores: 550 → 940 → more than 1000 per second. 1000 per second with a margin needs about four cores: in the cluster, four pods with one process each.
+- **Beyond its capacity the service collapses rather than degrades.** At 1500 per second four processes answered 1463 requests per second, but 95% of them were 503: about 70 useful answers per second, 14 times fewer than at 1000. The same with one and two processes. The cause is the Redis timeout, which is counted inside the overloaded event loop. **Limiting concurrent requests cures this:** with it, one process at 1500 per second gives 340 decisions per second instead of 17–28, without a single Redis timeout.
+- **The hypothesis about the Windows clock was confirmed.** With the same 20 ms timeout, on Linux at 300 checks per second there are no false 503s; on Windows at 100 per second there were 40%.
+- **Redis is not the bottleneck:** 10–33% of one core. Memory is about 620 bytes per check, as in the first measurement.
 
-## Стенд и методика
+## Stand and method
 
 | | |
 |---|---|
-| Ноутбук | тот же: i5-8250U, 4 ядра / 8 потоков, 24 ГБ, Windows 11; Docker Desktop на WSL2 |
-| Антифрод | образ из [Dockerfile](../src/antifraud-service/Dockerfile), Linux-контейнер без лимита процессора; uvicorn с 1, 2 или 4 процессами, `--log-level warning`; `ANTIFRAUD_REDIS_TIMEOUT_MS` = 20, как в кластере |
-| Redis | 7.4 из `docker compose`, в той же сети; сервис обращается к нему по имени контейнера |
-| Нагрузка | k6 2.2.0 в контейнере в той же сети, [load/antifraud.js](../load/antifraud.js): открытая модель, 10 000 продавцов поровну, все решения `allow` |
-| Ступени | 300, 600, 1000, 1500 в секунду, по 30 секунд, по два повтора; прогрев 15 секунд после каждого запуска контейнера; перед каждым повтором Redis очищается |
-| Процессор | `docker stats` раз в секунду, медиана за ступень; 100 % — одно ядро |
+| Laptop | the same: i5-8250U, 4 cores / 8 threads, 24 GB, Windows 11; Docker Desktop on WSL2 |
+| Antifraud | an image from the [Dockerfile](../src/antifraud-service/Dockerfile), a Linux container without a processor limit; uvicorn with 1, 2 or 4 processes, `--log-level warning`; `ANTIFRAUD_REDIS_TIMEOUT_MS` = 20, as in the cluster |
+| Redis | 7.4 from `docker compose`, on the same network; the service calls it by container name |
+| Load | k6 2.2.0 in a container on the same network, [load/antifraud.js](../load/antifraud.js): an open model, 10,000 merchants evenly, all decisions `allow` |
+| Steps | 300, 600, 1000, 1500 per second, 30 seconds each, two repeats each; a 15-second warm-up after every container start; Redis is cleared before every repeat |
+| Processor | `docker stats` once a second, the median for the step; 100% is one core |
 
-Перед каждой серией бенч ждёт, пока `/healthz` ответит и `docker top` покажет все процессы uvicorn: вопрос первого замера «все ли процессы работали» здесь закрыт. Серия 21.11.
+Before every series the bench waits until `/healthz` responds and `docker top` shows all uvicorn processes: the first measurement's question "were all the processes working" is closed here. The series of 21 Nov.
 
-Критерий в таблице — p99 не больше 20 мс, меньше 1 % ошибок и меньше 1 % неотправленных проверок.
+The criterion in the table is a p99 of at most 20 ms, fewer than 1% errors and less than 1% of the checks not sent.
 
-## Результаты
+## Results
 
-Медианы двух повторов:
+Medians of two repeats:
 
-| Процессов | Нагрузка, /с | Обработано, /с | p50, мс | p95, мс | p99, мс | Ошибок | Не отправлено, /с | CPU антифрода | CPU Redis | CPU k6 | Критерий |
+| Processes | Load, /s | Processed, /s | p50, ms | p95, ms | p99, ms | Errors | Not sent, /s | Antifraud CPU | CPU Redis | CPU k6 | Criterion |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | 300 | 300 | 2,5 | 4,8 | 23,9 | 0 % | 0 | 57 % | 10 % | 33 % | нет |
-| 1 | 600 | 517 | 403 | 504 | 556 | 89,7 % | 77 | 113 % | 7 % | 46 % | нет |
-| 1 | 1000 | 556 | 494 | 698 | 946 | 94,1 % | 428 | 116 % | 6 % | 50 % | нет |
-| 1 | 1500 | 553 | 486 | 749 | 1153 | 95,9 % | 925 | 114 % | 6 % | 47 % | нет |
-| 2 | 300 | 300 | 2,6 | 3,9 | 10,3 | < 0,1 % | 0 | 60 % | 10 % | 33 % | да |
-| 2 | 600 | 599 | 3,2 | 13,7 | 73,4 | 0,2 % | 0,6 | 145 % | 21 % | 63 % | нет |
-| 2 | 1000 | 947 | 252 | 350 | 390 | 95,4 % | 47 | 244 % | 6 % | 111 % | нет |
-| 2 | 1500 | 931 | 298 | 471 | 596 | 98,9 % | 556 | 239 % | 5 % | 105 % | нет |
-| 4 | 300 | 300 | 2,7 | 4,2 | 8,3 | < 0,1 % | 0 | 60 % | 10 % | 33 % | да |
-| 4 | 600 | 600 | 3,0 | 4,2 | 5,9 | 0 % | 0 | 147 % | 21 % | 64 % | да |
-| 4 | 1000 | 998 | 4,8 | 21,3 | 55,2 | 0,1 % | 1,3 | 325 % | 33 % | 107 % | нет |
-| 4 | 1500 | 1463 | 165 | 213 | 242 | 95,1 % | 28 | 414 % | 8 % | 146 % | нет |
+| 1 | 300 | 300 | 2.5 | 4.8 | 23.9 | 0% | 0 | 57% | 10% | 33% | no |
+| 1 | 600 | 517 | 403 | 504 | 556 | 89.7% | 77 | 113% | 7% | 46% | no |
+| 1 | 1000 | 556 | 494 | 698 | 946 | 94.1% | 428 | 116% | 6% | 50% | no |
+| 1 | 1500 | 553 | 486 | 749 | 1153 | 95.9% | 925 | 114% | 6% | 47% | no |
+| 2 | 300 | 300 | 2.6 | 3.9 | 10.3 | < 0.1% | 0 | 60% | 10% | 33% | yes |
+| 2 | 600 | 599 | 3.2 | 13.7 | 73.4 | 0.2% | 0.6 | 145% | 21% | 63% | no |
+| 2 | 1000 | 947 | 252 | 350 | 390 | 95.4% | 47 | 244% | 6% | 111% | no |
+| 2 | 1500 | 931 | 298 | 471 | 596 | 98.9% | 556 | 239% | 5% | 105% | no |
+| 4 | 300 | 300 | 2.7 | 4.2 | 8.3 | < 0.1% | 0 | 60% | 10% | 33% | yes |
+| 4 | 600 | 600 | 3.0 | 4.2 | 5.9 | 0% | 0 | 147% | 21% | 64% | yes |
+| 4 | 1000 | 998 | 4.8 | 21.3 | 55.2 | 0.1% | 1.3 | 325% | 33% | 107% | no |
+| 4 | 1500 | 1463 | 165 | 213 | 242 | 95.1% | 28 | 414% | 8% | 146% | no |
 
-Почти все ошибки — 503: Redis не ответил за 20 мс. У четырёх процессов на 1000 в секунду p99 в повторах — 26 и 84 мс: у предела разброс большой.
+Almost all the errors are 503: Redis did not respond within 20 ms. With four processes at 1000 per second the p99 of the repeats is 26 and 84 ms: near the limit the spread is large.
 
-**Сравнение с первым замером, один процесс:**
+**Comparison with the first measurement, one process:**
 
-| Нагрузка, /с | Windows, таймаут 500 мс | Linux, таймаут 20 мс |
+| Load, /s | Windows, 500 ms timeout | Linux, 20 ms timeout |
 |---|---|---|
-| 200 | p99 9,7 мс | p99 5,1 мс (проверка бенча, один прогон) |
-| 300 | p99 35 мс | p99 24 мс |
-| 400 | p99 170–541 мс, k6 не успевал отправлять | p99 52 мс, 2 ответа 503 из 12 000 (проверка бенча) |
-| Предел | около 450 в секунду | около 550 в секунду |
+| 200 | p99 9.7 ms | p99 5.1 ms (a check of the bench, one run) |
+| 300 | p99 35 ms | p99 24 ms |
+| 400 | p99 170–541 ms, k6 could not send in time | p99 52 ms, 2 responses of 503 out of 12,000 (a check of the bench) |
+| Limit | about 450 per second | about 550 per second |
 
-## Цена проверки и масштабирование
+## The price of a check and scaling
 
-| Процессов, нагрузка | CPU антифрода | Процессора на проверку |
+| Processes, load | Antifraud CPU | Processor time per check |
 |---|---|---|
-| 1, 300/с | 0,57 ядра | 1,9 мс |
-| 4, 600/с | 1,47 ядра | 2,5 мс |
-| 4, 1000/с | 3,25 ядра | 3,3 мс |
+| 1, 300/s | 0.57 of a core | 1.9 ms |
+| 4, 600/s | 1.47 cores | 2.5 ms |
+| 4, 1000/s | 3.25 cores | 3.3 ms |
 
-- **Чем ближе к пределу ноутбука, тем дороже проверка:** гиперпотоки делят физические ядра, а k6 и Redis забирают свои 1,4 ядра. На свободной машине ориентир — около 2 мс процессора на проверку, то есть около 500 проверок в секунду на ядро.
-- **Один процесс Python упирается в одно ядро.** Медиана 113–118 % у одного процесса — это ядро цикла событий и немного работы вне GIL (сеть, разбор JSON в C). Больше ему не взять, сколько бы ядер ни было.
-- **Процессами сервис масштабируется почти линейно:** предел 550 → 940 → больше 1000 в секунду при 1, 2 и 4 процессах. Четыре процесса на 1500 в секунду ответили на 1463 запроса в секунду: в ядрах предел почти в 4 раза выше одного процесса. Дальше ноутбук кончается целиком.
+- **The closer to the laptop's limit, the more expensive a check is:** hyperthreads share physical cores, and k6 and Redis take their 1.4 cores. On a free machine the guideline is about 2 ms of processor time per check, that is, about 500 checks per second per core.
+- **One Python process hits one core.** A median of 113–118% for one process is the core of the event loop and a little work outside the GIL (the network, parsing JSON in C). It cannot take more, however many cores there are.
+- **The service scales with processes almost linearly:** the limit is 550 → 940 → more than 1000 per second with 1, 2 and 4 processes. At 1500 per second four processes answered 1463 requests per second: in cores the limit is almost 4 times that of one process. Beyond that the whole laptop runs out.
 
-## Обвал за пределом мощности
+## Collapse beyond capacity
 
-Полезная пропускная способность — проверки в секунду, получившие решение:
+Useful throughput is the checks per second that got a decision:
 
-| Процессов | Ниже предела | Выше предела |
+| Processes | Below the limit | Above the limit |
 |---|---|---|
-| 1 | 300 в секунду на 300 | около 53 в секунду на 600 |
-| 2 | 599 в секунду на 600 | около 44 в секунду на 1000 |
-| 4 | 997 в секунду на 1000 | около 72 в секунду на 1500 |
+| 1 | 300 per second at 300 | about 53 per second at 600 |
+| 2 | 599 per second at 600 | about 44 per second at 1000 |
+| 4 | 997 per second at 1000 | about 72 per second at 1500 |
 
-Перегруженный сервис не отдаёт столько решений, сколько может, а скатывается почти к нулю: это коллапс от перегрузки (congestion collapse).
+An overloaded service does not give as many decisions as it can but slides almost to zero: this is congestion collapse.
 
-- **Механизм.** Запросов приходит больше, чем процессор успевает разобрать, и они копятся в очереди цикла событий. Каждый запрос всё равно доходит до Redis, но к его ответу процесс добирается позже 20 мс: срабатывает таймаут, и запрос получает 503. Работа сделана, ответ выброшен. Чем выше перегрузка, тем большая доля процессора уходит на заведомо проигранные запросы.
-- **Почему это важно для саги.** Для Payments.Api 503 — исход «неизвестно»: мелкие платежи пройдут без проверки (fail open), крупные останутся в `authorized`. Обвал случается ровно тогда, когда нагрузка выше всего, и проверка пропадает почти для всех платежей сразу.
-- **Как лечится — управлением входом.** Ограничить число одновременных запросов в процессе и сверх лимита отвечать 503 сразу, не обращаясь к Redis. Принятые запросы тогда укладываются в бюджет, полезная пропускная способность за пределом остаётся около мощности, а «неизвестно» получает только избыток — и за миллисекунду, а не через сотни.
+- **The mechanism.** More requests arrive than the processor can handle, and they build up in the event loop queue. Every request still reaches Redis, but the process gets to its response later than 20 ms: the timeout fires, and the request gets 503. The work is done and the answer is thrown away. The higher the overload, the larger the share of the processor spent on requests that are lost in advance.
+- **Why this matters for the saga.** For Payments.Api a 503 is the outcome "unknown": small payments pass without a check (fail open), and large ones stay in `authorized`. The collapse happens exactly when the load is highest, and the check disappears for almost all payments at once.
+- **How it is cured: admission control.** Limit the number of concurrent requests in a process and answer 503 at once above the limit, without calling Redis. The accepted requests then fit into the budget, the useful throughput beyond the limit stays near capacity, and only the excess gets "unknown", in a millisecond rather than after hundreds of them.
 
-### Ограничение входа: до и после
+### Admission control: before and after
 
-Сделано в [admission.py](../src/antifraud-service/antifraud/admission.py): процесс берёт не больше `ANTIFRAUD_MAX_IN_FLIGHT` проверок одновременно, по умолчанию 8, следующая получает 503 `{"error": "overloaded"}` до разбора тела и без Redis. `/healthz` под лимит не попадает. Почему 8: проверка стоит около 2 мс процессора, восемь проверок ждут друг друга не больше ~16 мс — в пределах таймаута Redis и попытки Payments.Api в 50 мс.
+Done in [admission.py](../src/antifraud-service/antifraud/admission.py): a process takes no more than `ANTIFRAUD_MAX_IN_FLIGHT` checks at once, 8 by default, and the next one gets 503 `{"error": "overloaded"}` before its body is parsed and without Redis. `/healthz` is not subject to the limit. Why 8: a check costs about 2 ms of processor time, so eight checks wait for each other for no more than ~16 ms, within the Redis timeout and the 50 ms attempt of Payments.Api.
 
-Две серии подряд, 21.11, на одном образе: «до» — с `--max-in-flight 0`, лимит выключен, «после» — с лимитом по умолчанию. Остальное — как во втором замере, по два повтора; в таблицах — оба повтора.
+Two series in a row, 21 Nov, on one image: "before" with `--max-in-flight 0`, the limit off, and "after" with the default limit. The rest is as in the second measurement, two repeats each; the tables show both repeats.
 
-**Один процесс:**
+**One process:**
 
-| Нагрузка, /с | Решений в секунду до | Решений в секунду после | Отказов после | p99 после | Таймаутов Redis до / после |
+| Load, /s | Decisions per second before | Decisions per second after | Refused after | p99 after | Redis timeouts before / after |
 |---|---|---|---|---|---|
-| 600 | 3 и 182 | 451 и 457 | 24 %, все `overloaded` | 29 мс | 14 440 и 12 234 / 0 |
-| 1000 | 5 и 26 | 402 и 403 | 60 %, все `overloaded` | 32 мс | 15 795 и 16 509 / 0 |
-| 1500 | 17 и 28 | 333 и 340 | 78 %, все `overloaded` | 36–37 мс | 15 522 и 16 431 / 0 |
+| 600 | 3 and 182 | 451 and 457 | 24%, all `overloaded` | 29 ms | 14,440 and 12,234 / 0 |
+| 1000 | 5 and 26 | 402 and 403 | 60%, all `overloaded` | 32 ms | 15,795 and 16,509 / 0 |
+| 1500 | 17 and 28 | 333 and 340 | 78%, all `overloaded` | 36–37 ms | 15,522 and 16,431 / 0 |
 
-- **Полезная пропускная способность выросла в 15–80 раз.** И стала устойчивой: без лимита повторы одной ступени давали 3 и 182 решения в секунду — так выглядит коллапс, — с лимитом 451 и 457.
-- **Ни одного таймаута Redis с лимитом.** Все отказы — быстрые `overloaded`, принятые проверки укладываются в бюджет: p99 30–37 мс против 430–1560 мс без лимита.
-- **Деградация линейная, и её цену можно посчитать.** Из двух ступеней с полностью занятым ядром — на 1000 в секунду 402 решения и 597 отказов, на 1500 — 337 и 1160 — проверка стоит около 2,1 мс процессора, отказ — около 0,25 мс, в 9 раз дешевле. Отсюда и падение 455 → 402 → 337 решений в секунду: часть ядра уходит на отказы избытка. Предел одного процесса без отказов — около 470 решений в секунду; на 600 в секунду процесс выдаёт 455, 97 % предела: лимит 8 для одного процесса почти не теряет мощности.
+- **The useful throughput grew 15–80 times.** And it became stable: without the limit, repeats of one step gave 3 and 182 decisions per second, which is what a collapse looks like; with the limit, 451 and 457.
+- **Not a single Redis timeout with the limit.** All refusals are quick `overloaded`, and the accepted checks fit into the budget: p99 30–37 ms against 430–1560 ms without the limit.
+- **The degradation is linear, and its price can be calculated.** From the two steps with a fully occupied core (402 decisions and 597 refusals at 1000 per second, 337 and 1160 at 1500), a check costs about 2.1 ms of processor time and a refusal about 0.25 ms, 9 times cheaper. Hence the fall 455 → 402 → 337 decisions per second: part of the core goes to refusing the excess. The limit of one process without refusals is about 470 decisions per second; at 600 per second the process gives 455, 97% of the limit: for one process the limit of 8 loses almost no capacity.
 
-**Четыре процесса:**
+**Four processes:**
 
-| Нагрузка, /с | Решений в секунду до | Решений в секунду после | Отказов после | p99 до | p99 после | CPU k6 до / после |
+| Load, /s | Decisions per second before | Decisions per second after | Refused after | p99 before | p99 after | k6 CPU before / after |
 |---|---|---|---|---|---|---|
-| 600 | 600 и 597 | 600 и 600 | 0 | 6 и 17 мс | 7 и 6 мс | 0,6 / 0,6 ядра |
-| 1000 | 998 и 1000 | 999 и 999 | 0,05–0,1 % | 58 и 30 мс | 26 и 24 мс | 1,1 / 1,1 ядра |
-| 1500 | 56 и 71 | 367 и 431 | 70–73 % | 246 и 244 мс | 324 и 202 мс | 1,5 / 2,4–3,8 ядра |
+| 600 | 600 and 597 | 600 and 600 | 0 | 6 and 17 ms | 7 and 6 ms | 0.6 / 0.6 of a core |
+| 1000 | 998 and 1000 | 999 and 999 | 0.05–0.1% | 58 and 30 ms | 26 and 24 ms | 1.1 / 1.1 cores |
+| 1500 | 56 and 71 | 367 and 431 | 70–73% | 246 and 244 ms | 324 and 202 ms | 1.5 / 2.4–3.8 cores |
 
-- **На 1000 в секунду лимит почти не вмешивается:** отклонено 0,05–0,1 % проверок, p99 немного ровнее.
-- **На 1500 в секунду решений в 6 раз больше, но не около тысячи — потому что кончился ноутбук.** Получая быстрые ответы, k6 сам стал отправлять и разбирать больше и занял 2,4–3,8 ядра вместо 1,5. Вместе с четырьмя процессами антифрода это больше восьми логических ядер: вернулись немного таймаутов Redis (1800–2700 за ступень) и неотправленные запросы. Чистый замер четырёх процессов за пределом — только с генератором нагрузки на другой машине.
+- **At 1000 per second the limit hardly intervenes:** 0.05–0.1% of the checks were refused, and p99 is slightly more even.
+- **At 1500 per second there are 6 times more decisions, but not about a thousand, because the laptop ran out.** Getting quick answers, k6 itself began to send and process more and took 2.4–3.8 cores instead of 1.5. Together with four antifraud processes this is more than eight logical cores: a few Redis timeouts (1800–2700 per step) and unsent requests came back. A clean measurement of four processes beyond the limit is possible only with the load generator on another machine.
 
-**Итог.** Обвал устранён, механизм подтверждён: без лимита перегрузка превращается в таймауты Redis почти на каждую проверку, с лимитом — в быстрые отказы избытка, а решения идут около мощности сервиса. Для саги это значит: при перегрузке антифрода «неизвестно» получает только избыток, а не почти каждый платёж, и получает за миллисекунды.
+**Result.** The collapse is eliminated and the mechanism confirmed: without the limit, overload turns into Redis timeouts for almost every check; with it, into quick refusals of the excess, while decisions keep coming near the service's capacity. For the saga this means that when the antifraud is overloaded, only the excess gets "unknown", rather than almost every payment, and gets it within milliseconds.
 
-## Что из этого следует
+## What follows from this
 
-- **Мощность антифрода в кластере:** около четырёх подов по одному процессу на 1000 проверок в секунду с запасом — на ядрах, которые не делят с генератором нагрузки и остальным стендом. На ноутбуке с k3d, где все поды делят те же четыре ядра, 1000 в секунду не будет и у четырёх подов.
-- **Таймаут Redis в 20 мс на Linux не даёт ложных отказов.** Ориентир для кластера сохраняется; на Windows для локальных замеров — 500 мс.
-- **Управление входом сделано до встраивания антифрода в путь платежа (задача 5):** без него перегрузка антифрода превращалась в «неизвестно» почти на каждый платёж, с ним — только избыток. Лимит в кластере — тот же: 8 на процесс, а процесс в поде один.
-- **Критерий этапа на этом ноутбуке подтверждается на 600 в секунду**, на 1000 — только на машине, где нагрузку генерирует другой процессор.
+- **The antifraud's capacity in the cluster:** about four pods with one process each for 1000 checks per second with a margin, on cores that are not shared with the load generator and the rest of the stand. On a laptop with k3d, where all pods share the same four cores, even four pods will not give 1000 per second.
+- **The 20 ms Redis timeout does not give false failures on Linux.** The guideline for the cluster stands; on Windows, for local measurements, use 500 ms.
+- **Admission control was done before the antifraud was built into the payment path (task 5):** without it an overload of the antifraud turned into "unknown" for almost every payment; with it, only for the excess. The limit in the cluster is the same: 8 per process, and there is one process per pod.
+- **The criterion of the stage is confirmed on this laptop at 600 per second**, and at 1000 only on a machine where another processor generates the load.
 
-## Ограничения замера
+## Limitations of the measurement
 
-- **k6, Redis и антифрод на одних четырёх ядрах.** Чем выше нагрузка, тем больше процессора забирает k6: 1,5 ядра на 1500 в секунду.
-- **По два повтора на ступень.** У предела разброс большой: p99 26 и 84 мс на одной ступени.
-- **Без лимита процессора у контейнера.** Под с лимитом ведёт себя иначе из-за квот CFS; для такого замера у бенча есть `--cpus`.
-- **Правило частоты не срабатывает:** все проверки — `allow`. Ветка `deny` делает ту же работу в Redis, но в этой серии не измерялась.
+- **k6, Redis and the antifraud on the same four cores.** The higher the load, the more processor k6 takes: 1.5 cores at 1500 per second.
+- **Two repeats per step.** Near the limit the spread is large: p99 26 and 84 ms at one step.
+- **No processor limit on the container.** A pod with a limit behaves differently because of CFS quotas; the bench has `--cpus` for such a measurement.
+- **The velocity rule does not trigger:** all checks are `allow`. The `deny` branch does the same work in Redis but was not measured in this series.
 
-## Как воспроизвести
+## How to reproduce
 
-С запущенным Docker Desktop, из корня репозитория. Кластер k3d лучше остановить: он делит те же ядра.
+With Docker Desktop running, from the repository root. It is better to stop the k3d cluster: it shares the same cores.
 
 ```powershell
 k3d cluster stop highload
-dotnet run --project load\AntifraudBench -c Release                      # 1, 2 и 4 процесса × 300, 600, 1000, 1500 × 2 повтора, около 20 минут
-dotnet run --project load\AntifraudBench -c Release -- --no-build        # тот же образ, без пересборки
+dotnet run --project load\AntifraudBench -c Release                      # 1, 2 and 4 processes × 300, 600, 1000, 1500 × 2 repeats, about 20 minutes
+dotnet run --project load\AntifraudBench -c Release -- --no-build        # the same image, without a rebuild
 dotnet run --project load\AntifraudBench -c Release -- --workers 4 --rates 1000,1500 --repeats 3
 dotnet run --project load\AntifraudBench -- --help
 
-# Ограничение входа: до и после
+# Admission control: before and after
 dotnet run --project load\AntifraudBench -c Release -- --workers 1,4 --rates 600,1000,1500 --max-in-flight 0
 dotnet run --project load\AntifraudBench -c Release -- --workers 1,4 --rates 600,1000,1500 --no-build
 ```
 
-Итог — `load\reports\antifraud-bench-<время>\table.md`; рядом JSON и HTML-графики k6 по каждой ступени и логи антифрода.
+The result is `load\reports\antifraud-bench-<time>\table.md`; next to it are the k6 JSON and HTML charts for every step and the antifraud logs.
 
-# Этап 4: антифрод в пути платежа на стенде в Kubernetes
+# Stage 4: the antifraud in the payment path on the Kubernetes stand
 
-Первая нагрузка на сагу в кластере: Payments.Api вызывает антифрод после того, как банк одобрил платёж. Нагрузку дала предпроверка учений саги ([load/SagaDrill](../load/SagaDrill)) — 50 платежей в секунду. Все её проверки того времени прошли, а в таблице значений было видно, что антифрод почти не принимает решений. Проверка «антифрод отвечает» добавлена в предпроверку после этого.
+The first load on the saga in the cluster: Payments.Api calls the antifraud after the bank has approved a payment. The load came from the preflight check of the saga drills ([load/SagaDrill](../load/SagaDrill)), 50 payments per second. All of its checks at that time passed, yet the table of values showed that the antifraud made almost no decisions. The check "the antifraud responds" was added to the preflight after this.
 
-## Коротко
+## In short
 
-- **С бюджетом 50 мс на попытку без решения оставались 30–92 % проверок, без проверки проводились 15–45 %. С бюджетом 150 мс — 0,1 % и 0.** Антифрод при этом работал: за 10 минут из 2 725 попыток 1 234 оборвал по таймауту сам Payments.Api, а 503 ответил антифрод только 34 раза.
-- **Бюджет в 50 мс выбирали по замеру антифрода с процессором для него одного** ([второй замер](#этап-4-антифрод-второй-замер-в-linux): p99 6 мс на 600 в секунду). В кластере все поды делят процессор ноутбука. Та же проверка изнутри своего пода без нагрузки отвечает с медианой 5 мс и p99 8–12 мс, а во время нагрузки — с медианой 16–18 мс и p99 94–241 мс.
-- **Каждый обрыв стоит соединения, и обрывов от этого становится больше.** По HTTP/1.1 соединение с оборванным запросом не переиспользуется. С антифродом закрывалось 2,83 соединения в секунду, с банком — 0,057. Нового соединения запрос ждал 20 мс в медиане и 135 мс в p99, хотя DNS и TCP-соединение между подами стоят 1–3 мс: остальное — ожидание процессора.
-- **Отказы правила частоты стали видны только после исправления:** 2,9 в секунду, 6 % проверок. Продавец 1 получает 10 % платежей k6, около 300 в минуту, а правило пропускает 100 в минуту на обычного продавца. До исправления проверка не успевала дойти до решения.
-- **Сам стенд по-прежнему медленный:** медиана 221 мс и p99 1,9 с на 50 платежах в секунду. Процессора ноутбука не хватает на весь стенд — это отдельная задача ([backlog.md](backlog.md), пункт 9).
+- **With a budget of 50 ms per attempt 30–92% of the checks were left without a decision, and 15–45% were captured without a check. With a budget of 150 ms it is 0.1% and 0.** The antifraud was working all along: of 2,725 attempts in 10 minutes 1,234 were cut off by Payments.Api itself on a timeout, while the antifraud answered 503 only 34 times.
+- **The 50 ms budget was chosen from a measurement of the antifraud with a processor to itself** ([the second measurement](#stage-4-antifraud-second-measurement-on-linux): p99 6 ms at 600 per second). In the cluster all pods share the laptop's processor. The same check from inside its own pod answers with a median of 5 ms and a p99 of 8–12 ms without load, and with a median of 16–18 ms and a p99 of 94–241 ms under load.
+- **Every cut-off costs a connection, and this makes for more cut-offs.** Over HTTP/1.1 a connection with an interrupted request is not reused. 2.83 connections per second to the antifraud were being closed, and 0.057 to the bank. A request waited for a new connection for 20 ms at the median and 135 ms at p99, although DNS and a TCP connection between pods cost 1–3 ms: the rest is waiting for the processor.
+- **The refusals of the velocity rule became visible only after the fix:** 2.9 per second, 6% of the checks. Merchant 1 gets 10% of the k6 payments, about 300 per minute, and the rule allows 100 per minute for an ordinary merchant. Before the fix a check did not get as far as a decision.
+- **The stand itself is still slow:** a median of 221 ms and a p99 of 1.9 s at 50 payments per second. The laptop's processor is not enough for the whole stand; this is a separate task ([backlog.md](backlog.md), item 9).
 
-## Стенд и методика
+## Stand and method
 
 | | |
 |---|---|
-| Кластер | k3d на том же ноутбуке: 1 server + 2 agent; PostgreSQL в кластере (CloudNativePG, синхронная репликация) |
-| Payments.Api | 2 реплики, HPA до 4. На 50 платежах в секунду он в каждом прогоне добавлял поды, и они стартовали посреди нагрузки |
-| Антифрод | 2 пода, по одному процессу uvicorn |
-| Нагрузка | предпроверка SagaDrill: [load/payments.js](../load/payments.js) через Traefik, 50 платежей в секунду, обычная смесь продавцов — из 10 000 у продавца 1 около 10 % платежей |
-| До | шесть прогонов по 60 с, 22.11 с 02:44 до 03:41, коммит `ae542b8`: 50 мс на попытку, один повтор, 150 мс на всё; request CPU антифрода 100m |
-| После | один прогон 150 с, 22.11 в 03:55, коммит `04ff807`: 150 мс на попытку, 400 мс на всё; request 250m |
+| Cluster | k3d on the same laptop: 1 server + 2 agents; PostgreSQL in the cluster (CloudNativePG, synchronous replication) |
+| Payments.Api | 2 replicas, HPA up to 4. At 50 payments per second it added pods in every run, and they started in the middle of the load |
+| Antifraud | 2 pods, one uvicorn process each |
+| Load | the SagaDrill preflight: [load/payments.js](../load/payments.js) through Traefik, 50 payments per second, the ordinary mix of merchants: out of 10,000, merchant 1 has about 10% of the payments |
+| Before | six runs of 60 s, 22 Nov from 02:44 to 03:41, commit `ae542b8`: 50 ms per attempt, one retry, 150 ms for everything; the antifraud's CPU request 100m |
+| After | one run of 150 s, 22 Nov at 03:55, commit `04ff807`: 150 ms per attempt, 400 ms for everything; request 250m |
 
-Решения антифрода — `rate` метрики `payments.antifraud.decisions` за последнюю минуту нагрузки. Время попытки — `http.client.request.duration` с `server.address="antifraud"`, ожидание соединения — `http.client.request.time_in_queue`, закрытые соединения — счётчик `http.client.connection.duration`. Всё это метрики .NET, их Payments.Api уже отдаёт.
+The antifraud's decisions are the `rate` of the metric `payments.antifraud.decisions` over the last minute of the load. The attempt time is `http.client.request.duration` with `server.address="antifraud"`, the wait for a connection is `http.client.request.time_in_queue`, and closed connections are the counter of `http.client.connection.duration`. All of these are .NET metrics that Payments.Api already exposes.
 
-## Результаты
+## Results
 
-| | До: шесть прогонов | После |
+| | Before: six runs | After |
 |---|---|---|
-| Без решения в запросе | 30–92 %, медиана 51 % | **0,1 %** |
-| Fail open, доля проверок | 15–45 % | **0** |
-| Отказы антифрода | 0–0,6 в секунду | 2,9 в секунду |
-| Попытка к антифроду, p50 | 23–54 мс | **13 мс** |
-| Попытка к антифроду, p99 | 155–248 мс | **72 мс** |
-| k6, медиана | 213–353 мс | 221 мс |
-| k6, p95 | 0,71–1,47 с | 0,78 с |
-| k6, p99 | 1,14–2,52 с | 1,87 с |
-| Пропущенные итерации | 0–1,3 % | 0,5 % |
+| No decision in the request | 30–92%, median 51% | **0.1%** |
+| Fail open, share of the checks | 15–45% | **0** |
+| Antifraud refusals | 0–0.6 per second | 2.9 per second |
+| Attempt to the antifraud, p50 | 23–54 ms | **13 ms** |
+| Attempt to the antifraud, p99 | 155–248 ms | **72 ms** |
+| k6, median | 213–353 ms | 221 ms |
+| k6, p95 | 0.71–1.47 s | 0.78 s |
+| k6, p99 | 1.14–2.52 s | 1.87 s |
+| Dropped iterations | 0–1.3% | 0.5% |
 
-Без решения после исправления — 0,07 проверки в секунду. Такие платежи ждут в `authorized`, и их проводит восстановление.
+After the fix, 0.07 checks per second are left without a decision. Such payments wait in `authorized`, and recovery captures them.
 
-### Где терялось время
+### Where the time was lost
 
-Замеры до исправления, во время прогревов:
+Measurements before the fix, during the warm-ups:
 
-| Что | Без нагрузки | Под нагрузкой |
+| What | Without load | Under load |
 |---|---|---|
-| Проверка изнутри пода антифрода, 200 подряд на `localhost`: p50 / p90 / p99 | 4,6–4,8 / 5,7–5,9 / 8–12 мс | 15,6–18,1 / 39,8–55,8 / 94–241 мс, 503 — 4 и 16 из 200 |
-| Ожидание соединения в Payments.Api: p50 / p99 | — | 20 / 135 мс |
-| Закрытых соединений в секунду, среднее за 5 минут вместе с паузами | — | антифрод 2,83, банк 0,057 |
-| Пул потоков Payments.Api: очередь / потоков, максимум за 20 минут | — | 0–5 / 15 у старых подов, 24–29 у добавленных HPA |
+| A check from inside the antifraud pod, 200 in a row to `localhost`: p50 / p90 / p99 | 4.6–4.8 / 5.7–5.9 / 8–12 ms | 15.6–18.1 / 39.8–55.8 / 94–241 ms, 503: 4 and 16 of 200 |
+| Waiting for a connection in Payments.Api: p50 / p99 | — | 20 / 135 ms |
+| Connections closed per second, average over 5 minutes including pauses | — | antifraud 2.83, bank 0.057 |
+| The Payments.Api thread pool: queue / threads, maximum over 20 minutes | — | 0–5 / 15 in the old pods, 24–29 in those added by HPA |
 
-Сама сеть дешёвая: DNS-запрос имени `antifraud` из пода — p50 1,0 мс и p99 1,9 мс, DNS и TCP-соединение с соседним подом — 1,2 и 3,0 мс. Это один замер, и шла ли в этот момент нагрузка, не записано.
+The network itself is cheap: a DNS query for the name `antifraud` from a pod has a p50 of 1.0 ms and a p99 of 1.9 ms, and DNS with a TCP connection to a neighboring pod 1.2 and 3.0 ms. This is one measurement, and it was not recorded whether there was load at that moment.
 
-Процессор на 50 платежах в секунду (`kubectl top`, снимки во время двух прогревов до исправления): ноды k3d вместе — 4,2 ядра из 8 логических; основной PostgreSQL — 0,68 ядра, Payments.Api — 0,76 на два пода, Kafka — 0,72, Redis — 0,33, реплики PostgreSQL — 0,24, антифрод — 0,17 на одном поде.
+The processor at 50 payments per second (`kubectl top`, snapshots during two warm-ups before the fix): the k3d nodes together took 4.2 of 8 logical cores; the PostgreSQL primary 0.68 of a core, Payments.Api 0.76 for two pods, Kafka 0.72, Redis 0.33, the PostgreSQL replicas 0.24, the antifraud 0.17 on one pod.
 
-## Что из этого следует
+## What follows from this
 
-- **Бюджет вызова берётся из замера там, где вызов работает.** 50 мс верны для антифрода, у которого свой процессор. На стенде, где все делят четыре ядра, тот же бюджет превращал работающий сервис в неотвечающий. Поэтому бюджет стенда задан в `deploy/k8s/payments-api.yaml`, а `appsettings.json` сохраняет 50/150 мс для локального стенда и матрицы.
-- **Таймаут по HTTP/1.1 стоит дважды:** обрывается и попытка, и соединение. С узким бюджетом обрывы питают сами себя: новое соединение съедает часть следующего бюджета. HTTP/2 этой цены не имеет — отменяется поток, а не соединение, — но uvicorn его не поддерживает.
-- **Пул потоков не голодал.** Очередь — около нуля, потоков немного. Payments.Api, по всем признакам, ждал не потоков, а процессора.
-- **Проверка, что зависимость отвечает, нужна в каждой подготовке опыта.** Предпроверка проверяла, что метрики есть, а не что в них. Строка «антифрод отвечает» закрывает это: при 30–92 % без решения она не прошла бы.
-- **Цена:** пока антифрод лежит, платёж ждёт ответа «неизвестно» до 400 мс вместо 150, пока не разомкнётся breaker.
+- **The budget of a call is taken from a measurement in the place where the call runs.** 50 ms is right for an antifraud that has its own processor. On a stand where everyone shares four cores, the same budget turned a working service into an unresponsive one. So the stand's budget is set in `deploy/k8s/payments-api.yaml`, while `appsettings.json` keeps 50/150 ms for the local stand and the matrix.
+- **A timeout over HTTP/1.1 costs twice:** both the attempt and the connection are cut off. With a narrow budget the cut-offs feed themselves: a new connection eats part of the next budget. HTTP/2 does not have this price, since a stream is cancelled rather than a connection, but uvicorn does not support it.
+- **The thread pool was not starving.** The queue is around zero, and there are few threads. By all signs Payments.Api was waiting not for threads but for the processor.
+- **Every preparation of an experiment needs a check that the dependency responds.** The preflight checked that the metrics exist, not what is in them. The line "the antifraud responds" closes this: with 30–92% without a decision it would not have passed.
+- **The price:** while the antifraud is down, a payment waits up to 400 ms for the answer "unknown" instead of 150, until the breaker opens.
 
-## Ограничения замера
+## Limitations of the measurement
 
-- **«До» — шесть прогонов по 60 секунд, «после» — один на 150 секунд.** Разброс «до» большой, от 30 до 92 % без решения: он зависел от того, что ещё занимало ноутбук. В прогонах по 60 секунд HPA добавлял поды посреди нагрузки, и часть минуты работали холодные поды. В прогоне на 150 секунд проверки смотрят на последнюю минуту, когда новые поды уже прогрелись.
-- **Два изменения сразу:** бюджет и request CPU антифрода. По отдельности их вклад не измерялся.
-- **Первые прогоны шли почти при полном диске C:.** Повтор, когда свободно было 19 ГБ, показал ту же картину — 71 % без решения. Значит, диск не причина, но первые числа сняты при нём.
-- **`kubectl top` — снимки, а не средние.** На том же ноутбуке работали браузер и приложение Claude.
+- **"Before" is six runs of 60 seconds, "after" is one of 150 seconds.** The spread of "before" is large, from 30 to 92% without a decision: it depended on what else was using the laptop. In the 60-second runs HPA added pods in the middle of the load, and for part of the minute cold pods were working. In the 150-second run the checks look at the last minute, when the new pods have already warmed up.
+- **Two changes at once:** the budget and the antifraud's CPU request. Their separate contributions were not measured.
+- **The first runs went with drive C: almost full.** A repeat with 19 GB free showed the same picture, 71% without a decision. So the disk is not the cause, but the first numbers were taken with it full.
+- **`kubectl top` gives snapshots, not averages.** A browser and the Claude application were running on the same laptop.
 
-## Как воспроизвести
+## How to reproduce
 
 ```powershell
 dotnet run --project load\SagaDrill -c Release -- --only preflight
-# «До»: на коммите ae542b8, где в deploy/k8s/payments-api.yaml ещё нет Antifraud__Resilience__*
+# "Before": on commit ae542b8, where deploy/k8s/payments-api.yaml has no Antifraud__Resilience__* yet
 ```
 
-Проверка изнутри пода антифрода — во время прогрева предпроверки. Продавец 999999 взят нарочно: правило частоты отклонит примерно половину проверок, на время ответа это не влияет.
+The check from inside the antifraud pod runs during the preflight warm-up. Merchant 999999 was chosen on purpose: the velocity rule will refuse about half of the checks, which does not affect the response time.
 ```powershell
 $script = @'
 import json, time, uuid, urllib.request, urllib.error, datetime
@@ -1155,7 +1157,7 @@ $pod = kubectl -n highload get pods -l app.kubernetes.io/name=antifraud -o jsonp
 $script | kubectl -n highload exec -i $pod -- python -
 ```
 
-Запросы к Prometheus (`kubectl -n monitoring port-forward svc/monitoring-prometheus 9090:9090`), сразу после прогрева:
+Queries to Prometheus (`kubectl -n monitoring port-forward svc/monitoring-prometheus 9090:9090`), right after the warm-up:
 ```
 sum by (http_response_status_code, error_type) (increase(http_client_request_duration_seconds_count{job="payments-api", server_address="antifraud"}[10m]))
 histogram_quantile(0.5, sum by (le) (rate(http_client_request_time_in_queue_seconds_bucket{job="payments-api", server_address="antifraud"}[5m])))
@@ -1163,343 +1165,343 @@ sum by (server_address) (rate(http_client_connection_duration_seconds_count{job=
 max by (instance) (max_over_time(dotnet_thread_pool_thread_count{job="payments-api"}[20m]))
 ```
 
-# Этап 4: учения саги на стенде
+# Stage 4: saga drills on the stand
 
-Что делает сага в кластере, когда антифрод отказывает, когда его нет совсем, когда нет Redis и когда Payments.Api убит посреди саги. Всё делает одна команда — [load/SagaDrill](../load/SagaDrill). Инструмент проверяет стенд, даёт нагрузку, сам ломает и возвращает стенд и пишет `load/reports/saga-drill-<время>/report.md` со списком проверок.
+What the saga does in the cluster when the antifraud refuses, when there is no antifraud at all, when there is no Redis and when Payments.Api is killed in the middle of a saga. One command does everything, [load/SagaDrill](../load/SagaDrill). The tool checks the stand, applies the load, breaks and restores the stand itself, and writes `load/reports/saga-drill-<time>/report.md` with a list of checks.
 
-## Коротко
+## In short
 
-- **Все четыре фазы прошли все проверки.** Каждый отказ антифрода закончился отменой авторизации. Без проверки проходили только платежи меньше 500 ₽. Ни один платёж не остался в работе, в журнал попали только проведённые, деньги сошлись.
-- **Без Redis платежи принимались.** Все три копии Redis остановили на 120 с. Лимитер Payments.Api перешёл на локальный лимит пода: за это время создано 5 476 платежей из примерно 5 495, у k6 0 ошибок. Антифрод без Redis отвечал 503, и сага вела себя как при лежащем антифроде: мелкие платежи прошли без проверки, ни один крупный до возвращения Redis не проведён ([ниже](#фаза-redis-лежит)).
-- **Убитый Payments.Api не оставил ни одной незавершённой саги.** Антифрод отклонял каждый платёж, и посреди нагрузки все 4 пода Payments.Api убили без grace period. Проведённых платежей от 500 ₽ — 0. 261 брошенный платёж восстановление довело до отмены. У эмулятора банка все 200 случайных отменённых платежей тоже отменены ([ниже](#фаза-всё-отклоняется-paymentsapi-убит)).
-- **Оба алерта сработали через 332 с после остановки антифрода.** Раньше 330 с `PaymentsStuckInAuthorized` сработать не может: порог 300 с и `for` 30 с. Антифрод вернули через 450 с. `PaymentsStuckInCreated` молчал, как и должен: банк отвечал.
-- **Восстановление разбирало очередь медленно, пока шла нагрузка. Исправлено.** Одна проверка без решения ставила весь проход на паузу в 10 с. Под нагрузкой такие проверки бывают всегда, и после возвращения антифрода восстановление делало 2–9 решений в секунду, а `PaymentsStuckInAuthorized` горел ещё 212–338 с. Теперь проход останавливает только разомкнутый circuit breaker антифрода: под той же нагрузкой 58–91 решение в секунду, алерт гаснет через 120–121 с ([ниже](#восстановление-после-возвращения-антифрода)).
-- **Клиент отказ антифрода почти не заметил.** За 750 с нагрузки у k6 0 ошибок, медиана 172 мс, p99 728 мс.
-- **Одна предпроверка перед учениями провалилась: 89,9 % проверок без решения.** Коммит был тот же, что часом раньше дал 0,5 %. Ответы 503 антифрода открыли circuit breaker в Payments.Api, и стенд из этого не вышел до конца нагрузки. После того как таймаут Redis у антифрода на стенде подняли с 20 до 40 мс, доля 503 в первую минуту прогрева стала 0–15 % вместо 22–38 %, и провала больше не было.
+- **All four phases passed all checks.** Every antifraud refusal ended with the authorization being cancelled. Only payments below ₽500 passed without a check. Not a single payment was left in progress, only captured ones got into the journal, and the money added up.
+- **Payments were accepted without Redis.** All three Redis copies were stopped for 120 s. The Payments.Api limiter switched to the pod's local limit: 5,476 payments were created in that time out of about 5,495, and k6 had 0 errors. Without Redis the antifraud answered 503, and the saga behaved as with the antifraud down: small payments passed without a check, and not a single large one was captured before Redis came back ([below](#phase-redis-is-down)).
+- **A killed Payments.Api left not a single unfinished saga.** The antifraud refused every payment, and in the middle of the load all 4 Payments.Api pods were killed without a grace period. Captured payments of ₽500 and more: 0. Recovery took 261 abandoned payments to cancellation. In the bank emulator all 200 randomly chosen cancelled payments are cancelled too ([below](#phase-everything-is-refused-paymentsapi-is-killed)).
+- **Both alerts fired 332 s after the antifraud was stopped.** `PaymentsStuckInAuthorized` cannot fire earlier than 330 s: the threshold is 300 s and `for` is 30 s. The antifraud was brought back after 450 s. `PaymentsStuckInCreated` stayed silent, as it should: the bank was responding.
+- **Recovery worked through the queue slowly while the load was on. Fixed.** One check without a decision paused the whole pass for 10 s. Under load there are always such checks, and after the antifraud came back recovery made 2–9 decisions per second, while `PaymentsStuckInAuthorized` stayed on for another 212–338 s. Now only an open circuit breaker of the antifraud stops the pass: under the same load it is 58–91 decisions per second, and the alert goes out after 120–121 s ([below](#recovery-after-the-antifraud-comes-back)).
+- **The client hardly noticed the antifraud failure.** Over 750 s of load k6 had 0 errors, a median of 172 ms and a p99 of 728 ms.
+- **One preflight before the drills failed: 89.9% of the checks without a decision.** The commit was the same one that had given 0.5% an hour earlier. The antifraud's 503 responses opened the circuit breaker in Payments.Api, and the stand did not get out of this state until the end of the load. After the antifraud's Redis timeout on the stand was raised from 20 to 40 ms, the share of 503 in the first minute of the warm-up became 0–15% instead of 22–38%, and there were no more failures of the preflight.
 
-## Стенд и методика
-
-| | |
-|---|---|
-| Кластер | тот же k3d на ноутбуке: 1 server + 2 agent, PostgreSQL в кластере, Payments.Api 2–4 реплики (HPA), антифрод 2 пода |
-| Нагрузка | [load/payments.js](../load/payments.js) через Traefik, 50 платежей в секунду, обычная смесь продавцов: у продавца 1 около 10 % платежей |
-| Предпроверка | перед каждой фазой: стенд, правила `highload.saga`, прогрев 150 с, антифрод отвечает — без решения меньше 5 % проверок за последнюю минуту прогрева |
-| Фаза «отказы» | 180 с нагрузки; 22.11 в 04:39, коммит `84f6faa` |
-| Фаза «антифрод лежит» | 60 с нагрузки, 450 с без антифрода, ещё 240 с после его возвращения; 22.11 в 06:50, коммит `2732580` |
-| Повторы фазы «антифрод лежит» | до правки восстановления — 22.11 в 23:58, коммит `7af25c0`, на стенде `1c86302`; после — 23.11 в 00:36 и 00:58, на стенде `490948a` (образ Payments.Api `18dda25`) |
-| Фаза «Redis лежит» | 60 с нагрузки, 120 с без Redis, ещё 240 с после его возвращения; 24.11 в 01:01, коммит `360b06a` |
-| Фаза «всё отклоняется, Payments.Api убит» | 180 с нагрузки, поды убиты на 90-й секунде; 24.11 в 01:12, коммит `360b06a` |
-
-- **Фаза начинается и кончается на тихом стенде.** Перед ней не должно быть платежей в работе, а outbox должен быть пуст. Платёж прогрева, завершённый во время фазы, попал бы в её метрики, но не в её платежи.
-- **Метрики — разница счётчиков саги до и после фазы, по каждой серии.** Это не `increase()`, тот достраивает значения к краям окна. Платежи фазы — из базы, по `created_at`, время — по часам базы.
-- **Как антифрод останавливают.** `kubectl scale deployment/antifraud --replicas=0`, а авто-синхронизацию Argo CD на это время выключают: иначе selfHeal вернул бы реплики через секунды. После фазы инструмент возвращает авто-синхронизацию такой, какой её застал. По Ctrl+C или при сбое он сначала возвращает стенд.
-- **Время алертов — по сэмплам `ALERTS`.** Алерт погас на вычислении правил после последнего сэмпла в firing.
-
-## Фаза «отказы»
-
-Продавец 1 получает около 300 платежей в минуту, а правило частоты пропускает обычному продавцу 100. Лишние платежи антифрод отклоняет, и сага отменяет их авторизацию.
+## Stand and method
 
 | | |
 |---|---|
-| k6 | 9 001 запрос, ошибок 0, медиана 189 мс, p99 408 мс |
-| Платежи фазы в базе | `captured` — 8 311, `voided` — 513, `declined` — 177 |
-| Решения антифрода | разрешил 8 302, отказал 513, нет решения 19 |
-| Отмены | после отказа void — 513, у всех отменённых продавец 1 |
-| Без проверки (fail open) | 9 |
+| Cluster | the same k3d on the laptop: 1 server + 2 agents, PostgreSQL in the cluster, Payments.Api with 2–4 replicas (HPA), the antifraud with 2 pods |
+| Load | [load/payments.js](../load/payments.js) through Traefik, 50 payments per second, the ordinary mix of merchants: merchant 1 has about 10% of the payments |
+| Preflight check | before every phase: the stand, the `highload.saga` rules, a warm-up of 150 s, the antifraud responds (less than 5% of the checks without a decision over the last minute of the warm-up) |
+| Phase "refusals" | 180 s of load; 22 Nov at 04:39, commit `84f6faa` |
+| Phase "the antifraud is down" | 60 s of load, 450 s without the antifraud, another 240 s after it came back; 22 Nov at 06:50, commit `2732580` |
+| Repeats of the phase "the antifraud is down" | before the recovery fix: 22 Nov at 23:58, commit `7af25c0`, on the stand `1c86302`; after it: 23 Nov at 00:36 and 00:58, on the stand `490948a` (the Payments.Api image `18dda25`) |
+| Phase "Redis is down" | 60 s of load, 120 s without Redis, another 240 s after it came back; 24 Nov at 01:01, commit `360b06a` |
+| Phase "everything is refused, Payments.Api is killed" | 180 s of load, the pods killed at second 90; 24 Nov at 01:12, commit `360b06a` |
 
-Проверки фазы:
-- **Отказы.** 513 отказов, 513 отмен.
-- **Проведённые.** Проведено 8 311 = разрешено 8 302 + без проверки 9.
-- **Журнал.** В журнале 44 759 платежей, проведено в Payments.Api тоже 44 759: у отменённого платежа нет строки outbox. Баланс продавца 1 равен сумме его проведённых платежей за вычетом комиссии.
+- **A phase starts and ends on a quiet stand.** Before it there must be no payments in progress, and the outbox must be empty. A warm-up payment completed during the phase would get into its metrics but not into its payments.
+- **The metrics are the difference of the saga counters before and after the phase, for each series.** This is not `increase()`, which extrapolates the values to the edges of the window. The payments of a phase come from the database, by `created_at`, with times by the database clock.
+- **How the antifraud is stopped.** `kubectl scale deployment/antifraud --replicas=0`, with the Argo CD auto-sync turned off for that time: otherwise selfHeal would bring the replicas back within seconds. After the phase the tool restores the auto-sync as it found it. On Ctrl+C or a failure it first restores the stand.
+- **The alert times come from the `ALERTS` samples.** An alert went out at the rule evaluation after its last firing sample.
 
-## Фаза «антифрод лежит»
+## Phase "refusals"
 
-Время отсчитывается от остановки антифрода.
+Merchant 1 gets about 300 payments per minute, and the velocity rule allows an ordinary merchant 100. The antifraud refuses the extra payments, and the saga cancels their authorization.
 
-| Событие | Время |
+| | |
 |---|---|
-| Нагрузка началась | −63 с |
-| Антифрод остановлен | 0 с |
-| Антифрод возвращён | +450 с |
-| Реплики антифрода готовы | +480 с |
-| Нагрузка закончилась | +690 с |
+| k6 | 9,001 requests, 0 errors, median 189 ms, p99 408 ms |
+| Payments of the phase in the database | `captured` — 8,311, `voided` — 513, `declined` — 177 |
+| Antifraud decisions | allowed 8,302, refused 513, no decision 19 |
+| Cancellations | a void after a refusal: 513, and all the cancelled ones belong to merchant 1 |
+| Without a check (fail open) | 9 |
 
-| Алерт | Pending | Firing | Погас |
+Checks of the phase:
+- **Refusals.** 513 refusals, 513 cancellations.
+- **Captured.** Captured 8,311 = allowed 8,302 + without a check 9.
+- **The journal.** The journal has 44,759 payments, and Payments.Api also has 44,759 captured: a cancelled payment has no outbox row. The balance of merchant 1 equals the sum of its captured payments minus the fee.
+
+## Phase "the antifraud is down"
+
+The time is counted from the moment the antifraud was stopped.
+
+| Event | Time |
+|---|---|
+| The load started | −63 s |
+| The antifraud was stopped | 0 s |
+| The antifraud was brought back | +450 s |
+| The antifraud replicas are ready | +480 s |
+| The load ended | +690 s |
+
+| Alert | Pending | Firing | Went out |
 |---|---|---|---|
-| `PaymentsStuckInAuthorized` | +302 с | +332 с | +662 с |
-| `AntifraudFailingOpen` | +32 с | +332 с | +602 с |
+| `PaymentsStuckInAuthorized` | +302 s | +332 s | +662 s |
+| `AntifraudFailingOpen` | +32 s | +332 s | +602 s |
 | `PaymentsStuckInCreated` | — | — | — |
 
 | | |
 |---|---|
-| k6 | 37 465 запросов, ошибок 0, медиана 172 мс, p99 728 мс |
-| Платежи фазы в базе | `captured` — 35 589, `voided` — 1 108, `declined` — 768 |
-| Решения антифрода | разрешил 24 168, отказал 1 108; нет решения: в запросе 23 160, в восстановлении 148 |
-| Без проверки (fail open) | 11 421 |
-| Ждали антифрод в `authorized` | 11 739 |
-| Платежи от 500 ₽, созданные, пока антифрод лежал | 11 147: проведено после его возвращения — 10 605, отменено — 319, отклонил банк — 223, проведено до возвращения — 0 |
-| Дольше всех ждал в `authorized` | 510 с, до +524 с |
-| Все платежи завершены | через 24 с после нагрузки |
+| k6 | 37,465 requests, 0 errors, median 172 ms, p99 728 ms |
+| Payments of the phase in the database | `captured` — 35,589, `voided` — 1,108, `declined` — 768 |
+| Antifraud decisions | allowed 24,168, refused 1,108; no decision: 23,160 in the request, 148 in recovery |
+| Without a check (fail open) | 11,421 |
+| Waited for the antifraud in `authorized` | 11,739 |
+| Payments of ₽500 and more created while the antifraud was down | 11,147: captured after it came back 10,605, cancelled 319, declined by the bank 223, captured before it came back 0 |
+| The longest wait in `authorized` | 510 s, until +524 s |
+| All payments completed | 24 s after the load |
 
-Проверки фазы:
-- **Проведённые.** Проведено 35 589 = разрешено 24 168 + без проверки 11 421.
-- **Отмены.** `payments.voided` — 1 108, в базе тоже 1 108.
-- **Журнал.** 114 401 = 114 401.
-- **Инварианты Ledger** выполнены.
-- **Стенд вернулся как был.** Две реплики антифрода готовы, Argo CD синхронизирован и снова сам возвращает ручные правки.
+Checks of the phase:
+- **Captured.** Captured 35,589 = allowed 24,168 + without a check 11,421.
+- **Cancellations.** `payments.voided` is 1,108, and the database also has 1,108.
+- **The journal.** 114,401 = 114,401.
+- **The Ledger invariants** hold.
+- **The stand was restored to its previous state.** Two antifraud replicas are ready, and Argo CD is synchronized and reverts manual changes by itself again.
 
-Платежи от 500 ₽ считаются с +10 с после остановки: до этого поды антифрода ещё завершались и могли ответить. Отменены после возвращения антифрода 319 платежей. Правило частоты считает платёж в минуте его создания, а за время отказа у продавца 1 накопилось больше 100 платежей в минуту.
+Payments of ₽500 and more are counted from +10 s after the stop: before that the antifraud pods were still terminating and could answer. 319 payments were cancelled after the antifraud came back. The velocity rule counts a payment in the minute of its creation, and during the failure merchant 1 accumulated more than 100 payments per minute.
 
-### Восстановление после возвращения антифрода
+### Recovery after the antifraud comes back
 
-В первом прогоне самый старый платёж ждал до +524 с, ещё 44 с после того, как реплики антифрода были готовы, а `PaymentsStuckInAuthorized` погас только через 212 с после возвращения. Догадка была такая. Если в проходе антифрод не дал решения хоть по одному платежу, восстановление ([`PaymentRecovery`](../src/Payments.Api/Recovery/PaymentRecovery.cs)) пропускало остаток пачки и ждало 10 с. А под нагрузкой проверки без решения бывают и у работающего антифрода.
+In the first run the oldest payment waited until +524 s, 44 s longer than it took the antifraud replicas to become ready, and `PaymentsStuckInAuthorized` went out only 212 s after the return. The guess was this. If in a pass the antifraud gave no decision on even one payment, recovery ([`PaymentRecovery`](../src/Payments.Api/Recovery/PaymentRecovery.cs)) skipped the rest of the batch and waited 10 s. And under load checks without a decision happen with a working antifraud too.
 
-Логов и истории Prometheus за тот прогон к проверке уже не осталось, поэтому отчёт учений получил раздел «Как восстановление разобрало очередь». Это ряд с шагом 15 с от возвращения антифрода: решения восстановления в секунду, проверки без решения, самый старый платёж в `authorized`, время ответа антифрода. Повтор фазы 22.11 в 23:58 догадку подтвердил. Потом проход стал останавливать только разомкнутый circuit breaker антифрода: он и так решает, лежит ли антифрод, — при половине отказов из 20 и больше вызовов за 10 с. Одна проверка без решения теперь задерживает только свой платёж. Повторы 23.11 в 00:36 и 00:58 — с этой правкой:
+By the time of the check no logs or Prometheus history were left for that run, so the drill report got a section "Как восстановление разобрало очередь" (How recovery worked through the queue). It is a series with a step of 15 s from the return of the antifraud: recovery decisions per second, checks without a decision, the oldest payment in `authorized`, the antifraud's response time. A repeat of the phase on 22 Nov at 23:58 confirmed the guess. After that, only an open circuit breaker of the antifraud stops a pass: it already decides whether the antifraud is down, by half of 20 or more calls failing within 10 s. One check without a decision now delays only its own payment. The repeats of 23 Nov at 00:36 and 00:58 are with this fix:
 
-| После возвращения антифрода (+450 с) | До правки | После, 00:36 | После, 00:58 |
+| After the antifraud came back (+450 s) | Before the fix | After, 00:36 | After, 00:58 |
 |---|---|---|---|
-| Решений восстановления в секунду, пока идёт нагрузка | 12–88 с +510 до +555 с, потом с +585 с до конца нагрузки 2–9 | 72–91 с +525 до +630 с | 58–77 с +494 до +644 с |
-| Проверок восстановления без решения | около 48, до 0,5 в секунду | около 43, до 0,6 в секунду | около 147, до 1,7 в секунду |
-| Ни одного платежа в `authorized` старше минуты | +765 с, после нагрузки, тогда 101–119 решений в секунду | +645 с, нагрузка ещё шла (до +689 с) | +659 с, нагрузка ещё шла (до +689 с) |
-| `PaymentsStuckInAuthorized` погас | через 338 с | через 121 с | через 120 с |
-| Все платежи завершены | через 68 с после нагрузки | через 1 с | сразу |
+| Recovery decisions per second while the load is on | 12–88 from +510 to +555 s, then from +585 s to the end of the load 2–9 | 72–91 from +525 to +630 s | 58–77 from +494 to +644 s |
+| Recovery checks without a decision | about 48, up to 0.5 per second | about 43, up to 0.6 per second | about 147, up to 1.7 per second |
+| No payments in `authorized` older than a minute | +765 s, after the load, then 101–119 decisions per second | +645 s, the load was still on (until +689 s) | +659 s, the load was still on (until +689 s) |
+| `PaymentsStuckInAuthorized` went out | after 338 s | after 121 s | after 120 s |
+| All payments completed | 68 s after the load | after 1 s | at once |
 
-В 00:58 проверок без решения было втрое больше, до 1,7 в секунду, и темп всё равно держался около 60 решений в секунду: провалов на них больше нет. Первые 30–60 с после возвращения решений почти нет во всех прогонах: реплики антифрода готовы только через 14–31 с, а до первых удачных пробных вызовов breaker разомкнут, и проход встаёт на паузу.
+At 00:58 there were three times as many checks without a decision, up to 1.7 per second, and the pace still held at about 60 decisions per second: they no longer cause dips. For the first 30–60 s after the return there are almost no decisions in any run: the antifraud replicas are ready only after 14–31 s, and until the first successful trial calls the breaker is open and the pass pauses.
 
-**Алерт до 330 с.** В прогоне после правки `PaymentsStuckInAuthorized` перешёл в firing через 301 с после остановки антифрода, а проверка учений считала, что раньше 330 с он сработать не может. Самый старый из переждавших отказ платежей был создан примерно за 32 с до остановки: по gauge он ждал 497 с к +465 с. Скорее всего, в запросе он остался без решения, а восстановление берёт платёж только через 30 с и к этому времени антифрод уже не застало. Его возраст и поднял алерт раньше. Теперь проверка считает раннюю границу от создания такого платежа и падает, только если он создан раньше, чем за `StaleAfter` + `Interval` (40 с) до остановки: такой платёж восстановление успело бы проверить на живом антифроде.
+**An alert before 330 s.** In a run after the fix `PaymentsStuckInAuthorized` went to firing 301 s after the antifraud was stopped, while the drill's check assumed that it could not fire before 330 s. The oldest of the payments that outlived the failure was created about 32 s before the stop: by the gauge it had been waiting for 497 s at +465 s. Most likely it was left without a decision in the request, and recovery picks a payment up only after 30 s, by which time the antifraud was already gone. Its age raised the alert earlier. Now the check counts the early bound from the creation of such a payment and fails only if it was created earlier than `StaleAfter` + `Interval` (40 s) before the stop: recovery would have had time to check such a payment with a live antifraud.
 
-## Фаза «Redis лежит»
+## Phase "Redis is down"
 
-На стенде один Redis — три копии с Sentinel в StatefulSet — обслуживает и антифрод, и лимитер продавцов в Payments.Api. Инструмент масштабирует StatefulSet в 0 (`kubectl scale statefulset/redis --replicas=0`), авто-синхронизация Argo CD на это время выключена. Время отсчитывается от остановки.
+The stand has one Redis, three copies with Sentinel in a StatefulSet, and it serves both the antifraud and the merchant limiter in Payments.Api. The tool scales the StatefulSet to 0 (`kubectl scale statefulset/redis --replicas=0`), with the Argo CD auto-sync turned off for that time. The time is counted from the stop.
 
-| Событие | Время |
+| Event | Time |
 |---|---|
-| Нагрузка началась | −63 с |
-| Redis остановлен | 0 с |
-| Redis возвращён | +120 с |
-| Все три копии готовы | +170 с |
-| Нагрузка закончилась | +360 с |
+| The load started | −63 s |
+| Redis was stopped | 0 s |
+| Redis was brought back | +120 s |
+| All three copies are ready | +170 s |
+| The load ended | +360 s |
 
 | | |
 |---|---|
-| k6 | 20 982 запроса, ошибок 0, медиана 187 мс, p99 818 мс |
-| Платежи фазы в базе | `captured` — 19 662, `voided` — 877, `declined` — 443 |
-| Создано, пока Redis не было (с +10 с) | 5 476 из примерно 5 495, что k6 отправил за это время |
-| Решения антифрода | разрешил 15 635, отказал 877; нет решения: в запросе 8 144, в восстановлении 91 |
-| Без проверки (fail open) | 4 027 |
-| Ждали антифрод в `authorized` | 4 117 |
-| Платежи от 500 ₽, созданные без Redis | 2 733: проведено после его возвращения — 2 591, отменено — 72, отклонил банк — 70, проведено до возвращения — 0 |
-| Все платежи завершены | через 1 с после нагрузки |
+| k6 | 20,982 requests, 0 errors, median 187 ms, p99 818 ms |
+| Payments of the phase in the database | `captured` — 19,662, `voided` — 877, `declined` — 443 |
+| Created while there was no Redis (from +10 s) | 5,476 of about 5,495 that k6 sent in that time |
+| Antifraud decisions | allowed 15,635, refused 877; no decision: 8,144 in the request, 91 in recovery |
+| Without a check (fail open) | 4,027 |
+| Waited for the antifraud in `authorized` | 4,117 |
+| Payments of ₽500 and more created without Redis | 2,733: captured after it came back 2,591, cancelled 72, declined by the bank 70, captured before it came back 0 |
+| All payments completed | 1 s after the load |
 
-Проверки фазы:
-- **Лимитер.** Создано не меньше 90 % платежей, которые k6 отправил, пока Redis не было: лимитер не отказывал, а перешёл на локальный лимит (`RedisCircuitBreaker`, этап 3).
-- **Fail open.** Без проверки проведено 4 027 мелких платежей. Ни один крупный до возвращения Redis не проведён.
-- **Проведённые.** Проведено 19 662 = разрешено 15 635 + без проверки 4 027.
-- **Отмены.** `payments.voided` — 877, в базе тоже 877.
-- **Журнал.** 310 876 = 310 876.
-- **Инварианты Ledger** выполнены.
-- **Стенд вернулся как был.** Redis готов 3 из 3 через 50 с после возвращения, Argo CD синхронизирован и снова сам возвращает ручные правки.
+Checks of the phase:
+- **The limiter.** At least 90% of the payments k6 sent while there was no Redis were created: the limiter did not refuse but switched to the local limit (`RedisCircuitBreaker`, stage 3).
+- **Fail open.** 4,027 small payments were captured without a check. Not a single large one was captured before Redis came back.
+- **Captured.** Captured 19,662 = allowed 15,635 + without a check 4,027.
+- **Cancellations.** `payments.voided` is 877, and the database also has 877.
+- **The journal.** 310,876 = 310,876.
+- **The Ledger invariants** hold.
+- **The stand was restored to its previous state.** Redis is ready 3 out of 3 within 50 s of coming back, and Argo CD is synchronized and reverts manual changes by itself again.
 
-Копия Redis считается готовой, когда Redis и её Sentinel отвечают на PING. О мастере это ничего не говорит: пока Sentinel не договорились о нём, антифрод может отвечать 503. Сколько это длилось в прогоне, не измерялось.
+A Redis copy counts as ready when Redis and its Sentinel answer PING. This says nothing about the master: until the Sentinels have agreed on it, the antifraud may answer 503. How long this lasted in the run was not measured.
 
-## Фаза «всё отклоняется, Payments.Api убит»
+## Phase "everything is refused, Payments.Api is killed"
 
-Два пункта плана в одной нагрузке. Антифроду задан `ANTIFRAUD_VELOCITY_LIMIT=0` (`kubectl set env`, авто-синхронизация Argo CD на это время выключена), и он отклоняет каждый платёж. Каждый платёж, одобренный банком, сага должна отменить. Посреди нагрузки все поды Payments.Api убиты разом: `kubectl delete pod --grace-period=0 --force`. Саги, которые они вели, обрываются на любом шаге: до банка, между одобрением и отменой, до записи статуса. Брошенные платежи берёт восстановление, через 30 с после создания. Счётчики убитых подов теряются вместе с ними, поэтому фаза судит по базе и банку, а не по метрикам. Время отсчитывается от убийства.
+Two items of the plan in one load. The antifraud is given `ANTIFRAUD_VELOCITY_LIMIT=0` (`kubectl set env`, with the Argo CD auto-sync turned off for that time), and it refuses every payment. The saga must cancel every payment the bank has approved. In the middle of the load all Payments.Api pods are killed at once: `kubectl delete pod --grace-period=0 --force`. The sagas they were running break off at any step: before the bank, between the approval and the cancellation, before the status is written. The abandoned payments are picked up by recovery, 30 s after their creation. The counters of the killed pods are lost with them, so this phase judges by the database and the bank, not by the metrics. The time is counted from the kill.
 
-| Событие | Время |
+| Event | Time |
 |---|---|
-| Нагрузка началась | −94 с |
-| Все 4 пода Payments.Api убиты | 0 с |
-| Новые поды готовы | +12 с |
-| Нагрузка закончилась | +87 с |
+| The load started | −94 s |
+| All 4 Payments.Api pods were killed | 0 s |
+| The new pods are ready | +12 s |
+| The load ended | +87 s |
 
 | | |
 |---|---|
-| k6 | 8 980 запросов, ошибок 424, медиана 252 мс, p99 1 518 мс; ошибки — запросы, оборванные убийством, и ответы Traefik, пока новых подов не было |
-| Платежи фазы в базе | `voided` — 8 031, `declined` — 273, `captured` — 252 |
-| Проведены | от 500 ₽ — 0, мельче без проверки — 252 |
-| Отменены | 8 031, из них восстановлением (через 30 с и позже после создания) — 261 |
-| Банк о 200 случайных отменённых | `voided` — 200 |
-| Все платежи завершены | через 1 с после нагрузки |
+| k6 | 8,980 requests, 424 errors, median 252 ms, p99 1,518 ms; the errors are requests cut off by the kill and Traefik's responses while there were no new pods |
+| Payments of the phase in the database | `voided` — 8,031, `declined` — 273, `captured` — 252 |
+| Captured | of ₽500 and more: 0; smaller ones without a check: 252 |
+| Cancelled | 8,031, of which by recovery (30 s or more after creation): 261 |
+| The bank on 200 random cancelled payments | `voided` — 200 |
+| All payments completed | 1 s after the load |
 
-Проверки фазы:
-- **Payments.Api убит и поднялся.** Новые поды готовы через 12 с.
-- **Антифрод отклонял всё.** Проведённых платежей от 500 ₽ нет, отменено 8 031.
-- **Банк подтверждает отмены.** Из 200 случайных отменённых платежей фазы у эмулятора банка в `voided` все 200.
-- **Восстановление довело брошенные платежи до отмены.** 261 платёж.
-- **Журнал.** 318 080 = 318 080: отменённые платежи в журнал не попали.
-- **Инварианты Ledger** выполнены.
-- **Стенд вернулся как был.** У антифрода нет `ANTIFRAUD_VELOCITY_LIMIT`, Argo CD синхронизирован и снова сам возвращает ручные правки.
+Checks of the phase:
+- **Payments.Api was killed and came back up.** The new pods are ready after 12 s.
+- **The antifraud refused everything.** There are no captured payments of ₽500 and more; 8,031 were cancelled.
+- **The bank confirms the cancellations.** Of 200 random cancelled payments of the phase, all 200 are `voided` in the bank emulator.
+- **Recovery took the abandoned payments to cancellation.** 261 payments.
+- **The journal.** 318,080 = 318,080: the cancelled payments did not get into the journal.
+- **The Ledger invariants** hold.
+- **The stand was restored to its previous state.** The antifraud has no `ANTIFRAUD_VELOCITY_LIMIT`, and Argo CD is synchronized and reverts manual changes by itself again.
 
-**252 мелких платежа проведены без проверки, хотя антифрод отклонял всё.** Значит, на них сага не получила ответа антифрода и прошла по fail open. Критерий это не нарушает: так и должно быть, когда антифрод недоступен. Платежи по 10 с, время UTC:
+**252 small payments were captured without a check although the antifraud refused everything.** This means the saga got no answer from the antifraud on them and went by fail open. The criterion is not violated: this is how it should be when the antifraud is unavailable. Payments by 10 s, UTC:
 
-| Создан | 22:16:20 | 22:17:30 | 22:17:40 | 22:17:50 | 22:18:00 | 22:18:10 | 22:18:20 | Остальные 10-секундные отрезки |
+| Created | 22:16:20 | 22:17:30 | 22:17:40 | 22:17:50 | 22:18:00 | 22:18:10 | 22:18:20 | The other 10-second intervals |
 |---|---|---|---|---|---|---|---|---|
 | `captured` | 7 | 23 | 1 | 117 | 70 | 23 | 1 | 0 |
 
-В таблице 242 платежа. Остальные 10 созданы в отрезок 22:17:20, когда поды убили. В нём меньше 200 отменённых, и запрос по отрезкам его не показал. Почти все платежи без проверки созданы в первые 50 с после убийства, а больше всего — через 30–50 с после него. По времени это совпадает с тем, как восстановление взяло брошенные саги (через 30 с после их создания) и разом добавило антифроду проверок к нагрузке на новых, холодных подах. 7 платежей в 22:16:20, на 30-й секунде нагрузки, совпадают со всплеском виртуальных пользователей у k6. Какой breaker открылся и почему, по метрикам не проверялось.
+The table has 242 payments. The other 10 were created in the 22:17:20 interval, when the pods were killed. It has fewer than 200 cancelled payments, and the query by intervals did not show it. Almost all payments without a check were created in the first 50 s after the kill, and most of them 30–50 s after it. In time this coincides with recovery picking up the abandoned sagas (30 s after their creation) and adding checks to the antifraud all at once, on top of the load on new, cold pods. The 7 payments at 22:16:20, at second 30 of the load, coincide with a spike of virtual users in k6. Which breaker opened and why was not checked against the metrics.
 
-## Провал предпроверки и таймаут Redis
+## The preflight failure and the Redis timeout
 
-Предпроверка в 05:42 (коммит `84f6faa`) показала 89,9 % проверок без решения. До этого на том же коммите было 0,1 % (03:55) и 0,5 % (04:39). Нагрузка была та же, около 50 запросов в секунду, но медленнее стал весь стенд:
+The preflight at 05:42 (commit `84f6faa`) showed 89.9% of the checks without a decision. Before that, on the same commit, it was 0.1% (03:55) and 0.5% (04:39). The load was the same, about 50 requests per second, but the whole stand had become slower:
 
-| Последняя минута прогрева | 04:39 | 05:42 |
+| The last minute of the warm-up | 04:39 | 05:42 |
 |---|---|---|
-| Медиана k6 | 215 мс | 502 мс |
-| p99 k6 | 1 234 мс | 3 939 мс |
-| Попытка к антифроду, p50 / p99 | 10 / 71 мс | 67 / 353 мс |
-| Оставлено ждать банк | 0 | 2,3 в секунду |
-| ВМ WSL занята, из 8 логических ядер, без iowait | 4,8 | 6,8 |
-| Исключений в секунду у пода Payments.Api | 0,0–0,2 | 46–65 |
+| k6 median | 215 ms | 502 ms |
+| p99 k6 | 1,234 ms | 3,939 ms |
+| Attempt to the antifraud, p50 / p99 | 10 / 71 ms | 67 / 353 ms |
+| Left waiting for the bank | 0 | 2.3 per second |
+| The WSL VM busy, out of 8 logical cores, without iowait | 4.8 | 6.8 |
+| Exceptions per second in a Payments.Api pod | 0.0–0.2 | 46–65 |
 
-**Что держало провал.** В последнюю минуту было 2 634 проверки. К антифроду ушло всего 296 запросов, а около 2 500 проверок кончились без единого запроса. Circuit breaker клиента открывался за минуту 44 раза на четырёх подах и закрывался 9 раз, то есть был открыт около 90 % времени. Пробная попытка после 5 с одна, и пока процессор был занят, она чаще проваливалась, чем проходила.
+**What sustained the failure.** In the last minute there were 2,634 checks. Only 296 requests went to the antifraud, and about 2,500 checks ended without a single request. The client's circuit breaker opened 44 times in that minute across four pods and closed 9 times, so it was open for about 90% of the time. There is one trial attempt after 5 s, and while the processor was busy it failed more often than it passed.
 
-**Что его открыло.** Ответы 503 антифрода. По логу uvicorn в первую минуту нагрузки антифрод ответил 503 на 22 % запросов в 04:39 и на 38 % в 05:42. Вместе с попытками, кончившимися по таймауту, это и перевалило за 50 % отказов, после которых breaker открывается. В последнюю минуту антифрод получал около 5 запросов в секунду и всё равно ответил 503 на 59 % из них. Его 8 мест при такой нагрузке не заполнить ([admission.py](../src/antifraud-service/antifraud/admission.py)), значит, Redis не ответил за 20 мс.
+**What opened it.** The antifraud's 503 responses. By the uvicorn log, in the first minute of the load the antifraud answered 503 to 22% of the requests at 04:39 and to 38% at 05:42. Together with the attempts that ended on a timeout, this is what went over 50% of failures, after which the breaker opens. In the last minute the antifraud was getting about 5 requests per second and still answered 503 to 59% of them. Its 8 slots cannot be filled at such a load ([admission.py](../src/antifraud-service/antifraud/admission.py)), so Redis did not respond within 20 ms.
 
-**Что не подтвердилось:**
-- **Медленный Sentinel.** Соединений у Sentinel ровно столько, сколько дают проверки готовности, по одной в 5 секунд. Переподключений к Sentinel, которые дал бы долгий поиск мастера, не было. Зато при разборе нашёлся дефект на будущее. redis-py с версии 6 повторяет вызов на таймауте 10 раз с паузой до 1 с, если клиенту не задана своя политика повторов, а клиенты Sentinel в антифроде были созданы именно так. Проверка, у которой все три Sentinel молчат, отвечала 503 через 29 с вместо 1,5 с и держала место в `admission.py`. Теперь у клиентов Redis и Sentinel повторов нет, а тест с молчащими Sentinel ([test_redis_client.py](../src/antifraud-service/tests/test_redis_client.py)) с правкой проходит за 1,5 с, без неё падает на 29,8 с.
-- **Медленный Redis сам по себе.** Ограничитель частоты в Payments.Api в те же минуты не дожидался Redis за 100 мс, но при этом в пуле его потоков ждали 3–14 задач. Процессора не хватало и самому Payments.Api.
+**What was not confirmed:**
+- **A slow Sentinel.** Sentinel has exactly as many connections as the readiness probes make, one every 5 seconds. There were no reconnections to Sentinel, which a long search for the master would have caused. But the investigation did find a defect for the future. Since version 6 redis-py repeats a call on a timeout 10 times with a pause of up to 1 s if the client has no retry policy of its own, and the Sentinel clients in the antifraud were created exactly this way. A check for which all three Sentinels are silent answered 503 after 29 s instead of 1.5 s and held a slot in `admission.py`. Now the Redis and Sentinel clients have no retries, and the test with silent Sentinels ([test_redis_client.py](../src/antifraud-service/tests/test_redis_client.py)) passes in 1.5 s with the fix and fails at 29.8 s without it.
+- **A slow Redis by itself.** The rate limiter in Payments.Api did not get a response from Redis within 100 ms in those same minutes either, but at the same time 3–14 tasks were waiting in its thread pool. Payments.Api itself was short of processor too.
 
-**Что исправлено.** 20 мс у `ANTIFRAUD_REDIS_TIMEOUT_MS` посчитаны под попытку в 50 мс, а на стенде попытка с прошлого раздела длится 150 мс. Проверка делает до трёх вызовов Redis, поэтому на стенде задано 40 мс: 3 × 40 = 120 мс, это меньше попытки ([deploy/k8s/antifraud.yaml](../deploy/k8s/antifraud.yaml)).
+**What was fixed.** The 20 ms of `ANTIFRAUD_REDIS_TIMEOUT_MS` were calculated for an attempt of 50 ms, while on the stand an attempt has lasted 150 ms since the previous section. A check makes up to three Redis calls, so the stand is set to 40 ms: 3 × 40 = 120 ms, which is less than an attempt ([deploy/k8s/antifraud.yaml](../deploy/k8s/antifraud.yaml)).
 
-Три предпроверки после этого, 22.11 с 06:41 до 06:49, коммит `2732580`:
+Three preflights after this, 22 Nov from 06:41 to 06:49, commit `2732580`:
 
-| Прогон | 503 у антифрода в первые минуты | Без решения в последнюю минуту | Медиана / p99 k6 |
+| Run | 503 from the antifraud in the first minutes | No decision in the last minute | k6 median / p99 |
 |---|---|---|---|
-| 06:41, первый после выката | 15 %, потом 12 % | 6,7 % — предпроверка не прошла | 255 / 2 441 мс |
-| 06:43 | около 5 % | 0,0 % | 193 / 1 529 мс |
-| 06:46 | 0 % | 0,0 % | 193 / 363 мс |
+| 06:41, the first after the rollout | 15%, then 12% | 6.7%, the preflight did not pass | 255 / 2,441 ms |
+| 06:43 | about 5% | 0.0% | 193 / 1,529 ms |
+| 06:46 | 0% | 0.0% | 193 / 363 ms |
 
-## Что из этого следует
+## What follows from this
 
-- **Алерты саги проверены настоящим отказом, а не только тестами promtool.** Оба сработали на 2 с позже самого раннего возможного момента. Быстрее их сделают только меньший порог или более частое вычисление правил.
-- **Fail open и ожидание в `authorized` работают как задумано.** Пока антифрода нет, мелкие платежи проходят, крупные ждут, и после возвращения антифрода ни один крупный не проведён без его решения.
-- **Бюджет каждого вызова на стенде надо считать от бюджета попытки.** Бюджет попытки к антифроду поправили в прошлом разделе, а таймаут Redis внутри антифрода остался под старые 50 мс. Узкий вложенный бюджет на перегруженном ноутбуке превращает работающий Redis в недоступный.
-- **Провал держит предохранитель, а не причина.** Circuit breaker делает то, для чего он нужен: не шлёт запросы в отказывающий сервис. На перегруженном стенде цена этого — минуты, в которые 97 % проверок остаются без решения, хотя антифрод мог бы отвечать.
-- **Отказ Redis не останавливает приём платежей.** Лимитер переходит на локальный лимит, антифрод без Redis — это тот же лежащий антифрод, и сага с ним справляется. Копии Redis готовы через 50 с после возвращения, и всё это время крупные платежи могут ждать.
-- **Убить Payments.Api на любом шаге саги безопасно.** Брошенный платёж доводит восстановление, и одобренная банком авторизация отменяется, а не остаётся висеть. Цена убийства — 424 ошибки у клиента.
-- **Пауза из-за зависимости — по её breaker, а не по одному отказу.** Восстановление и запросы зовут антифрод одновременно, и под нагрузкой одиночные отказы неизбежны. Пауза на каждом из них разбирала очередь в десять раз медленнее, чем она могла разбираться.
-- **Холодный старт остаётся слабым местом.** Пока HPA поднимает поды с 2 до 4, отказов 12–15 % даже с 40 мс. Это процессор стенда, [задача 9](backlog.md).
+- **The saga alerts were tested by a real failure, not only by promtool tests.** Both fired 2 s later than the earliest possible moment. Only a lower threshold or a more frequent evaluation of the rules would make them faster.
+- **Fail open and waiting in `authorized` work as intended.** While there is no antifraud, small payments pass and large ones wait, and after the antifraud comes back not a single large one is captured without its decision.
+- **The budget of every call on the stand has to be calculated from the budget of the attempt.** The budget of an attempt to the antifraud was corrected in the previous section, while the Redis timeout inside the antifraud was still sized for the old 50 ms. A narrow nested budget on an overloaded laptop turns a working Redis into an unavailable one.
+- **The failure is sustained by the breaker, not by the cause.** The circuit breaker does what it is for: it does not send requests to a failing service. On an overloaded stand the price of this is minutes in which 97% of the checks are left without a decision although the antifraud could have answered.
+- **A Redis failure does not stop payment intake.** The limiter switches to the local limit, an antifraud without Redis is the same as an antifraud that is down, and the saga copes with it. The Redis copies are ready 50 s after coming back, and large payments can wait all that time.
+- **Killing Payments.Api at any step of the saga is safe.** Recovery finishes an abandoned payment, and an authorization approved by the bank is cancelled rather than left hanging. The price of the kill is 424 errors for the client.
+- **Pause because of a dependency by its breaker, not by one failure.** Recovery and requests call the antifraud at the same time, and under load single failures are inevitable. Pausing on each of them worked through the queue ten times more slowly than it could have been.
+- **A cold start remains the weak spot.** While HPA brings the pods from 2 to 4, there are 12–15% failures even with 40 ms. This is the stand's processor, [item 9](backlog.md).
 
-## Ограничения замера
+## Limitations of the measurement
 
-- **Каждая фаза прошла один раз.** Фаза «антифрод лежит» — ещё трижды: один раз до правки восстановления и два раза после.
-- **Поды Payments.Api убиты один раз, в случайный момент.** Обрыв ровно между одобрением банка и отменой при 50 платежах в секунду — дело случая. Проверено, что каждый брошенный платёж кончился отменой, на каком бы шаге он ни остановился. Сколько саг остановилось на каждом шаге, не измерялось.
-- **Банк спрошен о выборке.** 200 случайных отменённых платежей из 8 031, по одному запросу через port-forward.
-- **Таймаут проверен по трём прогонам до и трём после.** Провал с 20 мс случился в одном прогоне из трёх, поэтому главная мера — доля 503 в первую минуту, а не прошла ли предпроверка.
-- **Вместе с таймаутом изменилось ещё многое:**
-  - новые образы из обновлений Dependabot: FastAPI 0.162.5 → 0.163.0 в антифроде, StackExchange.Redis 3.4.31 → 3.4.35 в Payments.Api;
-  - отключён сбор метрик API-сервера, у Prometheus стало меньше работы ([урок 12](observability.md#чему-научил-мониторинг));
-  - поды перезапущены.
+- **Each phase was run once.** The phase "the antifraud is down" was run three more times: once before the recovery fix and twice after it.
+- **The Payments.Api pods were killed once, at a random moment.** At 50 payments per second, breaking off exactly between the bank's approval and the cancellation is a matter of chance. What was checked is that every abandoned payment ended in a cancellation, whatever step it stopped at. How many sagas stopped at each step was not measured.
+- **The bank was asked about a sample.** 200 random cancelled payments out of 8,031, one request each through a port-forward.
+- **The timeout was checked on three runs before and three after.** The failure with 20 ms happened in one run out of three, so the main measure is the share of 503 in the first minute, not whether the preflight passed.
+- **Much else changed together with the timeout:**
+  - new images from Dependabot updates: FastAPI 0.162.5 → 0.163.0 in the antifraud, StackExchange.Redis 3.4.31 → 3.4.35 in Payments.Api;
+  - the collection of API server metrics was turned off, so Prometheus has less work ([lesson 12](observability.md#what-the-monitoring-taught-us));
+  - the pods were restarted.
 
-  По отдельности вклад этих изменений не измерялся.
-- **Провал в 05:42 разобран по одному прогону.** История Prometheus за прогон в 04:39 пропала через два часа (тот же урок 12), поэтому первую минуту обоих прогонов сравнивали по логу антифрода.
-- **Своих метрик у антифрода нет.** В логе uvicorn ответы 503 «overloaded» и «redis unavailable» не различаются. Вывод, что 503 — от Redis, сделан по нагрузке в 5 запросов в секунду.
+  The separate contributions of these changes were not measured.
+- **The failure at 05:42 was analyzed from one run.** The Prometheus history for the 04:39 run was gone within two hours (the same lesson 12), so the first minutes of both runs were compared by the antifraud log.
+- **The antifraud has no metrics of its own.** In the uvicorn log the 503 responses "overloaded" and "redis unavailable" cannot be told apart. The conclusion that the 503s came from Redis was drawn from the load of 5 requests per second.
 
-## Как воспроизвести
+## How to reproduce
 
 ```powershell
-dotnet run --project load\SagaDrill -c Release                    # все фазы, около 35 минут
-dotnet run --project load\SagaDrill -c Release -- --only deny      # предпроверка и «отказы»
-dotnet run --project load\SagaDrill -c Release -- --only outage    # предпроверка и «антифрод лежит», около 18 минут
-dotnet run --project load\SagaDrill -c Release -- --only redis     # предпроверка и «Redis лежит», около 11 минут
-dotnet run --project load\SagaDrill -c Release -- --only kill      # предпроверка и «всё отклоняется, Payments.Api убит», около 10 минут
+dotnet run --project load\SagaDrill -c Release                    # all phases, about 35 minutes
+dotnet run --project load\SagaDrill -c Release -- --only deny      # the preflight and "refusals"
+dotnet run --project load\SagaDrill -c Release -- --only outage    # the preflight and "the antifraud is down", about 18 minutes
+dotnet run --project load\SagaDrill -c Release -- --only redis     # the preflight and "Redis is down", about 11 minutes
+dotnet run --project load\SagaDrill -c Release -- --only kill      # the preflight and "everything is refused, Payments.Api is killed", about 10 minutes
 ```
 
-Платежи фазы «Payments.Api убит» по 10 с — отменённые и проведённые, время UTC:
+Payments of the phase "Payments.Api is killed" by 10 s, cancelled and captured, UTC:
 ```powershell
 $pg = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'
 kubectl -n highload exec $pg -c postgres -- psql -d payments -c "select to_char(date_bin('10 seconds', created_at, timestamptz '2000-01-01'), 'HH24:MI:SS') t, count(*) filter (where status = 'voided') voided, count(*) filter (where status = 'captured') captured from payments where created_at > now() - interval '3 hours' group by 1 having count(*) filter (where status = 'voided') > 200 order by 1"
 ```
 
-Доля 503 у антифрода по минутам, время местное, — сразу после прогона:
+The share of 503 from the antifraud by minute, local time, right after the run:
 ```powershell
 kubectl -n highload logs -l app.kubernetes.io/name=antifraud --since=30m --timestamps --tail=-1 --prefix |
   Select-String '"POST /v1/checks HTTP/1.1" (\d{3})' |
   ForEach-Object { [pscustomobject]@{ Minute = ([datetime](($_.Line -split ' ')[1].Substring(0, 19) + 'Z')).ToString('HH:mm'); Status = $_.Matches[0].Groups[1].Value } } |
   Group-Object Minute | Sort-Object Name | ForEach-Object {
     $bad = @($_.Group | Where-Object Status -eq '503').Count
-    '{0}  запросов {1,5}  503: {2,5} ({3:N0} %)' -f $_.Name, $_.Count, $bad, (100 * $bad / $_.Count)
+    '{0}  requests {1,5}  503: {2,5} ({3:N0} %)' -f $_.Name, $_.Count, $bad, (100 * $bad / $_.Count)
   }
 ```
 
-Попытки к антифроду и события circuit breaker за последнюю минуту, в Prometheus:
+Attempts to the antifraud and circuit breaker events over the last minute, in Prometheus:
 ```
 sum by (http_response_status_code, error_type) (increase(http_client_request_duration_seconds_count{job="payments-api", server_address="antifraud"}[1m]))
 sum by (pipeline_name, strategy_name, event_name) (increase(resilience_polly_strategy_events_total{job="payments-api"}[1m]))
 ```
 
-# Этап 4: матрица с антифродом
+# Stage 4: the matrix with the antifraud
 
-Пункт плана этапа 4 (задача 7): «Прогон 3 матрицы с `--antifraud` и без: у остальных продавцов нет отмен, p99 в порогах этапа 3, доля HOT замерена». Матрица получила флаг `--antifraud`, но до серий дело не дошло: пробные прогоны показали, что на ноутбуке прогон 3 с антифродом не помещается в процессор. Критерий не выполнен, и причина — стенд, а не сага.
+The item of the stage 4 plan (task 7): "Run 3 of the matrix with `--antifraud` and without: the other merchants have no cancellations, p99 is within the stage 3 thresholds, the HOT share is measured". The matrix got the `--antifraud` flag, but it never came to the series: trial runs showed that on the laptop run 3 with the antifraud does not fit into the processor. The criterion is not met, and the cause is the stand, not the saga.
 
-## Коротко
+## In short
 
-- **Без антифрода прогон 3 чистый: p99 у остальных продавцов 94–115 мс, 202 нет, пороги в норме.** Это база на том же коммите.
-- **С антифродом устойчивого состояния не было ни в одном из пяти пробных прогонов.** Circuit breaker антифрода размыкался 3–6 раз за 40 секунд, и каждый раз, закрывшись, тут же размыкался снова. От 36 до 49 % платежей прошли без проверки (fail open), столько же ждали восстановления в `authorized`.
-- **Стенд и без антифрода занимает около 7 из 8 логических ядер.** Антифрод в этих условиях отвечает медленно или 503. Как только проверки идут в сервис, пул потоков Payments.Api встаёт в очередь (до 527 задач), попытки рвутся, breaker размыкается, fail open освобождает процессор — и всё повторяется.
-- **Отмен у остальных продавцов не было ни в одном прогоне,** у горячего — 2989–3482 за прогон: правило частоты с лимитом 300 в минуту работает, как задумано.
-- **С 1–2 процессами антифрода пороги матрицы «в норме», но это не проход:** почти половина платежей шла без проверки, а процессор антифрода — 0,00–0,01 ядра. Fail open дешёвый, поэтому и p99 хороший.
+- **Without the antifraud run 3 is clean: p99 of the other merchants is 94–115 ms, there are no 202s, the thresholds are met.** This is the baseline on the same commit.
+- **With the antifraud there was no steady state in any of the five trial runs.** The antifraud's circuit breaker opened 3–6 times in 40 seconds, and each time, having closed, it opened again at once. From 36 to 49% of the payments passed without a check (fail open), and as many waited for recovery in `authorized`.
+- **Even without the antifraud the stand takes about 7 of the 8 logical cores.** In these conditions the antifraud responds slowly or with 503. As soon as checks go to the service, the Payments.Api thread pool builds up a queue (up to 527 tasks), attempts are cut off, the breaker opens, fail open frees the processor, and it all repeats.
+- **The other merchants had no cancellations in any run;** the hot one had 2989–3482 per run: the velocity rule with a limit of 300 per minute works as intended.
+- **With 1–2 antifraud processes the matrix thresholds are "met", but this is not a pass:** almost half of the payments went without a check, and the antifraud's processor use was 0.00–0.01 of a core. Fail open is cheap, which is why p99 is good.
 
-## Стенд и методика
+## Stand and method
 
 | | |
 |---|---|
-| Ноутбук | тот же: i5-8250U, 4 ядра / 8 потоков, 24 ГБ, Windows 11; k3d остановлен |
-| Антифрод | `--antifraud`: образ из [Dockerfile](../src/antifraud-service/Dockerfile), Linux-контейнер в сети docker compose рядом с Redis, база 1 Redis, порт 127.0.0.1:5400; 1, 2 или 4 процесса uvicorn (`--antifraud-workers`); правило частоты — 300 в минуту на продавца без квоты (`--antifraud-velocity`, как в плане) |
-| Payments.Api | на Windows, как всегда в матрице; ходит в антифрод через проброс порта Docker Desktop. Бюджет антифрода — 50/150 мс из `appsettings.json` в первом прогоне, дальше 150/400 мс, как на стенде в кластере |
-| Нагрузка | прогон 3: 1000 платежей в секунду, 90 % — горячему продавцу; лимитер пропускает ему около 210 в секунду, остальным 49 продавцам — около 100; проверок около 310 в секунду |
-| Прогоны | по одному повтору на 30 с, прогрев 10 с; отчёты — `load/reports/matrix-20261123-*` |
+| Laptop | the same: i5-8250U, 4 cores / 8 threads, 24 GB, Windows 11; k3d stopped |
+| Antifraud | `--antifraud`: an image from the [Dockerfile](../src/antifraud-service/Dockerfile), a Linux container in the docker compose network next to Redis, Redis database 1, port 127.0.0.1:5400; 1, 2 or 4 uvicorn processes (`--antifraud-workers`); the velocity rule is 300 per minute for a merchant without a quota (`--antifraud-velocity`, as in the plan) |
+| Payments.Api | on Windows, as always in the matrix; it reaches the antifraud through the Docker Desktop port forwarding. The antifraud budget is 50/150 ms from `appsettings.json` in the first run and 150/400 ms after that, as on the stand in the cluster |
+| Load | run 3: 1000 payments per second, 90% to the hot merchant; the limiter lets about 210 per second through for it, and the other 49 merchants get about 100; about 310 checks per second |
+| Runs | one repeat of 30 s each, a warm-up of 10 s; the reports are `load/reports/matrix-20261123-*` |
 
-Перед каждым повтором матрица очищает базу 1 Redis, а после нагрузки ждёт, пока опустеет очередь восстановления, и только потом считает итоги платежей. Проверки без решения, fail open, размыкания breaker и паузы восстановления считаются по логам Payments.Api; процессор антифрода — медиана `docker stats` за нагрузку.
+Before every repeat the matrix clears Redis database 1, and after the load it waits until the recovery queue is empty and only then counts the payment totals. Checks without a decision, fail open, breaker openings and recovery pauses are counted from the Payments.Api logs; the antifraud's processor use is the median of `docker stats` over the load.
 
-## Результаты
+## Results
 
-23.11, коммит `b873e0d`; первый прогон — на `988e1e0` с незакоммиченной версией флага.
+23 Nov, commit `b873e0d`; the first run was on `988e1e0` with an uncommitted version of the flag.
 
-| Время | Антифрод | Бюджет, мс | p99 other, мс | 202 у other | Fail open | Через восстановление | Без решения, /с | Размыканий breaker | Антифрод, ядер | Не отправлено k6 | Пороги |
+| Time | Antifraud | Budget, ms | p99 other, ms | 202 for other | Fail open | Through recovery | No decision, /s | Breaker openings | Antifraud, cores | Not sent by k6 | Thresholds |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 13:29 | 4 процесса | 50 / 150 | 1042 | 48 % | 47 % | 47 % | 13,3 | 6 | 0,02 | 1046 | нарушены |
-| 13:46 | 4 процесса | 150 / 400 | 1466 | 42 % | 43 % | 43 % | 28,6 | 4 | 0,27 | 2010 | нарушены |
-| 13:51 | Fake | — | 94 | 0 % | — | 0 % | — | — | — | 0 | ok |
-| 13:56 | 4 процесса | 150 / 400 | 2229 | 35 % | 36 % | 36 % | 60,6 | 3 | 2,03 | 5631 | нарушены |
-| 13:58 | Fake | — | 115 | 0 % | — | 0 % | — | — | — | 0 | ok |
-| 14:00 | 1 процесс | 150 / 400 | 202 | 48 % | 49 % | 48 % | 1,2 | 6 | 0,00 | 7 | ok, но см. выше |
-| 14:02 | 2 процесса | 150 / 400 | 236 | 48 % | 46 % | 49 % | 3,1 | 6 | 0,01 | 0 | ok, но см. выше |
+| 13:29 | 4 processes | 50 / 150 | 1042 | 48% | 47% | 47% | 13.3 | 6 | 0.02 | 1046 | violated |
+| 13:46 | 4 processes | 150 / 400 | 1466 | 42% | 43% | 43% | 28.6 | 4 | 0.27 | 2010 | violated |
+| 13:51 | Fake | — | 94 | 0% | — | 0% | — | — | — | 0 | ok |
+| 13:56 | 4 processes | 150 / 400 | 2229 | 35% | 36% | 36% | 60.6 | 3 | 2.03 | 5631 | violated |
+| 13:58 | Fake | — | 115 | 0% | — | 0% | — | — | — | 0 | ok |
+| 14:00 | 1 process | 150 / 400 | 202 | 48% | 49% | 48% | 1.2 | 6 | 0.00 | 7 | ok, but see above |
+| 14:02 | 2 processes | 150 / 400 | 236 | 48% | 46% | 49% | 3.1 | 6 | 0.01 | 0 | ok, but see above |
 
-**Процессор по процессам** во время нагрузки, ядер (8 логических), снят `Get-Process` за 25 секунд прогонов в 13:56 и 13:58. Окно замера с нагрузкой точно не совпадало, поэтому суммы — ориентир.
+**Processor use by process** during the load, in cores (8 logical), taken with `Get-Process` over 25 seconds of the runs at 13:56 and 13:58. The measurement window did not coincide with the load exactly, so the totals are a guideline.
 
-| Процесс | С антифродом, 4 процесса | Без него |
+| Process | With the antifraud, 4 processes | Without it |
 |---|---|---|
-| Payments.Api | 2,39 | 1,91 |
-| vmmemWSL (Kafka, Redis, антифрод) | 2,10 | 1,83 |
-| postgres | 0,88 | 1,23 |
-| k6 | 0,58 | 0,75 |
-| com.docker.backend | 0,25 | 0,36 |
-| Остальное в первой дюжине | 1,13 | 0,80 |
-| Всего | около 7,3 | около 6,9 |
+| Payments.Api | 2.39 | 1.91 |
+| vmmemWSL (Kafka, Redis, antifraud) | 2.10 | 1.83 |
+| postgres | 0.88 | 1.23 |
+| k6 | 0.58 | 0.75 |
+| com.docker.backend | 0.25 | 0.36 |
+| The rest of the top dozen | 1.13 | 0.80 |
+| Total | about 7.3 | about 6.9 |
 
-**Как ведёт себя breaker** (лог Payments.Api, прогон в 14:00 с одним процессом). В первую секунду прогрева 352 попытки не укладываются в бюджет: всё холодное, и breaker размыкается. Дальше каждые 5 секунд он полуоткрывается, пробный вызов проходит, breaker закрывается, на сервис разом идёт весь поток, антифрод отвечает 503 на 22–61 запрос подряд, и breaker снова размыкается. С четырьмя процессами вместо 503 — таймауты попыток, сотни в секунду, и очередь пула потоков Payments.Api до 527 задач.
+**How the breaker behaves** (the Payments.Api log, the run at 14:00 with one process). In the first second of the warm-up 352 attempts do not fit into the budget: everything is cold, and the breaker opens. After that, every 5 seconds it goes half-open, the trial call succeeds, the breaker closes, the whole flow hits the service at once, the antifraud answers 503 to 22–61 requests in a row, and the breaker opens again. With four processes there are attempt timeouts instead of 503s, hundreds per second, and a Payments.Api thread pool queue of up to 527 tasks.
 
-## Что проверили по пути
+## What was checked along the way
 
-- **Адрес.** Docker публикует порт только на 127.0.0.1, а `localhost` — сначала `::1`. Проверили: Windows отвергает `::1` сразу (WSAEACCES, 2–4 мс), новое соединение по `localhost` стоит 7 мс против 4–6 по 127.0.0.1. Причина не в этом; матрица всё равно ходит по 127.0.0.1.
-- **Путь с Windows в контейнер.** k6 с Windows прямо на антифрод, 300 в секунду, стенд без нагрузки: с переиспользованием соединений p95 7,5 мс и p99 12,5 мс; с новым соединением на каждый запрос p95 19,6 мс и p99 44 мс. Обрыв попытки по таймауту закрывает соединение HTTP/1.1, и следующей нужно новое. Это тот же эффект, что на стенде в кластере ([`payments-api.yaml`](../deploy/k8s/payments-api.yaml)), поэтому матрица взяла бюджет кластера, 150/400 мс. Картину это не изменило.
-- **Число процессов антифрода.** 310 проверок в секунду — меньше, чем один процесс держит на свободном ядре (около 550 в секунду). С одним процессом таймаутов почти нет, зато 503 при каждом закрытии breaker; лог прогона с двумя процессами не разбирали.
+- **The address.** Docker publishes the port only on 127.0.0.1, while `localhost` is `::1` first. Checked: Windows rejects `::1` at once (WSAEACCES, 2–4 ms), and a new connection by `localhost` costs 7 ms against 4–6 by 127.0.0.1. This is not the cause; the matrix goes to 127.0.0.1 anyway.
+- **The path from Windows into the container.** k6 from Windows straight to the antifraud, 300 per second, the stand without load: with connection reuse p95 is 7.5 ms and p99 12.5 ms; with a new connection for every request p95 is 19.6 ms and p99 44 ms. Cutting off an attempt on a timeout closes the HTTP/1.1 connection, and the next one needs a new one. This is the same effect as on the stand in the cluster ([`payments-api.yaml`](../deploy/k8s/payments-api.yaml)), so the matrix took the cluster's budget, 150/400 ms. It did not change the picture.
+- **The number of antifraud processes.** 310 checks per second is less than one process sustains on a free core (about 550 per second). With one process there are almost no timeouts but there are 503s every time the breaker closes; the log of the run with two processes was not analyzed.
 
-## Что из этого следует
+## What follows from this
 
-- **Прогон 3 с антифродом на этом ноутбуке не измерить.** Стенду не хватает процессора и без антифрода; проверка добавляет около ядра на сам сервис плюс проброс порта, и машина уходит в колебания breaker. Это тот же предел, что и в задаче 9 для стенда в кластере.
-- **Подгонять breaker или ограничение одновременных проверок под стенд нельзя:** это спрятало бы перегрузку, а не измерило бы её.
-- **Код матрицы с `--antifraud` остаётся** для замера на машине, где у стенда есть запас: флаги `--antifraud`, `--antifraud-workers`, `--antifraud-velocity`, итоги платежей после восстановления, отмены у остальных и у горячего продавца.
+- **Run 3 with the antifraud cannot be measured on this laptop.** The stand is short of processor even without the antifraud; the check adds about a core for the service itself plus the port forwarding, and the machine goes into breaker oscillations. This is the same limit as in item 9 for the stand in the cluster.
+- **The breaker or the limit on concurrent checks must not be tuned to the stand:** that would hide the overload, not measure it.
+- **The matrix code with `--antifraud` stays** for a measurement on a machine where the stand has a reserve: the flags `--antifraud`, `--antifraud-workers`, `--antifraud-velocity`, the payment totals after recovery, the cancellations of the others and of the hot merchant.
 
-## Ограничения замера
+## Limitations of the measurement
 
-- По одному повтору на 30 секунд; разброс не оценён.
-- Процессор по процессам снят один раз для каждого режима, вручную во втором окне.
-- Разбивку 503 антифрода на «overloaded» и «redis unavailable» не смотрели: своих метрик у антифрода нет, а лог uvicorn их не различает.
+- One repeat of 30 seconds each; the spread was not assessed.
+- Processor use by process was taken once for each mode, by hand in a second window.
+- The split of the antifraud's 503s into "overloaded" and "redis unavailable" was not looked at: the antifraud has no metrics of its own, and the uvicorn log does not tell them apart.
 
-## Как воспроизвести
+## How to reproduce
 
 ```powershell
 k3d cluster stop highload
@@ -1508,12 +1510,12 @@ dotnet run --project load\Matrix -c Release -- --runs 3 --repeats 1 --duration 3
 dotnet run --project load\Matrix -c Release -- --runs 3 --repeats 1 --duration 30 --warmup 10
 ```
 
-Процессор по процессам — во втором окне, когда в первом появится `Run 3a:`:
+Processor use by process, in a second window, once `Run 3a:` appears in the first:
 ```powershell
 $a = Get-Process | Group-Object Name | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Cpu = ($_.Group | Measure-Object CPU -Sum).Sum } }; Start-Sleep 25; $b = Get-Process | Group-Object Name | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Cpu = ($_.Group | Measure-Object CPU -Sum).Sum } }; $b | ForEach-Object { $n = $_.Name; $was = ($a | Where-Object Name -eq $n).Cpu; [pscustomobject]@{ Name = $n; Cores = [math]::Round(($_.Cpu - $was) / 25, 2) } } | Sort-Object Cores -Descending | Select-Object -First 12 | Format-Table -AutoSize
 ```
 
-Путь с Windows в контейнер антифрода, без Payments.Api:
+The path from Windows into the antifraud container, without Payments.Api:
 ```powershell
 $net = docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' payments-redis
 docker run -d --name af-probe --network $net -p 127.0.0.1:5400:8000 -e ANTIFRAUD_REDIS_URL=redis://payments-redis:6379/1 -e ANTIFRAUD_VELOCITY_LIMIT=1000000 highload-antifraud:matrix uvicorn antifraud.main:app --host 0.0.0.0 --port 8000 --workers 4 --log-level warning
@@ -1521,318 +1523,318 @@ Start-Sleep 15; k6 run -e RATE=300 -e DURATION=30s load/antifraud.js; k6 run --n
 docker rm -f af-probe
 ```
 
-# Сравнение HTTP и gRPC в антифроде
+# HTTP and gRPC compared in the antifraud
 
-**Статус на 03.12.2026.** [План эксперимента](antifraud-grpc-plan.md) составлен после реализации `5b5a40b`. Выполнены три пары. HTTP остаётся режимом по умолчанию. [Прямой сценарий k6](../load/antifraud.js) запускается через AntifraudBench (HTTP по умолчанию, `--grpc` для gRPC). В Matrix используются `--antifraud` и `--antifraud-grpc`.
+**Status as of 3 Dec 2026.** The [experiment plan](antifraud-grpc-plan.md) was drawn up after the implementation in `5b5a40b`. Three pairs were run. HTTP remains the default mode. The [direct k6 scenario](../load/antifraud.js) is started through AntifraudBench (HTTP by default, `--grpc` for gRPC). Matrix uses `--antifraud` and `--antifraud-grpc`.
 
-На выделенном тестовом стенде с Docker Desktop, k6 и поднятой инфраструктурой Compose из корня репозитория запустить [парные серии](../load/compare-antifraud.ps1). **Прямой стенд очищает БД 2 payments-redis, Matrix с --fresh пересоздаёт тестовые данные.** Сохранить каталоги из load/reports. Для одной серии указать `-Series Direct` или `-Series Matrix`.
+On a dedicated test stand with Docker Desktop, k6 and the Compose infrastructure up, run the [paired series](../load/compare-antifraud.ps1) from the repository root. **The direct bench clears DB 2 of payments-redis; Matrix with --fresh recreates the test data.** Save the directories from load/reports. For a single series pass `-Series Direct` or `-Series Matrix`.
 
 ```powershell
 ./load/compare-antifraud.ps1
 ```
 
-В прямом тесте `decision_ms` измеряет успешный вызов на стороне k6 с точностью до миллисекунды. Подключение gRPC выполняется до замера, HTTP может включать первое подключение. Сравнивать только новые серии. Проверить в JSON `attempts`, `check_failed`, `decisions` и `refusals`. Для Matrix отдельно подтвердить число RPC и решения по пути request по телеметрии. Выбранный режим сам по себе этого не доказывает.
+In the direct test `decision_ms` measures a successful call on the k6 side with millisecond precision. The gRPC connection is made before the measurement, while HTTP may include the first connection. Compare only new series. Check `attempts`, `check_failed`, `decisions` and `refusals` in the JSON. For Matrix, separately confirm the number of RPCs and the decisions on the request path by telemetry. The chosen mode alone does not prove this.
 
-## Результаты 03.12.2026
+## Results of 3 Dec 2026
 
-База `cc49d29` с незакоммиченными изменениями, точный снимок не сохранён. Windows, Docker Desktop 29.9.3, k3d остановлен, k6 2.2.0. Команда выше, порядок HTTP/gRPC, gRPC/HTTP, HTTP/gRPC. Четыре процесса uvicorn без лимита CPU, таймаут Redis 20 мс, штатный лимит проверок. Прямой тест с 10 000 продавцов, прогрев 15 с, ступень 60 с. Медианы трёх повторов, в скобках минимум и максимум. Задержки только успешных решений.
+The base is `cc49d29` with uncommitted changes; the exact snapshot was not saved. Windows, Docker Desktop 29.9.3, k3d stopped, k6 2.2.0. The command above, in the order HTTP/gRPC, gRPC/HTTP, HTTP/gRPC. Four uvicorn processes without a CPU limit, a Redis timeout of 20 ms, the regular limit on checks. A direct test with 10,000 merchants, a warm-up of 15 s, a step of 60 s. Medians of three repeats, with the minimum and maximum in parentheses. Latencies are for successful decisions only.
 
-| Проверок/с | Транспорт | Решений/с | p95, мс | p99, мс | CPU антифрод / Redis / k6, % ядра |
+| Checks/s | Transport | Decisions/s | p95, ms | p99, ms | CPU antifraud / Redis / k6, % of a core |
 |---:|---|---:|---:|---:|---|
 | 300 | HTTP | 300 (294–300) | 5 | 10 (7–81) | 67 / 11 / 36 |
 | 300 | gRPC | 300 (300–300) | 4 | 6 (6–6) | 79 / 12 / 48 |
-| 600 | HTTP | 600 (599–600) | 9 | 25,2 (24–34) | 173 / 23 / 79 |
+| 600 | HTTP | 600 (599–600) | 9 | 25.2 (24–34) | 173 / 23 / 79 |
 | 600 | gRPC | 600 (600–600) | 7 | 16 (15–25) | 193 / 25 / 109 |
 | 1000 | HTTP | 940 (903–965) | 44 | 67 (56–81) | 383 / 34 / 131 |
 | 1000 | gRPC | 990 (937–995) | 82 | 142 (76–507) | 352 / 37 / 166 |
 
-На 1000/с цель p99 ≤ 20 мс не достигнута ни разу. Медиана ошибок HTTP 6,0 %, gRPC 0,1 %. В третьей паре gRPC пропущено 57,2 итерации/с (5,72 %). Этот повтор оставлен в описательной статистике, для зачёта не подходит. В третьем HTTP на 300/с CPU антифрода вырос с 67 до 137 %, p99 до 81 мс. Причина выбросов не установлена.
+At 1000/s the target p99 ≤ 20 ms was not reached even once. The median of errors is 6.0% for HTTP and 0.1% for gRPC. In the third gRPC pair 57.2 iterations/s were dropped (5.72%). This repeat is kept in the descriptive statistics but does not qualify for the result. In the third HTTP repeat at 300/s the antifraud's CPU rose from 67 to 137% and p99 to 81 ms. The cause of the outliers was not established.
 
-### Matrix, прогон 3а
+### Matrix, run 3a
 
-1000 платежей/с, 90 % горячему продавцу, лимитер включён, прогрев и измерение по 60 с. Бюджет 150 мс на попытку и 400 мс всего. Время начала каталогов AntifraudBench и Matrix указано по часам стенда в формате ЧЧММСС.
+1000 payments/s, 90% to the hot merchant, the limiter on, a warm-up and a measurement of 60 s each. The budget is 150 ms per attempt and 400 ms in total. The start time of the AntifraudBench and Matrix directories is given by the stand's clock in the HHMMSS format.
 
-| Пара | Режим | Прямой / Matrix | p99 other, мс | Fail open | Открытий breaker | Пропущено k6 | До пустой очереди, с |
+| Pair | Mode | Direct / Matrix | p99 other, ms | Fail open | Breaker openings | Dropped by k6 | Until the queue was empty, s |
 |---|---|---|---:|---:|---:|---:|---:|
-| 1 | HTTP | 180043 / 180423 | 2179 | 34,53 % | 7 | 2850 | 113 |
-| 1 | gRPC | 180920 / 181300 | 423 | 47,47 % | 11 | 134 | 117 |
-| 2 | gRPC | 181726 / 182102 | 415 | 46,65 % | 12 | 0 | 129 |
-| 2 | HTTP | 182539 / 182913 | 1991 | 34,06 % | 6 | 3312 | 88 |
-| 3 | HTTP | 183320 / 183658 | 967 | 44,82 % | 11 | 1575 | 126 |
-| 3 | gRPC | 184139 / 184519 | 431 | 47,78 % | 12 | 300 | 137 |
+| 1 | HTTP | 180043 / 180423 | 2179 | 34.53% | 7 | 2850 | 113 |
+| 1 | gRPC | 180920 / 181300 | 423 | 47.47% | 11 | 134 | 117 |
+| 2 | gRPC | 181726 / 182102 | 415 | 46.65% | 12 | 0 | 129 |
+| 2 | HTTP | 182539 / 182913 | 1991 | 34.06% | 6 | 3312 | 88 |
+| 3 | HTTP | 183320 / 183658 | 967 | 44.82% | 11 | 1575 | 126 |
+| 3 | gRPC | 184139 / 184519 | 431 | 47.78% | 12 | 300 | 137 |
 
-Все шесть проверок инвариантов прошли, все шесть прогонов нарушили пороги k6. Медиана p99 other снизилась с 1991 до 423 мс, но fail open вырос с 34,53 до 47,47 % созданных платежей (+12,94 п. п.), медиана HTTP 202 other с 35,9 до 48,4 %. Во всех HTTP-прогонах пропущено больше 1 % от 60 000 запланированных итераций. Фактические потоки различались.
+All six invariant checks passed, and all six runs violated the k6 thresholds. The median p99 of other fell from 1991 to 423 ms, but fail open rose from 34.53 to 47.47% of the created payments (+12.94 pp), and the median of HTTP 202 for other from 35.9 to 48.4%. All HTTP runs dropped more than 1% of the 60,000 planned iterations. The actual flows differed.
 
-В логах Payments.Api за полные запуски gRPC найдено 2444, 2684 и 2272 сообщения `Call failed` с `DeadlineExceeded`, включая время вне измерения. CPU антифрода в окне во всех трёх случаях 0,02 ядра. Когда breaker открыт, сага может быстро завершить запрос без обращения к Python. Низкий p99 не доказывает ускорения проверки. Для проверки гипотезы нужны фактические RPC по процессам Python, трассы и счётчики исходных и фоновых решений. Проверить распределение долгоживущих HTTP/2-соединений и повторить с запасом CPU. До этого сохраняем HTTP. Оба режима на этом профиле требуют доработки.
+In the Payments.Api logs for the full gRPC runs there are 2444, 2684 and 2272 `Call failed` messages with `DeadlineExceeded`, including the time outside the measurement. The antifraud's CPU in the window was 0.02 of a core in all three cases. When the breaker is open, the saga can finish a request quickly without calling Python. A low p99 does not prove that the check became faster. Testing the hypothesis takes the actual RPCs by Python process, traces, and counters of the original and background decisions. Check how long-lived HTTP/2 connections are distributed and repeat with a CPU reserve. Until then we keep HTTP. On this profile both modes need more work.
 
-## Методика сравнения
+## Comparison method
 
-| Серия | Нагрузка | Что сравнить |
+| Series | Load | What to compare |
 |---|---|---|
-| Антифрод отдельно | k6 → антифрод → Redis. Ступени 300, 600 и 1000 проверок/с | Число решений allow и deny в секунду, p95 и p99 успешных проверок, доли ошибок и перегрузки, CPU антифрода, Redis и k6. Отдельно проверить цель этапа 4 — p99 ≤ 20 мс при 1000 проверок/с |
-| Платёж целиком | k6 → `POST /payments`, прогон 3 матрицы с горячим продавцом и реальным антифродом | Доля своевременных решений, p95 и p99 платежей по группам hot и other, CPU Payments.Api и антифрода, таймауты, повторы, открытия breaker, fail open, HTTP 202, очередь восстановления |
+| The antifraud separately | k6 → antifraud → Redis. Steps of 300, 600 and 1000 checks/s | The number of allow and deny decisions per second, p95 and p99 of successful checks, the shares of errors and overload, the CPU of the antifraud, Redis and k6. Check separately the stage 4 target of p99 ≤ 20 ms at 1000 checks/s |
+| The payment as a whole | k6 → `POST /payments`, run 3 of the matrix with a hot merchant and the real antifraud | The share of timely decisions, p95 and p99 of payments for the hot and other groups, the CPU of Payments.Api and the antifraud, timeouts, retries, breaker openings, fail open, HTTP 202, the recovery queue |
 
-Своевременное решение — `allow` или `deny`, полученное сагой при исходном запросе. Знаменатель — все проверки саги на пути `request`, включая `unknown` при открытом breaker. Один платёж с повтором считаем один раз. Решения фонового восстановления учитываем отдельно. Быстрый fail open может улучшить p99 платежей при падении доли проверенных платежей.
+A timely decision is an `allow` or `deny` that the saga received during the original request. The denominator is all the saga's checks on the `request` path, including `unknown` with an open breaker. A payment with a retry is counted once. Decisions of background recovery are counted separately. A quick fail open can improve the p99 of payments while the share of checked payments falls.
 
-- Сравнивать на одном коммите в Release с выборкой трейсов 1 %, приоритетом Docker Normal и открытой моделью нагрузки. Зафиксировать число процессов, ресурсы, параметры Redis, лимит одновременных проверок, таймауты, повторы, профиль продавцов и суммы. Для обоих режимов использовать одинаковые прогрев и длительность.
-- Чередовать порядок HTTP и gRPC, минимум три повтора каждого варианта на ступень. Перед каждым прогоном сбрасывать тестовые данные антифрода в выделенной базе Redis, для матрицы использовать `--fresh`. Повторное использование сохранённых решений между сериями исказит цену проверки.
-- При доле пропущенных итераций выше 1 % исключить прогон из итоговой медианы и показать его отдельно. В матрице учитывать ожидаемые 429 отдельно. После нагрузки дождаться завершения восстановления, опустошения outbox и нулевого lag Ledger, проверить `/invariants` → `ok: true`.
-- Опубликовать дату, SHA, характеристики стенда, точные команды для обоих режимов, показатели каждого повтора и медианы внутри серии. При нехватке CPU указать, на каких ступенях сравнение осталось открытым.
+- Compare on one commit in Release with 1% trace sampling, the Docker priority Normal and an open load model. Record the number of processes, the resources, the Redis parameters, the limit on concurrent checks, the timeouts, the retries, the merchant profile and the amounts. Use the same warm-up and duration for both modes.
+- Alternate the order of HTTP and gRPC, with at least three repeats of each variant per step. Before every run reset the antifraud's test data in a dedicated Redis database; for the matrix use `--fresh`. Reusing saved decisions between series would distort the price of a check.
+- If the share of dropped iterations is above 1%, exclude the run from the final median and show it separately. In the matrix count the expected 429s separately. After the load wait until recovery finishes, the outbox is empty and the Ledger lag is zero, and check `/invariants` → `ok: true`.
+- Publish the date, the SHA, the characteristics of the stand, the exact commands for both modes, the figures of every repeat and the medians within a series. If the CPU was not enough, say at which steps the comparison remained open.
 
-# Этап 5: цена события итогового статуса
+# Stage 5: the price of the final status event
 
-Первая задача этапа 5 — событие на каждый итоговый статус платежа, для истории платежей и потом для вебхуков. Событие пишется в outbox той же командой, что меняет статус, как `PaymentCaptured` для журнала. Вопрос замера: сколько стоят лишние строки outbox. План этапа заранее записал правило: если в прогонах 1 и 4 матрицы возраст outbox или p99 выходят за пороги этапа 3, вместо одной темы на все итоги остаётся запасной вариант.
+The first task of stage 5 is an event for every final status of a payment, for the payment history and later for webhooks. The event is written to the outbox by the same command that changes the status, like `PaymentCaptured` for the journal. The question of the measurement: how much the extra outbox rows cost. The stage plan wrote down the rule in advance: if in runs 1 and 4 of the matrix the outbox age or p99 goes beyond the stage 3 thresholds, the fallback option replaces one topic for all outcomes.
 
-## Коротко
+## In short
 
-- **Одна тема на все итоги не выдержала.** У каждого проведённого платежа стало две строки outbox: `PaymentCaptured` для журнала и `PaymentFinalized` для истории. Под нагрузкой relay не успевал за удвоенным числом строк: outbox рос всю нагрузку, самая старая строка ждала до минуты (медиана максимумов — 47 и 56 с против 2,4 и 2,9 с до правки, в той же серии условий).
-- **Запасной вариант вернул outbox к прежнему.** `PaymentFinalized` пишется только для `declined` и `voided`, проведённый платёж — по-прежнему одна строка `PaymentCaptured`, и история читает её тоже. Возраст outbox — 1,2 и 0,9 с против 0,8 с до правки, журнал догоняет за секунду. Так и сделано.
-- **p99 приёма платежей в пределах разброса повторов**, но по медиане выше: 582 и 783 мс против 546 и 629. Разброс в каждой серии шире разницы (477–596 и 466–989 мс в прогоне 1), поэтому разница в коде не доказана; при повторе этапа — проверить ещё одной парой серий.
-- **Пороги этапа 3 по p99 и `dropped_iterations` на ноутбуке не проходят и без правки,** 3 из 3 в обеих сериях. Поэтому решал возраст outbox: p99 по этому правилу ни «до», ни «после» не различает.
+- **One topic for all outcomes did not hold up.** Every captured payment got two outbox rows: `PaymentCaptured` for the journal and `PaymentFinalized` for the history. Under load the relay could not keep up with twice the number of rows: the outbox grew throughout the load, and the oldest row waited for up to a minute (the median of the maximums is 47 and 56 s against 2.4 and 2.9 s before the change, in a series under the same conditions).
+- **The fallback option brought the outbox back to where it was.** `PaymentFinalized` is written only for `declined` and `voided`; a captured payment is still one `PaymentCaptured` row, and the history reads it too. The outbox age is 1.2 and 0.9 s against 0.8 s before the change, and the journal catches up within a second. This is how it was done.
+- **The p99 of payment intake is within the spread of the repeats** but higher by the median: 582 and 783 ms against 546 and 629. The spread within each series is wider than the difference (477–596 and 466–989 ms in run 1), so a difference in the code is not proven; when the stage is repeated, check it with one more pair of series.
+- **On the laptop the stage 3 thresholds for p99 and `dropped_iterations` do not pass even without the change,** 3 out of 3 in both series. That is why the outbox age decided: by this rule p99 does not distinguish "before" from "after".
 
-## Стенд и методика
+## Stand and method
 
 | | |
 |---|---|
-| Матрица | `--runs 1,4 --repeats 3 --fresh`: 1000 и 1500 платежей в секунду без горячего продавца, лимитер включён, по 120 с, прогрев 60 с; `FakeAntifraud` разрешает всё |
-| «До» | коммит `731e0f0`, отдельная рабочая копия (`git worktree`); 24.11 в 20:56 |
-| Запасной вариант | `ffa1c75` и незакоммиченная правка запасного варианта; 24.11 в 21:11 |
-| Одна тема | `ffa1c75`; 24.11 в 02:30, сразу после своего «до» в 02:15 |
-| Условия | Обе вечерние серии — с остановленным k3d. Ночные — с неизвестно, работал ли k3d; поэтому одна тема сравнивается только со своим «до», снятым в тех же условиях подряд |
+| Matrix | `--runs 1,4 --repeats 3 --fresh`: 1000 and 1500 payments per second without a hot merchant, the limiter on, 120 s each, a warm-up of 60 s; `FakeAntifraud` allows everything |
+| "Before" | commit `731e0f0`, a separate working copy (`git worktree`); 24 Nov at 20:56 |
+| The fallback option | `ffa1c75` and the uncommitted change with the fallback option; 24 Nov at 21:11 |
+| One topic | `ffa1c75`; 24 Nov at 02:30, right after its own "before" at 02:15 |
+| Conditions | Both evening series were run with k3d stopped. For the night ones it is unknown whether k3d was running; so one topic is compared only with its own "before", taken right before it in the same conditions |
 
-Отчёт «до» вечерней серии пропал вместе с рабочей копией: `git worktree remove` удалил и игнорируемую `load/reports`. Его числа ниже — из вывода матрицы в консоли, по повторам. Остальные отчёты лежат в `load/reports/matrix-20261124-021500`, `-023000` и `-211100`.
+The report of the evening "before" series was lost together with the working copy: `git worktree remove` also deleted the ignored `load/reports`. Its numbers below are from the matrix output in the console, by repeat. The other reports are in `load/reports/matrix-20261124-021500`, `-023000` and `-211100`.
 
-## Одна тема на все итоги
+## One topic for all outcomes
 
-| | До | Одна тема |
+| | Before | One topic |
 |---|---|---|
-| Возраст outbox, макс., медиана повторов, прогон 1 / 4 | 2,4 / 2,9 с | 46,7 / 55,7 с |
-| Догнал после нагрузки | ≤ 1 с | 11 / 13 с |
-| p99 у остальных продавцов, прогон 1 / 4 | 1278 / 1285 мс | 1470 / 1290 мс |
-| Не отправлено, прогон 1 / 4 | 23 / 51 % | 29 / 51 % |
+| Outbox age, max, median of the repeats, run 1 / 4 | 2.4 / 2.9 s | 46.7 / 55.7 s |
+| Caught up after the load | ≤ 1 s | 11 / 13 s |
+| p99 of the other merchants, run 1 / 4 | 1278 / 1285 ms | 1470 / 1290 ms |
+| Not sent, run 1 / 4 | 23 / 51% | 29 / 51% |
 | `/invariants` | ok | ok |
 
-Ночью стенд был медленнее вечернего вдвое (p99 1,3 с против 0,5–0,6), но обе ночные серии сняты подряд в одних условиях. Outbox рос на ~800 строк в секунду всю нагрузку: платежей проходило около 750 в секунду, строк outbox — вдвое больше, и relay под нагрузкой их не вытягивал. После нагрузки он разбирал 90 тысяч строк за 11–17 с: сам по себе он быстрый, но во время нагрузки процессор и Postgres заняты приёмом платежей.
+At night the stand was twice as slow as in the evening (p99 1.3 s against 0.5–0.6), but both night series were taken one after the other in the same conditions. The outbox grew by ~800 rows per second throughout the load: about 750 payments per second went through, with twice as many outbox rows, and under load the relay could not drain them. After the load it worked through 90,000 rows in 11–17 s: by itself it is fast, but during the load the processor and Postgres are busy with payment intake.
 
-## Запасной вариант
+## The fallback option
 
-| Повтор | p99 other, мс: до / после | Не отправлено: до / после | Outbox, макс., с: до / после | Догнал, с |
+| Repeat | p99 other, ms: before / after | Not sent: before / after | Outbox, max, s: before / after | Caught up, s |
 |---|---|---|---|---|
-| 1a | 596 / 466 | 2,1 / 1,1 % | 0,8 / 0,9 | ≤ 1 / ≤ 1 |
-| 1b | 477 / 582 | 1,7 / 1,6 % | 0,6 / 1,2 | ≤ 1 / ≤ 1 |
-| 1c | 546 / 989 | 1,7 / 10 % | 0,8 / 1,5 | ≤ 1 / ≤ 1 |
-| 4a | 629 / 626 | 30 / 31 % | 0,8 / 0,8 | ≤ 1 / ≤ 1 |
-| 4b | 612 / 824 | 28 / 35 % | 0,8 / 1,1 | ≤ 1 / ≤ 1 |
-| 4c | 787 / 783 | 32 / 36 % | 0,8 / 0,9 | ≤ 1 / ≤ 1 |
-| **Медиана, прогон 1 / 4** | **546 / 629 → 582 / 783** | | **0,8 / 0,8 → 1,2 / 0,9** | |
+| 1a | 596 / 466 | 2.1 / 1.1% | 0.8 / 0.9 | ≤ 1 / ≤ 1 |
+| 1b | 477 / 582 | 1.7 / 1.6% | 0.6 / 1.2 | ≤ 1 / ≤ 1 |
+| 1c | 546 / 989 | 1.7 / 10% | 0.8 / 1.5 | ≤ 1 / ≤ 1 |
+| 4a | 629 / 626 | 30 / 31% | 0.8 / 0.8 | ≤ 1 / ≤ 1 |
+| 4b | 612 / 824 | 28 / 35% | 0.8 / 1.1 | ≤ 1 / ≤ 1 |
+| 4c | 787 / 783 | 32 / 36% | 0.8 / 0.9 | ≤ 1 / ≤ 1 |
+| **Median, run 1 / 4** | **546 / 629 → 582 / 783** | | **0.8 / 0.8 → 1.2 / 0.9** | |
 
-`/invariants` — ok во всех 12 повторах. HOT-обновлений 93–97 % в обеих сериях.
+`/invariants` is ok in all 12 repeats. HOT updates are 93–97% in both series.
 
-В повторе 4c «после» k6 получил 4 751 отказ в соединении (`connectex: actively refused`, 4,1 % запросов) — все в первые 27 секунд повтора, дальше ни одного. Это отказ на уровне TCP, до приложения: Payments.Api в это время работал, outbox двигался. Связи с правкой не видно, причина не исследована; в остальных 11 повторах вечера отказов нет.
+In repeat 4c "after" k6 got 4,751 connection refusals (`connectex: actively refused`, 4.1% of the requests), all in the first 27 seconds of the repeat and none after that. This is a refusal at the TCP level, before the application: Payments.Api was working at the time, and the outbox was moving. No connection with the change is visible, and the cause was not investigated; the other 11 repeats of the evening have no refusals.
 
-## Что из этого следует
+## What follows from this
 
-- **Удвоить outbox — не бесплатно даже на быстром relay.** Цена строки outbox — не только запись в Postgres, но и место в очереди единственного relay, а его пропускная способность под нагрузкой — около 750 строк в секунду на этом ноутбуке. Событие для каждого проведённого платежа съедает весь запас.
-- **История и вебхуки читают две темы.** `payments.captured` для проведённых, `payments.finalized` для отклонённых и отменённых; события у одного платежа одно. Это цена, заплаченная за outbox, и она записана в контракте (`src/Contracts/PaymentFinalized.cs`).
-- **Событие собирает SQL из записанной строки,** и у `PaymentCaptured` тоже: `createdAt` и время итогового статуса в событии — те же, что в базе, до микросекунды. Иначе история разошлась бы со списком из PostgreSQL на границах страниц.
+- **Doubling the outbox is not free even with a fast relay.** The price of an outbox row is not only the write to Postgres but also a place in the queue of the single relay, whose throughput under load is about 750 rows per second on this laptop. An event for every captured payment eats up the whole reserve.
+- **The history and the webhooks read two topics.** `payments.captured` for captured payments, `payments.finalized` for declined and cancelled ones; each payment has one event. This is the price paid for the outbox, and it is written down in the contract (`src/Contracts/PaymentFinalized.cs`).
+- **SQL builds the event from the written row,** for `PaymentCaptured` too: `createdAt` and the time of the final status in the event are the same as in the database, to the microsecond. Otherwise the history would differ from the PostgreSQL list at page boundaries.
 
-## Ограничения
+## Limitations
 
-- По три повтора на серию; разница p99 меньше разброса повторов.
-- Отчёт вечернего «до» восстановлен из вывода консоли: в нём нет `backlog.csv` и графиков k6.
-- Отказы соединения в 4c не исследованы.
+- Three repeats per series; the difference in p99 is smaller than the spread of the repeats.
+- The report of the evening "before" was restored from the console output: it has no `backlog.csv` and no k6 charts.
+- The connection refusals in 4c were not investigated.
 
-## Как воспроизвести
+## How to reproduce
 
 ```powershell
 k3d cluster stop highload
 git worktree add ..\Highload-before 731e0f0
 cd ..\Highload-before
 dotnet run --project load\Matrix -c Release -- --runs 1,4 --repeats 3 --fresh
-# отчёт скопировать из ..\Highload-before\load\reports до удаления рабочей копии
+# copy the report from ..\Highload-before\load\reports before removing the working copy
 cd ..\Highload
 git worktree remove ..\Highload-before
 dotnet run --project load\Matrix -c Release -- --runs 1,4 --repeats 3 --fresh
 ```
 
-## Диагностика телеметрии и таймаутов антифрода — 13 декабря 2026 года
+## Diagnostics of telemetry and antifraud timeouts, 13 December 2026
 
-На учебном k3d-стенде выполнен один диагностический прогон HTTP-пути через `load/history-comparison.js`: 60 с, 25 POST/с, 10 чтений истории/с; сумма каждого тестового платежа — 100 ₽. Использованы Payments API `903b9785dd93`, антифрод `2cf7186b8763`, две реплики антифрода. Генератор и стенд делили ресурсы ноутбука. Для каждого POST включены генерация `traceparent` и запись идентификатора трассы; это дополнительная нагрузка, поэтому данный прогон не является оценкой предела производительности. HPA увеличил число реплик Payments API с 2 до 4 во время прогона.
+One diagnostic run of the HTTP path was done on the learning k3d stand through `load/history-comparison.js`: 60 s, 25 POST/s, 10 history reads/s; the amount of every test payment is ₽100. Payments API `903b9785dd93`, antifraud `2cf7186b8763` and two antifraud replicas were used. The generator and the stand shared the laptop's resources. For every POST, generating a `traceparent` and recording the trace identifier were turned on; this is additional load, so this run is not an estimate of the performance limit. HPA raised the number of Payments API replicas from 2 to 4 during the run.
 
-k6 завершил 2 077 запросов с успешными HTTP-проверками и 25 пропущенными итерациями; критерий отсутствия пропусков нарушен. p99 POST по k6 — 3,37 с. Успешный ответ создания сам по себе не доказывает получение решения антифрода: сумма меньше 500 ₽ допускает fail open.
+k6 completed 2,077 requests with successful HTTP checks and 25 dropped iterations; the criterion of no drops was violated. The p99 of POST by k6 is 3.37 s. A successful response to the creation does not by itself prove that a decision of the antifraud was received: an amount below ₽500 allows fail open.
 
-По запросам Prometheus `increase` в окне 100 секунд, завершившемся через 25 секунд после конца k6, ориентировочно получено: 614 успешных входящих проверок и 461 ответ 503 антифрода, около 394 ошибок с причиной `redis`, а также ошибки `overloaded`; у Payments API — около 329 решений `allow` и 1 303 исхода `unknown` на исходном запросе, примерно столько же fail open. HTTP-инструментация клиента Payments API зафиксировала оценочно 616 `TaskCanceledException` при обращении к антифроду и 36 ответов 503. Это разные стадии и единицы учёта: попытки включают повторы, окна и задержки экспорта различаются, счётчики не следует складывать или сопоставлять как точные количества одних платежей. Экстраполяция `increase`, новые серии после масштабирования и выход окна за пределы нагрузки дополнительно ограничивают точность.
+By Prometheus `increase` queries in a 100-second window that ended 25 seconds after the end of k6, the approximate results are: 614 successful incoming checks and 461 responses of 503 from the antifraud, about 394 errors with the reason `redis`, and also `overloaded` errors; for Payments API, about 329 `allow` decisions and 1,303 `unknown` outcomes on the original request, with about as many fail open. The HTTP instrumentation of the Payments API client recorded an estimated 616 `TaskCanceledException` on calls to the antifraud and 36 responses of 503. These are different stages and units of account: attempts include retries, the windows and export delays differ, and the counters must not be added up or matched as exact counts of the same payments. The extrapolation of `increase`, new series after scaling, and the window extending beyond the load limit the precision further.
 
-Метка `redis` означает пойманный `RedisError`; она объединяет таймауты и ошибки соединения и не устанавливает конкретную причину. Измерение CPU по контейнерам за минутное окно не показывает ожидания, кратковременные пики или загрузку k6. Известно, что антифрод и Redis испытывали ошибки в этом прогоне, но нельзя утверждать, что именно Redis вызвал все отмены клиентских запросов. Гистограмма антифрода охватывает обработанные вызовы с разными исходами и не включает время до входа в обработчик; по ней нельзя определить клиентское ожидание каждого запроса.
+The label `redis` means a caught `RedisError`; it combines timeouts and connection errors and does not establish the specific cause. Measuring CPU by container over a one-minute window does not show waiting, short peaks or the load of k6. It is known that the antifraud and Redis had errors in this run, but it cannot be claimed that Redis was what caused all the cancellations of client requests. The antifraud's histogram covers handled calls with different outcomes and does not include the time before the handler is entered; it cannot be used to determine the client's wait for each request.
 
-Панель Aspire отвечала по HTTP, однако встроенный браузер вновь не запустился. Поэтому наличие сквозной трассы Payments API → антифрод → Redis для сохранённого `traceId` не подтверждено. Следующий шаг — открыть панель в доступном браузере, найти сохранённые `traceId`, проверить дочерние спаны и отдельно различить таймауты Redis и ошибки соединения, после чего повторить контролируемый прогон без пропусков и с учётом масштабирования. Глобальные сетевые политики и настройки сервисов не менялись; тестовые платежи остались на стенде. Сырые результаты, метрики и журналы находятся локально в исключённом из Git `load/reports/antifraud-otel-20261213/`.
+The Aspire dashboard responded over HTTP, but the built-in browser again did not start. So the presence of an end-to-end trace Payments API → antifraud → Redis for the saved `traceId` was not confirmed. The next step is to open the dashboard in an available browser, find the saved `traceId` values, check the child spans and separately tell Redis timeouts from connection errors, and then repeat a controlled run without drops and with scaling taken into account. Global network policies and service settings were not changed; the test payments remained on the stand. The raw results, metrics and logs are kept locally in `load/reports/antifraud-otel-20261213/`, which is excluded from Git.
 
-### Повторная диагностика Redis и сохранённых трасс
+### Repeated diagnostics of Redis and the saved traces
 
-Позднее панель Aspire открыли в локальном автоматизированном браузере. Два выбранных `traceId` из предыдущего прогона и `721c6a77654d4a5392747b176a883b90` из отдельной проверки в панели не найдены. Новый тестовый платёж `01a26fe5-236b-77ac-be85-c831b9f05bdf` с явно включённой трассировкой `fbe72306fccc42cfb22b437ce2bb11af` завершился как `captured`, но его трасса также не найдена после ожидания экспорта. В журнале OTEL Collector во время исходного прогона были ответы partial success с `dropped_spans`, а в журнале dashboard — ошибки `Duplicate span id` при добавлении span. Это подтверждает потерю части телеметрии и проблему приёма span, но не доказывает, что именно она объясняет отсутствие каждого искомого trace ID. Полные логи антифрода и Payments API дополнительно собраны с `--tail=-1`: первоначальная выборка по selector без явного `--tail` содержала только последние строки pod.
+Later the Aspire dashboard was opened in a local automated browser. Two selected `traceId` values from the previous run and `721c6a77654d4a5392747b176a883b90` from a separate check were not found in the dashboard. A new test payment `01a26fe5-236b-77ac-be85-c831b9f05bdf` with explicitly enabled tracing `fbe72306fccc42cfb22b437ce2bb11af` ended as `captured`, but its trace was not found either after waiting for the export. The OTEL Collector log during the original run had partial success responses with `dropped_spans`, and the dashboard log had `Duplicate span id` errors when adding a span. This confirms that part of the telemetry was lost and that there is a problem with accepting spans, but it does not prove that this is what explains the absence of every trace ID searched for. The full logs of the antifraud and Payments API were additionally collected with `--tail=-1`: the first sample, taken by a selector without an explicit `--tail`, contained only the last lines of the pods.
 
-Для воспроизведения ошибок использован отдельный Python-процесс внутри `antifraud-7b7c68f754-k5mdl`, с теми же `Settings.from_env()` и `connect_redis`, что и приложение. Он выполнял только чтение несуществующего ключа, 25 GET/с в течение 40 с; параллельно k6 в течение 30 с подавал 25 POST/с и 10 чтений истории/с. Это дополнительная нагрузка и отдельный процесс со своим пулом соединений, а не журнал исключений самого обработчика. Из 1 000 проверок Redis 995 успешны и 5 завершились `redis.exceptions.TimeoutError`: три при чтении ответа от `redis-0.redis.highload.svc.cluster.local:6379`, две при подключении. Настроенный таймаут операций и подключения — 40 мс; измеренная продолжительность этих пяти проверок — 43–123 мс, что включает задержки планирования и обработку. `redis-0` при последующей проверке сообщал роль master и две реплики. k6 выполнил 1 052 запроса без ошибок проверок и пропущенных итераций, p99 POST — 702 мс.
+To reproduce the errors, a separate Python process was used inside `antifraud-7b7c68f754-k5mdl`, with the same `Settings.from_env()` and `connect_redis` as the application. It only read a nonexistent key, 25 GET/s for 40 s; in parallel k6 sent 25 POST/s and 10 history reads/s for 30 s. This is an additional load and a separate process with its own connection pool, not an exception log of the handler itself. Of 1,000 Redis checks 995 succeeded and 5 ended with `redis.exceptions.TimeoutError`: three while reading a response from `redis-0.redis.highload.svc.cluster.local:6379`, two while connecting. The configured timeout of operations and of connecting is 40 ms; the measured duration of these five checks is 43–123 ms, which includes scheduling delays and processing. When checked afterwards, `redis-0` reported the master role and two replicas. k6 made 1,052 requests without check errors or dropped iterations, and the p99 of POST is 702 ms.
 
-Таким образом, при повторной нагрузке подтверждены таймауты чтения Redis и установления соединения. По этому эксперименту нельзя установить, что это были причины каждого `RedisError` исходного прогона, или определить, вызвана задержка сервером Redis, сетью, загрузкой клиента или планированием на ноутбуке. Исходный обработчик объединяет подклассы RedisError в одну метку и не записывает тип исключения. Для точной классификации ошибок самого антифрода следует добавить ограниченную по кардинальности диагностику типа ошибки и операции, проверить её тестами и повторить прогон; отдельно разобрать отклонение span панелью и подтвердить полную трассу. Тестовые платежи и файлы прогона оставлены на стенде.
+So the repeated load confirmed timeouts both in reading from Redis and in establishing a connection. This experiment cannot establish that these were the causes of every `RedisError` of the original run, nor determine whether the delay comes from the Redis server, the network, the load on the client or scheduling on the laptop. The original handler merges the RedisError subclasses into one label and does not record the exception type. To classify the antifraud's own errors precisely, add diagnostics of the error type and operation with bounded cardinality, cover it with tests and repeat the run; separately, look into the dashboard rejecting spans and confirm a complete trace. The test payments and the files of the run were left on the stand.
 
-## Проверка метрик ошибок Redis под нагрузкой — 13 декабря 2026 года
+## Checking the Redis error metrics under load, 13 December 2026
 
-После успешного Backend CI развёрнут образ антифрода `767510a1ef3a`, обе реплики были готовы, Argo CD — Synced/Healthy. На k3d выполнены два диагностических прогона по 60 секунд через `load/history-comparison.js`, с чтением истории и созданием платежей по 100 ₽. k6 и сервисы работали на одном ноутбуке. Во время первого прогона доступные реплики Payments API менялись с 2 до 4, во втором пятиисекундные выборки показывали 2; реплик антифрода было 2. Перед серией создан один прогревочный платёж. Сырые результаты находятся в исключённых из Git каталогах `load/reports/antifraud-redis-metrics-20261213/` и `load/reports/antifraud-redis-control-20261213/`.
+After a successful Backend CI the antifraud image `767510a1ef3a` was deployed, both replicas were ready, and Argo CD was Synced/Healthy. Two diagnostic runs of 60 seconds each were done on k3d through `load/history-comparison.js`, reading the history and creating payments of ₽100. k6 and the services ran on one laptop. During the first run the available Payments API replicas changed from 2 to 4; in the second, five-second samples showed 2; there were 2 antifraud replicas. One warm-up payment was created before the series. The raw results are in the directories `load/reports/antifraud-redis-metrics-20261213/` and `load/reports/antifraud-redis-control-20261213/`, excluded from Git.
 
-| Профиль, POST/с и чтений/с | Запросы / успешные HTTP-проверки | Пропущенные итерации | p99 POST |
+| Profile, POST/s and reads/s | Requests / successful HTTP checks | Dropped iterations | p99 POST |
 |---|---:|---:|---:|
-| 25 / 10 | 2080 / 2080 | 22 | 2,76 с |
-| 10 / 5 | 885 / 885 | 16 | 6,49 с |
+| 25 / 10 | 2080 / 2080 | 22 | 2.76 s |
+| 10 / 5 | 885 / 885 | 16 | 6.49 s |
 
-Оба запуска нарушили требование отсутствия пропусков. Успешный ответ POST не доказывает проверку антифродом: платежи меньше 500 ₽ допускают fail open. Результаты не являются сопоставимым тестом производительности: профили различались, число реплик в первом менялось, а ноутбук и периоды до и после нагрузки влияли на метрики.
+Both runs violated the requirement of no drops. A successful POST response does not prove that the antifraud checked the payment: payments below ₽500 allow fail open. The results are not a comparable performance test: the profiles differed, the number of replicas changed in the first one, and the laptop and the periods before and after the load affected the metrics.
 
-Перед первым запуском серии `antifraud_redis_errors_total` в Prometheus отсутствовали. В последующей выборке абсолютные счётчики двух pod показывали 46 таймаутов на `decision_get`, 9 на `velocity` и 4 на `decision_set`; все — HTTP. При этом `increase` для этих новых серий показал нули: ошибки попали в первое экспортированное значение и предшествующей нулевой точки не было. Поэтому значения нельзя считать точным числом событий строго во время минуты нагрузки. Отсутствие серии при первой выборке не гарантирует отсутствие событий, ещё не экспортированных к тому моменту.
+Before the first run the `antifraud_redis_errors_total` series did not exist in Prometheus. In a later sample the absolute counters of the two pods showed 46 timeouts on `decision_get`, 9 on `velocity` and 4 on `decision_set`; all of them HTTP. At the same time `increase` showed zeros for these new series: the errors got into the first exported value, and there was no preceding zero point. So the values cannot be considered an exact number of events strictly within the minute of the load. The absence of a series in the first sample does not guarantee that there were no events not yet exported by that moment.
 
-Перед вторым запуском эти счётчики уже существовали; между исходной и итоговой выборками они увеличились на 113 для `decision_get`, 17 для `velocity` и 9 для `decision_set`, все с типом `timeout`. Появилась новая серия `connection` для `decision_get` со значением 1. Выборки охватывают и время ожидания экспорта после нагрузки, а первая точка новой серии может содержать предыдущие события. Следовательно, эти разности не являются точными количествами ошибок только внутри прогона. `timeout` объединяет таймаут чтения и подключения; `operation` обозначает этап проверки, а не фазу сети.
+Before the second run these counters already existed; between the initial and the final samples they grew by 113 for `decision_get`, 17 for `velocity` and 9 for `decision_set`, all of the type `timeout`. A new series `connection` for `decision_get` appeared with the value 1. The samples also cover the time of waiting for the export after the load, and the first point of a new series may contain earlier events. So these differences are not exact counts of errors within the run alone. `timeout` combines read and connection timeouts; `operation` denotes the step of the check, not a network phase.
 
-Оценка `increase` клиентской метрики за 200-секундное окно второго прогона — около 214 отменённых HTTP-вызовов к антифроду и 37 ответов 503; метрика саги дала около 509 исходов `unknown` и fail open. Это разные единицы учёта, включая повторы и фоновую обработку; их нельзя складывать. По 13 выборкам во втором прогоне средний CPU каждого pod Redis составлял примерно 0,16–0,17 ядра, антифрода — 0,04 ядра; это скорость за минутное окно, не измерение сетевых задержек или кратких пиков. Эти наблюдения не устанавливают, где именно тратилось время.
+The `increase` estimate of the client metric over the 200-second window of the second run is about 214 cancelled HTTP calls to the antifraud and 37 responses of 503; the saga metric gave about 509 `unknown` outcomes with fail open. These are different units of account that include retries and background processing; they must not be added up. By 13 samples in the second run, the average CPU of each Redis pod was about 0.16–0.17 of a core and of the antifraud 0.04 of a core; this is a rate over a one-minute window, not a measurement of network delays or short peaks. These observations do not establish where exactly the time went.
 
-Новая метрика подтверждена на обоих pod и показывает, что преимущественно страдает чтение сохранённого решения. Однако по ней нельзя доказать, что причиной является Redis-сервер, сеть или планирование клиента; изменение таймаута или ресурсов без дополнительной диагностики не обосновано. Повтор после исправления остаётся открытым: сначала нужны данные по фазам подключения/чтения и состоянию Redis и хоста, а также исправление или обход потери трасс. Тестовые платежи остались на стенде.
+The new metric is confirmed on both pods and shows that what suffers most is reading a saved decision. But it cannot prove that the cause is the Redis server, the network or the client's scheduling; changing the timeout or the resources without further diagnostics is not justified. A repeat after the fix remains open: first, data is needed on the connect/read phases and on the state of Redis and the host, as well as a fix or a workaround for the loss of traces. The test payments remained on the stand.
 
-## Ступенчатое сравнение антифрода на ноутбуке
+## A stepwise comparison of the antifraud on the laptop
 
-Команда для PowerShell 7 из корня проекта на выделенном тестовом стенде с запущенным Docker Compose и остановленным k3d:
+The command for PowerShell 7 from the project root, on a dedicated test stand with Docker Compose running and k3d stopped:
 
 ```powershell
 .\load\compare-antifraud-ladder.ps1 -Fresh
 ```
 
-**Каждый запуск очищает тестовые данные.** Matrix сбрасывает данные платежей и проводок в PostgreSQL, топики платежей и группу ledger в Kafka, очищает БД антифрода в Redis. Не запускать параллельно с другими тестами. Подключить питание и сохранить один режим энергопотребления на всю серию.
+**Every run clears the test data.** Matrix resets the payment and posting data in PostgreSQL, the payment topics and the ledger group in Kafka, and clears the antifraud's DB in Redis. Do not run it in parallel with other tests. Plug in the power supply and keep one power mode for the whole series.
 
-Профиль 3, доля горячего продавца 90%, лимитер включён, четыре процесса Python, одна Payments.Api. Прогрев и измерение по 60 с. Таймауты Matrix 150/400 мс и параметры breaker сохранены. Для отдельного запуска Matrix параметр `--runs 3 --rate 300` меняет входной поток платежей. Часть отсекается лимитером до антифрода, поэтому RPC/с и платежи/с различаются.
+Profile 3, the hot merchant's share is 90%, the limiter is on, four Python processes, one Payments.Api. A warm-up and a measurement of 60 s each. The Matrix timeouts of 150/400 ms and the breaker parameters are kept. For a separate Matrix run, the parameters `--runs 3 --rate 300` change the incoming flow of payments. The limiter cuts part of it off before the antifraud, so RPC/s and payments/s differ.
 
-1. На 300 и 600 платежах/с выполняются три пары gRPC в порядке 1/4, 4/1, 1/4. Если на 600 проходит хотя бы один вариант, следующая ступень 800. Если проходит только 300, проверяем 450. Иначе спускаемся до 150.
-2. Рабочий критерий эксперимента для каждого повтора — не меньше 99% целевого темпа по k6 iterations.rate, ноль пропусков и превышений квоты, соблюдены пороги k6 и инварианты, не меньше 99% Allow/Deny среди Request без Recovery, fail open не выше 1% от Made. Это критерий отбора, а не изменение SLO. При неполной диагностике или нарушении инвариантов серия прерывается.
-3. На максимальной прошедшей ступени выбирается вариант, выдержавший все три повтора. При равенстве берём один канал как более простой. Если нет подходящего варианта, сравнение с HTTP откладывается. Иначе на тех же трёх ступенях выполняются новые пары HTTP/gRPC с чередованием порядка. Всего 36 запусков, минимум 72 минуты без сборок и восстановления.
-4. В `load/reports/antifraud-ladder-*/` лежат results.csv по повторам и summary.csv с худшими значениями по группам. Сравнивать внутри одной фазы. В Report указан каталог Matrix с исходными данными. В run-3a-antifraud.json сохранены только полные секунды, pid=0 обозначает клиент. PeakHttp2 — максимум по секундным снимкам, WorkerCalls — вызовы по PID, MaxLagMs — максимальная задержка event loop. CPU контейнеров в ядрах, пустое значение означает отсутствие замера. Сопоставлять задержки, повторы и отклонения breaker с нагрузкой CPU, учитывая конкуренцию с k6 и .NET на том же ноутбуке. DeadlineExceeded сам по себе не показывает, сколько времени прошло до входа в Python. Для локализации нужны отдельные измерения клиентской очереди и начала обработки каждого RPC.
+1. At 300 and 600 payments/s three gRPC pairs are run in the order 1/4, 4/1, 1/4. If at least one variant passes at 600, the next step is 800. If only 300 passes, we check 450. Otherwise we go down to 150.
+2. The working criterion of the experiment for every repeat is at least 99% of the target rate by k6 iterations.rate, zero drops and quota violations, the k6 thresholds and the invariants met, at least 99% Allow/Deny among Request without Recovery, and fail open of at most 1% of Made. This is a selection criterion, not a change of the SLO. If the diagnostics are incomplete or the invariants are violated, the series is aborted.
+3. At the highest step passed, the variant that held in all three repeats is chosen. If they are equal, we take one channel as the simpler one. If there is no suitable variant, the comparison with HTTP is postponed. Otherwise new HTTP/gRPC pairs are run at the same three steps with alternating order. In total 36 runs, at least 72 minutes without builds and recovery.
+4. `load/reports/antifraud-ladder-*/` contains results.csv by repeat and summary.csv with the worst values by group. Compare within one phase. Report gives the Matrix directory with the source data. run-3a-antifraud.json keeps only full seconds; pid=0 denotes the client. PeakHttp2 is the maximum over per-second snapshots, WorkerCalls is the calls by PID, MaxLagMs is the maximum event loop delay. Container CPU is in cores; an empty value means there was no measurement. Match latencies, retries and breaker rejections with the CPU load, keeping in mind the competition with k6 and .NET on the same laptop. DeadlineExceeded by itself does not show how much time passed before Python was entered. Locating the delay takes separate measurements of the client queue and of the start of processing of each RPC.
 
-### Исходная серия 5 декабря 2026 года
+### The original series of 5 December 2026
 
-В шести отчётах Matrix на 1000 платежей/с все прогоны нарушили пороги k6, инварианты сохранились. Доля решений рассчитана по Request за полные секунды. Активным считается PID хотя бы с одним RPC.
+In the six Matrix reports at 1000 payments/s all runs violated the k6 thresholds, and the invariants held. The share of decisions is calculated from Request over full seconds. A PID with at least one RPC is considered active.
 
-| Пара | Каналы | Активные PID | Решения Request | DeadlineExceeded | Fail open | Пропуски k6 |
+| Pair | Channels | Active PIDs | Request decisions | DeadlineExceeded | Fail open | k6 drops |
 |---|---:|---:|---:|---:|---:|---:|
-| 1 | 1 | 1 | 1,57% | 1054 | 48,14% | 125 |
-| 1 | 4 | 3 | 23,46% | 4800 | 36,76% | 510 |
-| 2 | 4 | 2 | 6,17% | 1823 | 44,92% | 0 |
-| 2 | 1 | 1 | 1,72% | 1111 | 47,51% | 210 |
-| 3 | 1 | 1 | 1,76% | 1047 | 47,56% | 713 |
-| 3 | 4 | 4 | 15,08% | 2512 | 41,62% | 1251 |
+| 1 | 1 | 1 | 1.57% | 1054 | 48.14% | 125 |
+| 1 | 4 | 3 | 23.46% | 4800 | 36.76% | 510 |
+| 2 | 4 | 2 | 6.17% | 1823 | 44.92% | 0 |
+| 2 | 1 | 1 | 1.72% | 1111 | 47.51% | 210 |
+| 3 | 1 | 1 | 1.76% | 1047 | 47.56% | 713 |
+| 3 | 4 | 4 | 15.08% | 2512 | 41.62% | 1251 |
 
-Четыре канала увеличили долю своевременных решений во всех парах, но распределение по процессам менялось. Даже лучший результат 23,46% недостаточен. По перегруженной серии менять транспорт по умолчанию оснований нет. Результаты ступеней ниже 1000 платежей/с ещё не получены.
+Four channels increased the share of timely decisions in all pairs, but the distribution over processes varied. Even the best result, 23.46%, is not enough. An overloaded series gives no grounds to change the default transport. Results for steps below 1000 payments/s have not been obtained yet.
 
-## Этап 5: чтение истории из PostgreSQL и MongoDB
+## Stage 5: reading the history from PostgreSQL and MongoDB
 
-### Проверка восстановления истории на стенде
+### Checking the history backfill on the stand
 
-7 декабря 2026 года на локальном k3d-стенде выполнили разовое восстановление истории из PostgreSQL в MongoDB заданием `history-backfill-jrb29`. Образ History.Service — `76ceaaad7814`. Задание завершилось со статусом `Complete` за 108 секунд; журнал сообщает о 367 110 обработанных итоговых платежах. Это число обработанных записей, а не обязательно новых документов: восстановление также обновляет записи, уже присутствующие в MongoDB.
+On 7 December 2026 a one-time backfill of the history from PostgreSQL to MongoDB was done on the local k3d stand with the job `history-backfill-jrb29`. The History.Service image is `76ceaaad7814`. The job ended with the status `Complete` in 108 seconds; the log reports 367,110 processed final payments. This is the number of processed records, not necessarily of new documents: the backfill also updates records that are already in MongoDB.
 
-После восстановления сравнили ответы обоих API для продавца `879976543`: первые 100 платежей со статусом `captured` совпали по содержимому, порядку и курсору. В последующей выборке по 10 записей ответы также совпали и содержали платёж на 123 ₽ со статусом `captured`. Время его создания относительно завершения задания отдельно не подтверждено, поэтому эта проверка сама по себе не доказывает обработку события Kafka после восстановления. Полная сверка всех 367 110 платежей не выполнялась.
+After the backfill the responses of both APIs were compared for merchant `879976543`: the first 100 payments with the status `captured` matched in content, order and cursor. In a later sample of 10 records the responses also matched and contained a payment of ₽123 with the status `captured`. Its creation time relative to the end of the job was not confirmed separately, so this check does not by itself prove that a Kafka event was processed after the backfill. A full comparison of all 367,110 payments was not done.
 
-9 декабря 2026 года на том же учебном стенде отдельно проверили новую запись после backfill. Задание `history-backfill-jrb29` завершилось 6 декабря в 21:02:32 UTC (7 декабря по московскому времени); других заданий backfill при проверке в namespace не было. Через Payments API создан платёж `01a25a20-50f6-7934-a425-18ea393956a3` продавца `889945674` на 123 ₽, который банк отклонил. В 09:26:50 UTC оба API вернули его со статусом `declined`, одинаковыми суммой, валютой, временем создания и пустым следующим курсором. В API списков время создания — 09:26:37.080956 UTC, то есть позже завершения backfill; History.Service был готов. Для отклонённых платежей штатный источник History.Service — топик `payments.finalized`, поэтому наблюдение подтверждает появление новой записи в истории после восстановления и согласуется с обработкой события через Kafka. Смещение и отдельное сообщение Kafka при этой проверке не записывались, а другие возможные ручные запуски backfill вне сохранившихся заданий не проверялись. Тестовый платёж остался на стенде.
+On 9 December 2026 a new record after the backfill was checked separately on the same learning stand. The job `history-backfill-jrb29` ended on 6 December at 21:02:32 UTC (7 December Moscow time); there were no other backfill jobs in the namespace at the time of the check. A payment `01a25a20-50f6-7934-a425-18ea393956a3` of merchant `889945674` for ₽123 was created through Payments API, and the bank declined it. At 09:26:50 UTC both APIs returned it with the status `declined`, the same amount, currency and creation time, and an empty next cursor. In the list APIs the creation time is 09:26:37.080956 UTC, that is, later than the end of the backfill; History.Service was ready. For declined payments the regular source of History.Service is the topic `payments.finalized`, so the observation confirms that a new record appears in the history after the backfill and is consistent with the event being processed through Kafka. The offset and the individual Kafka message were not recorded in this check, and other possible manual backfill runs outside the jobs that remained were not checked. The test payment remained on the stand.
 
-При запуске в журнале появилось сообщение об отсутствующей библиотеке `libgssapi_krb5.so.2`; оно не помешало подключению и завершению задания. Повторное нагрузочное сравнение на машине с запасом ресурсов остаётся открытым: результаты локального стенда ниже заметно различаются между прогонами.
+At startup the log showed a message about the missing library `libgssapi_krb5.so.2`; it did not prevent the job from connecting and finishing. A repeated load comparison on a machine with spare resources remains open: the results of the local stand below differ noticeably between runs.
 
-### Полная сверка истории
+### Full reconciliation of the history
 
-Сверка по всем итоговым платежам делается режимом `--verify` History.Service ([history-service.md](history-service.md), раздел про сверку): один снимок PostgreSQL, проход PostgreSQL → MongoDB по полям и проход MongoDB → PostgreSQL, ожидание 30 секунд для строк без документа. Успех — код выхода 0 и строка `History verification: OK.`. Исполнение на стенде проверяет только то, что копия цела на момент запуска: оно не говорит о скорости чтения и ничего не доказывает о другой конфигурации.
+Reconciliation over all final payments is done by the `--verify` mode of History.Service ([history-service.md](history-service.md), the section on reconciliation): one PostgreSQL snapshot, a PostgreSQL → MongoDB pass by fields and a MongoDB → PostgreSQL pass, and a wait of 30 seconds for rows without a document. Success is exit code 0 and the line `History verification: OK.`. A run on the stand checks only that the copy is intact at the moment of the run: it says nothing about read speed and proves nothing about another configuration.
 
-9 декабря 2026 года задание `history-verify-csxhn` на локальном стенде выполнило сверку с 17:54:07 до 17:54:39 UTC, образ History.Service `81c15185dd50`. В снимке PostgreSQL найдено 380 797 итоговых платежей, в MongoDB — 380 797 документов; совпало 380 797, отсутствующих, отличающихся и лишних — 0. Ожидать догоняющие записи не понадобилось; документов после снимка не обнаружено. Нагрузочную серию и backfill одновременно со сверкой не запускали. Задание завершилось `Complete`, журнал сообщил `History verification: OK.`.
+On 9 December 2026 the job `history-verify-csxhn` on the local stand did the reconciliation from 17:54:07 to 17:54:39 UTC, with the History.Service image `81c15185dd50`. The PostgreSQL snapshot had 380,797 final payments and MongoDB 380,797 documents; 380,797 matched, with 0 missing, different and extra. There was no need to wait for records catching up; no documents newer than the snapshot were found. No load series or backfill was run at the same time as the reconciliation. The job ended as `Complete`, and the log reported `History verification: OK.`.
 
-Два предыдущих задания `history-verify-m7j8b` и `history-verify-j4sfq` завершились ошибкой подключения к `pg-rw`; расхождения данных они не проверили. Отдельный временный под с теми же сетевыми метками показал, что сразу после старта PostgreSQL ещё не отвечает, но через две секунды соединение доступно. В [манифест задания](../deploy/history-verify.yaml) добавлен init-контейнер с ограниченным ожиданием `pg_isready`; успешный запуск сначала увидел `no response`, затем `accepting connections`. Это соответствует задержке готовности сетевого пути при старте пода, но само по себе не определяет её точную причину. Повторно запускать всю сверку при обнаруженном расхождении задание по-прежнему не должно.
+Two earlier jobs, `history-verify-m7j8b` and `history-verify-j4sfq`, ended with an error connecting to `pg-rw`; they did not check for data differences. A separate temporary pod with the same network labels showed that right after the start PostgreSQL does not respond yet, but two seconds later a connection is available. An init container with a bounded `pg_isready` wait was added to the [job manifest](../deploy/history-verify.yaml); the successful run first saw `no response`, then `accepting connections`. This matches a delay in the readiness of the network path at pod start but does not by itself determine its exact cause. The job still must not rerun the whole reconciliation when a difference is found.
 
-После сверки через Payments API создан отдельный платёж `01a25bf3-17ba-773f-98af-93a2c92bf538` продавца `889945675` на 123 ₽: создан 9 декабря в 17:56:28 UTC, статус `captured`, комиссия 2,46 ₽. Такой же платёж найден в History API. Временный отдельный диагностический под прочитал соответствующее сообщение из `payments.captured`, партиция 0, смещение 39567; потребительская группа `history` подтвердила следующее смещение 39568. По коду History.Service смещение подтверждается после записи пачки в MongoDB. Платёж остался на стенде. Эта проверка подтверждает прохождение конкретного нового события после сверки, но не заменяет проверку всех сообщений Kafka.
+After the reconciliation a separate payment `01a25bf3-17ba-773f-98af-93a2c92bf538` of merchant `889945675` for ₽123 was created through Payments API: created on 9 December at 17:56:28 UTC, status `captured`, fee ₽2.46. The same payment was found in the History API. A separate temporary diagnostic pod read the corresponding message from `payments.captured`, partition 0, offset 39567; the consumer group `history` committed the next offset, 39568. By the History.Service code, the offset is committed after the batch is written to MongoDB. The payment remained on the stand. This check confirms that a specific new event got through after the reconciliation but does not replace a check of all Kafka messages.
 
-Автоматический тест останавливает сверку после создания снимка PostgreSQL, переводит платёж в итоговый статус и записывает его в MongoDB. Сверка учитывает документ как появившийся после снимка и не сообщает о лишней записи. Сценарий с одновременной рабочей нагрузкой на стенде отдельно не проверялся.
+An automated test pauses the reconciliation after the PostgreSQL snapshot is created, moves a payment to a final status and writes it to MongoDB. The reconciliation counts the document as one that appeared after the snapshot and does not report an extra record. The scenario with a simultaneous working load on the stand was not checked separately.
 
-6 декабря 2026 года на локальном стенде k3d сравнили два API через Traefik. Историю MongoDB заполнял History.Service из Kafka. PostgreSQL работал с тремя экземплярами CloudNativePG, MongoDB — с одним экземпляром. Это замер стенда на ноутбуке, его нельзя переносить на другую конфигурацию.
+On 6 December 2026 the two APIs were compared through Traefik on the local k3d stand. History.Service filled the MongoDB history from Kafka. PostgreSQL ran with three CloudNativePG instances, MongoDB with one instance. This is a measurement of a stand on a laptop and cannot be carried over to another configuration.
 
-Для продавца `879876543` создали платежи через API скриптом [history-seed.js](../load/history-seed.js) при 30 запросах/с в течение 60 с. Из 1800 запланированных запросов k6 отправил 1795, пять итераций пропустил, все отправленные получили 201 или 202. После завершения обработки в обеих базах было по 1795 итоговых платежей: 672 `captured`, 45 `declined`, 1078 `voided`. Перед измерением проверили совпадение 80-й страницы и её следующего курсора. Редкий статус `declined` составлял около 2,5% набора.
+Payments for merchant `879876543` were created through the API with the script [history-seed.js](../load/history-seed.js) at 30 requests/s for 60 s. Of the 1800 planned requests k6 sent 1795 and dropped five iterations; all the requests sent got 201 or 202. After the processing finished, both databases had 1795 final payments: 672 `captured`, 45 `declined`, 1078 `voided`. Before the measurement it was checked that page 80 and its next cursor matched. The rare status `declined` was about 2.5% of the set.
 
-[history-comparison.js](../load/history-comparison.js) выполнял 20 запросов чтения в секунду и одновременно 10 запросов создания платежей в секунду для других тестовых продавцов. Треть чтений запрашивала первую страницу, треть — 80-ю страницу по фиксированному курсору после 1580 записей, треть — первую страницу с фильтром `declined`. Размер страницы — 20. Провели четыре прогона по 45 с в порядке PostgreSQL, MongoDB, MongoDB, PostgreSQL, с паузой 15 с между ними. Данные для чтения между прогонами не меняли.
+[history-comparison.js](../load/history-comparison.js) made 20 read requests per second and at the same time 10 payment creation requests per second for other test merchants. A third of the reads asked for the first page, a third for page 80 by a fixed cursor after 1580 records, and a third for the first page with the `declined` filter. The page size is 20. Four runs of 45 s were done in the order PostgreSQL, MongoDB, MongoDB, PostgreSQL, with a pause of 15 s between them. The data being read did not change between runs.
 
-| Прогон, время МСК | Чтение | p99 первой страницы, мс | p99 80-й страницы, мс | p99 редкого статуса, мс | p99 POST /payments, мс | CPU PostgreSQL, ядер | Макс. lag истории, сообщений | Макс. p99 задержки записи в историю, мс |
+| Run, Moscow time | Reads | p99 of the first page, ms | p99 of page 80, ms | p99 of the rare status, ms | p99 POST /payments, ms | PostgreSQL CPU, cores | Max history lag, messages | Max p99 of the history write delay, ms |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| 1, 20:26:43–20:27:30 | PostgreSQL | 260,71 | 230,08 | 223,62 | 1248,91 | 0,535 | 2 | 2155 |
-| 2, 20:27:45–20:28:31 | MongoDB | 357,85 | 425,29 | 516,90 | 1721,88 | 0,519 | 1 | 2170 |
-| 3, 20:28:47–20:29:35 | MongoDB | 73,11 | 71,51 | 60,63 | 906,22 | 0,426 | 1 | 376 |
-| 4, 20:29:50–20:30:38 | PostgreSQL | 114,57 | 107,94 | 140,29 | 543,42 | 0,409 | 1 | 710 |
+| 1, 20:26:43–20:27:30 | PostgreSQL | 260.71 | 230.08 | 223.62 | 1248.91 | 0.535 | 2 | 2155 |
+| 2, 20:27:45–20:28:31 | MongoDB | 357.85 | 425.29 | 516.90 | 1721.88 | 0.519 | 1 | 2170 |
+| 3, 20:28:47–20:29:35 | MongoDB | 73.11 | 71.51 | 60.63 | 906.22 | 0.426 | 1 | 376 |
+| 4, 20:29:50–20:30:38 | PostgreSQL | 114.57 | 107.94 | 140.29 | 543.42 | 0.409 | 1 | 710 |
 
-p99 HTTP измерен k6 по времени ответа, без времени установки соединения. В каждом прогоне выполнено 1350–1352 запроса, ошибок проверок и пропущенных итераций не было; запись считалась принятой при 201 или 202. CPU — среднее выборок Prometheus каждые 5 с начиная с 20-й секунды прогона, сумма `rate(...[30s])` контейнеров PostgreSQL трёх экземпляров. Окно rate в начале выборки частично захватывает время до прогона. Lag — максимум суммы метрики потребителя истории по тем же выборкам, а p99 задержки записи — максимальная оценка по гистограмме за скользящие 30 с. Эта оценка приблизительна из-за границ бакетов и небольшого числа платежей, lag сообщает сам работающий History.Service.
+The HTTP p99 is measured by k6 by response time, without the time to establish a connection. Every run made 1350–1352 requests, with no check errors and no dropped iterations; a write was considered accepted on 201 or 202. CPU is the average of Prometheus samples every 5 s starting from second 20 of the run, the sum of `rate(...[30s])` of the PostgreSQL containers of the three instances. The rate window at the start of the sampling partly covers the time before the run. Lag is the maximum of the sum of the history consumer's metric over the same samples, and the p99 of the write delay is the maximum estimate from the histogram over a sliding 30 s. This estimate is approximate because of the bucket boundaries and the small number of payments; the lag is reported by the running History.Service itself.
 
-После серии lag истории составлял 0, проверка Ledger вернула `ok: true`, несбалансированных платежей и несоответствий счетов не было. Результаты каждого прогона k6 и временные окна сохранены локально в `load/reports/history-20261206-deep/`; каталог отчётов исключён из Git.
+After the series the history lag was 0, the Ledger check returned `ok: true`, and there were no unbalanced payments or account mismatches. The k6 results of every run and the time windows are saved locally in `load/reports/history-20261206-deep/`; the reports directory is excluded from Git.
 
-**Вывод.** В этих прогонах время ответа и p99 записи сильно различались между повторами. Разброс не позволяет надёжно определить преимущество одной базы или оценить предельную производительность. Проверена 80-я страница набора из 1795 платежей и фильтр с 45 совпадениями; для выводов о больших историях и редких статусах на больших таблицах нужны более крупный набор и дополнительные серии. Отдельная предварительная серия на 91 платеже дала те же ограничения и сохранена локально в `load/reports/history-20261206b/`.
+**Conclusion.** In these runs the response time and the write p99 differed strongly between repeats. The spread does not allow a reliable conclusion about the advantage of one database or an estimate of the performance limit. What was checked is page 80 of a set of 1795 payments and a filter with 45 matches; conclusions about large histories and rare statuses on large tables need a larger set and more series. A separate preliminary series on 91 payments gave the same limitations and is saved locally in `load/reports/history-20261206b/`.
 
-### Повтор на 9992 платежах одного продавца
+### A repeat on 9992 payments of one merchant
 
-6 декабря 2026 года выполнили более крупную серию на том же k3d-стенде. Данные Docker Desktop находились в `C:\Users\pc1\AppData\Local\Docker\wsl\disk\docker_data.vhdx`, свободно на диске C было около 9,4 GiB в начале подготовки и 9,1 GiB после первых шести прогонов. Перед нагрузкой проверили готовность компонентов, поступление метрик и успешный ручной backup PostgreSQL. После серии оба пода истории и MongoDB оставались готовы.
+On 6 December 2026 a larger series was run on the same k3d stand. The Docker Desktop data was in `C:\Users\pc1\AppData\Local\Docker\wsl\disk\docker_data.vhdx`; free space on drive C was about 9.4 GiB at the start of the preparation and 9.1 GiB after the first six runs. Before the load it was checked that the components were ready, that metrics were arriving and that a manual PostgreSQL backup had succeeded. After the series both the history pod and MongoDB were still ready.
 
-Тестовый продавец `879976543` сначала не имел платежей. Подготовка через [history-seed.js](../load/history-seed.js) шла пятью партиями по 100 с, с заданной скоростью 20 запросов/с. k6 отправил 9993 запроса, один ответ не прошёл проверку 201/202, 13 запланированных итераций были пропущены. После завершения обработки PostgreSQL и MongoDB содержали по 9992 записи: 3157 `captured`, 306 `declined`, 6529 `voided`. Записи оставлены на стенде.
+The test merchant `879976543` had no payments at first. The preparation through [history-seed.js](../load/history-seed.js) went in five batches of 100 s each at a set rate of 20 requests/s. k6 sent 9993 requests, one response failed the 201/202 check, and 13 planned iterations were dropped. After the processing finished, PostgreSQL and MongoDB had 9992 records each: 3157 `captured`, 306 `declined`, 6529 `voided`. The records were left on the stand.
 
-До нагрузочной серии через оба API сверили все 100 страниц по 100 записей и их курсоры, а также все четыре страницы фильтра `declined`. Совпали и сами данные, и курсоры. При странице из 20 записей выбрали четыре вида чтения: первая страница, страницы после 4900 и 9400 записей — 246-я и 471-я, и первая страница редкого статуса `declined` (306 из 9992, около 3,1%). Содержимое и следующие курсоры всех четырёх запросов совпали между базами.
+Before the load series all 100 pages of 100 records and their cursors were compared through both APIs, as well as all four pages of the `declined` filter. Both the data and the cursors matched. With a page of 20 records four kinds of reads were chosen: the first page, the pages after 4900 and 9400 records, which are pages 246 and 471, and the first page of the rare status `declined` (306 of 9992, about 3.1%). The content and the next cursors of all four requests matched between the databases.
 
-[history-comparison.js](../load/history-comparison.js) задавал 20 чтений/с, поровну между четырьмя запросами, и параллельно 10 POST /payments в секунду для других продавцов. Каждый прогон длился 60 с, с паузой 15 с. Первоначальный порядок — PostgreSQL, MongoDB, MongoDB, PostgreSQL, PostgreSQL, MongoDB. В первом прогоне k6 пропустил две итерации и нарушил строгий порог `dropped_iterations == 0`, поэтому первая пара в итоговые три пары не вошла. Для замены добавили ещё один прогон PostgreSQL и один MongoDB. Результаты неудавшейся пары оставлены в таблице.
+[history-comparison.js](../load/history-comparison.js) set 20 reads/s, split evenly between the four requests, and in parallel 10 POST /payments per second for other merchants. Every run lasted 60 s, with a pause of 15 s. The original order was PostgreSQL, MongoDB, MongoDB, PostgreSQL, PostgreSQL, MongoDB. In the first run k6 dropped two iterations and violated the strict threshold `dropped_iterations == 0`, so the first pair was not included in the final three pairs. To replace it, one more PostgreSQL run and one more MongoDB run were added. The results of the failed pair are kept in the table.
 
-| №, время МСК | Чтение | p99 первая, мс | p99 246-я, мс | p99 471-я, мс | p99 declined, мс | p99 POST, мс | CPU PostgreSQL, ядер | Макс. lag, сообщений | Макс. p99 записи истории, мс | Пропуски |
+| No., Moscow time | Reads | p99 first, ms | p99 page 246, ms | p99 page 471, ms | p99 declined, ms | p99 POST, ms | PostgreSQL CPU, cores | Max lag, messages | Max p99 of the history write, ms | Dropped |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1, 21:44:31–21:45:33 | PostgreSQL | 1123 | 1466 | 1339 | 1413 | 3864 | 0,702 | 7 | 4496 | 2 |
-| 2, 21:45:48–21:46:49 | MongoDB | 371 | 305 | 325 | 291 | 2808 | 0,580 | 2 | 1680 | 0 |
-| 3, 21:47:04–21:48:06 | MongoDB | 75 | 54 | 65 | 90 | 494 | 0,418 | 1 | 926 | 0 |
-| 4, 21:48:21–21:49:24 | PostgreSQL | 77 | 73 | 85 | 98 | 509 | 0,495 | 1 | 471 | 0 |
-| 5, 21:49:39–21:50:40 | PostgreSQL | 41 | 50 | 26 | 52 | 548 | 0,342 | 1 | 483 | 0 |
-| 6, 21:50:55–21:51:59 | MongoDB | 47 | 28 | 34 | 39 | 336 | 0,365 | 1 | 675 | 0 |
-| 7, 21:53:15–21:54:17 | PostgreSQL | 285 | 335 | 270 | 297 | 1369 | 0,449 | 1 | 467 | 0 |
-| 8, 21:54:32–21:55:35 | MongoDB | 1492 | 1107 | 1006 | 1545 | 4951 | 0,478 | 1 | 4559 | 0 |
+| 1, 21:44:31–21:45:33 | PostgreSQL | 1123 | 1466 | 1339 | 1413 | 3864 | 0.702 | 7 | 4496 | 2 |
+| 2, 21:45:48–21:46:49 | MongoDB | 371 | 305 | 325 | 291 | 2808 | 0.580 | 2 | 1680 | 0 |
+| 3, 21:47:04–21:48:06 | MongoDB | 75 | 54 | 65 | 90 | 494 | 0.418 | 1 | 926 | 0 |
+| 4, 21:48:21–21:49:24 | PostgreSQL | 77 | 73 | 85 | 98 | 509 | 0.495 | 1 | 471 | 0 |
+| 5, 21:49:39–21:50:40 | PostgreSQL | 41 | 50 | 26 | 52 | 548 | 0.342 | 1 | 483 | 0 |
+| 6, 21:50:55–21:51:59 | MongoDB | 47 | 28 | 34 | 39 | 336 | 0.365 | 1 | 675 | 0 |
+| 7, 21:53:15–21:54:17 | PostgreSQL | 285 | 335 | 270 | 297 | 1369 | 0.449 | 1 | 467 | 0 |
+| 8, 21:54:32–21:55:35 | MongoDB | 1492 | 1107 | 1006 | 1545 | 4951 | 0.478 | 1 | 4559 | 0 |
 
-p95 HTTP, мс, в порядке «первая / 246-я / 471-я / declined / POST» по прогонам: 1 — 662 / 694 / 616 / 707 / 2501; 2 — 161 / 146 / 156 / 197 / 906; 3 — 48 / 36 / 37 / 56 / 270; 4 — 43 / 42 / 50 / 54 / 279; 5 — 29 / 27 / 19 / 29 / 220; 6 — 23 / 17 / 21 / 31 / 205; 7 — 100 / 85 / 76 / 87 / 426; 8 — 613 / 669 / 598 / 725 / 2044.
+HTTP p95, ms, in the order "first / page 246 / page 471 / declined / POST" by run: 1: 662 / 694 / 616 / 707 / 2501; 2: 161 / 146 / 156 / 197 / 906; 3: 48 / 36 / 37 / 56 / 270; 4: 43 / 42 / 50 / 54 / 279; 5: 29 / 27 / 19 / 29 / 220; 6: 23 / 17 / 21 / 31 / 205; 7: 100 / 85 / 76 / 87 / 426; 8: 613 / 669 / 598 / 725 / 2044.
 
-Все отправленные запросы сравнительной серии прошли проверки HTTP: чтение 200, создание платежа 201 или 202. В остальных семи прогонах пропусков итераций не было. Показатель POST — время HTTP-ответа, включая 202, а не отдельная длительность записи в PostgreSQL.
+All requests sent in the comparison series passed the HTTP checks: 200 for reads, 201 or 202 for creating a payment. The other seven runs had no dropped iterations. The POST figure is the HTTP response time, including 202, not a separate duration of the write to PostgreSQL.
 
-CPU — среднее выборок каждые 5 с за окно от 30-й секунды до конца прогона, сумма `rate(...[30s])` контейнеров PostgreSQL всех трёх экземпляров. Lag — максимум суммы метрик партиций History.Service по тем же выборкам. Задержка истории — максимум p99 гистограммы за скользящие 30 с, оценка зависит от бакетов, числа наблюдений и разницы часов. Краткие пики между выборками могут быть пропущены.
+CPU is the average of samples every 5 s over the window from second 30 to the end of the run, the sum of `rate(...[30s])` of the PostgreSQL containers of all three instances. Lag is the maximum of the sum of the History.Service partition metrics over the same samples. The history delay is the maximum p99 of the histogram over a sliding 30 s; the estimate depends on the buckets, the number of observations and the clock difference. Short peaks between samples may be missed.
 
-После серии метрика отставания истории показала 0, проверка Ledger вернула `ok: true`, а страницы тестового продавца оставались одинаковыми. Свободное место на C после первых шести прогонов — 9,09 GiB. Сырые результаты k6, курсоры и временные окна находятся локально в `load/reports/history-large-20261206/`, который исключён из Git.
+After the series the history lag metric showed 0, the Ledger check returned `ok: true`, and the test merchant's pages remained identical. Free space on C after the first six runs was 9.09 GiB. The raw k6 results, cursors and time windows are kept locally in `load/reports/history-large-20261206/`, which is excluded from Git.
 
-По двум чистым парам первоначальной серии и дополнительной паре разброс остаётся большим. В последнем прогоне MongoDB выросли и задержки чтения, и p99 POST до 4,95 с. Эти измерения не позволяют установить причину общего замедления или сделать надёжный вывод о преимуществе одной базы. Данных достаточно для проверки конкретного набора и курсоров, но не для оценки предельной производительности и историй существенно крупнее 10 тысяч записей.
+Over the two clean pairs of the original series and the additional pair the spread remains large. In the last MongoDB run both the read latencies and the p99 of POST grew, the latter to 4.95 s. These measurements do not allow the cause of the overall slowdown to be established or a reliable conclusion to be made about the advantage of one database. The data is enough to check a specific set and its cursors but not to estimate the performance limit or histories much larger than 10,000 records.
 
-### Предварительный повтор на том же ноутбуке
+### A preliminary repeat on the same laptop
 
-7 декабря 2026 года выполнили один парный прогон на том же k3d-стенде: сначала PostgreSQL, затем MongoDB. Профиль прежний: 20 чтений/с четырёх типов и 10 POST/с по 60 секунд, с тестовыми платежами для других продавцов. Сохранённые курсоры соответствуют исходному набору; после предыдущей серии у продавца появился ещё один платёж, поэтому номера страниц относительно текущего начала истории могут отличаться. Перед серией для `declined` оба API вернули по 20 записей и одинаковый следующий курсор; полную сверку заново не проводили.
+On 7 December 2026 one paired run was done on the same k3d stand: first PostgreSQL, then MongoDB. The profile is the same: 20 reads/s of four types and 10 POST/s for 60 seconds each, with test payments for other merchants. The saved cursors correspond to the original set; after the previous series the merchant got one more payment, so the page numbers relative to the current beginning of the history may differ. Before the series, both APIs returned 20 records and the same next cursor for `declined`; the full comparison was not repeated.
 
-| Источник | p99 первая, мс | p99 средняя, мс | p99 глубокая, мс | p99 declined, мс | p99 POST, мс | Пропущено итераций |
+| Source | p99 first, ms | p99 middle, ms | p99 deep, ms | p99 declined, ms | p99 POST, ms | Dropped iterations |
 |---|---:|---:|---:|---:|---:|---:|
 | PostgreSQL | 964 | 1020 | 1230 | 1020 | 3790 | 2 |
 | MongoDB | 792 | 945 | 1020 | 1200 | 3810 | 0 |
 
-Все отправленные запросы прошли проверки HTTP. Однако пропуски в прогоне PostgreSQL нарушили критерий `dropped_iterations == 0`, поэтому пара непригодна для надёжного сравнения производительности. Это один предварительный повтор, а не несколько независимых пар; CPU PostgreSQL и отставание истории во время него не измеряли. До серии узлы k3d потребляли суммарно около 5,1 ядра по `kubectl top nodes`; после неё History.Service и MongoDB оставались готовы, на диске C было около 8,4 GiB свободно. Результаты k6 сохранены локально в `load/reports/history-repeat-20261207/` и не входят в Git. Дальнейшие серии на ноутбуке следует рассматривать с теми же ограничениями по ресурсам.
+All requests sent passed the HTTP checks. But the drops in the PostgreSQL run violated the criterion `dropped_iterations == 0`, so the pair is not suitable for a reliable performance comparison. This is one preliminary repeat, not several independent pairs; the PostgreSQL CPU and the history lag were not measured during it. Before the series the k3d nodes together consumed about 5.1 cores by `kubectl top nodes`; after it History.Service and MongoDB were still ready, and about 8.4 GiB was free on drive C. The k6 results are saved locally in `load/reports/history-repeat-20261207/` and are not in Git. Further series on the laptop should be read with the same resource limitations.
 
-### Повтор 9 декабря: серия остановлена
+### The repeat of 9 December: the series was stopped
 
-9 декабря на том же ноутбуке начали предварительную серию при 20 чтениях и 10 запросах создания платежа в секунду, по 60 секунд на источник. До нагрузки первая, средняя, глубокая страницы и первая страница `declined` вернулись одинаковыми из обоих API: по 20 записей и совпадающий следующий курсор. Использовали курсоры набора продавца `879976543` из предыдущей серии; их положение относительно начала истории могло измениться. До запуска тестов на C было около 5,4 GiB свободно; в начале двух прогонов — 6,30 и 6,47 GiB. Непосредственно перед этим при параллельном запуске тестов предварительный запрос PostgreSQL API получил 500 из-за таймаута подключения к PostgreSQL; после завершения тестов сверка страниц прошла. Причина таймаута отдельно не установлена.
+On 9 December a preliminary series was started on the same laptop at 20 reads and 10 payment creation requests per second, 60 seconds per source. Before the load the first, middle and deep pages and the first `declined` page came back identical from both APIs: 20 records each and the same next cursor. The cursors of the set of merchant `879976543` from the previous series were used; their position relative to the beginning of the history may have changed. Before the tests were started, about 5.4 GiB was free on C; at the start of the two runs it was 6.30 and 6.47 GiB. Right before this, while tests were running in parallel, a preliminary request to the PostgreSQL API got a 500 because of a timeout connecting to PostgreSQL; after the tests finished, the page comparison passed. The cause of the timeout was not established separately.
 
-| Прогон | Чтение | p99 первая / средняя / глубокая / declined, мс | p99 POST, мс | CPU PostgreSQL, ядер | Макс. lag истории | Макс. p99 задержки истории, мс | Ошибки проверок / пропуски |
+| Run | Reads | p99 first / middle / deep / declined, ms | p99 POST, ms | PostgreSQL CPU, cores | Max history lag | Max p99 of the history delay, ms | Check errors / drops |
 |---|---|---|---:|---:|---:|---:|---|
-| 1 | PostgreSQL | 804 / 971 / 976 / 847 | 3039 | 0,480 | 2 | 4921 | 0 / 0 |
-| 2 | MongoDB | 4684 / 4142 / 3836 / 5499 | 10001 | 0,595 | 19 | 9824 | 11 / 54 |
+| 1 | PostgreSQL | 804 / 971 / 976 / 847 | 3039 | 0.480 | 2 | 4921 | 0 / 0 |
+| 2 | MongoDB | 4684 / 4142 / 3836 / 5499 | 10001 | 0.595 | 19 | 9824 | 11 / 54 |
 
-Во втором прогоне все проверки чтения прошли, но 11 запросов создания платежа не прошли проверку 201/202; в журнале есть таймауты POST через 10 секунд. Таймаут клиента сам по себе не доказывает, что платёж не был создан. Доля проверок — 1735 из 1746; k6 пропустил 54 запланированные итерации. Серия остановлена: третий прогон MongoDB успел начаться и был прерван примерно через две секунды, его результаты для сравнения не использованы. Тестовые платежи остались на стенде.
+In the second run all read checks passed, but 11 payment creation requests failed the 201/202 check; the log has POST timeouts after 10 seconds. A client timeout does not by itself prove that the payment was not created. The share of passed checks is 1735 of 1746; k6 dropped 54 planned iterations. The series was stopped: the third run, on MongoDB, had started and was interrupted after about two seconds, and its results were not used for the comparison. The test payments remained on the stand.
 
-CPU — среднее семи выборок Prometheus каждые 5 с с 30-й секунды до конца каждого прогона, сумма CPU контейнеров PostgreSQL. Lag и p99 задержки истории — максимумы тех же выборок; p99 оценён по гистограмме и зависит от границ бакетов и числа наблюдений. После остановки четыре пода Payments API, History.Service, MongoDB и две реплики Ledger были готовы, Argo CD — `Synced` и `Healthy`; свободное место на C составляло около 13 GiB. `/invariants` вернул `ok: true` и нули по несбалансированным платежам, несоответствиям счетов и неправильному числу проводок. Результаты и окна прогонов сохранены локально в `load/reports/history-repeat-20261209/`, исключённом из Git. Из-за ошибок и пропусков второй прогон не соответствует условиям сравнения: делать вывод о преимуществе MongoDB или PostgreSQL по этой паре нельзя.
+CPU is the average of seven Prometheus samples every 5 s from second 30 to the end of each run, the sum of the CPU of the PostgreSQL containers. Lag and the p99 of the history delay are the maximums of the same samples; p99 is estimated from a histogram and depends on the bucket boundaries and the number of observations. After the stop four Payments API pods, History.Service, MongoDB and two Ledger replicas were ready, and Argo CD was `Synced` and `Healthy`; free space on C was about 13 GiB. `/invariants` returned `ok: true` and zeros for unbalanced payments, account mismatches and a wrong number of postings. The results and the run windows are saved locally in `load/reports/history-repeat-20261209/`, excluded from Git. Because of the errors and drops the second run does not meet the comparison conditions: no conclusion about the advantage of MongoDB or PostgreSQL can be made from this pair.
 
-### Диагностика таймаутов и повторные серии 9 декабря
+### Timeout diagnostics and the repeated series of 9 December
 
-#### Диагностика отдельных POST
+#### Diagnostics of individual POSTs
 
-Сценарий [history-comparison.js](../load/history-comparison.js) поддерживает опциональный режим `TRACE_DIAGNOSTICS=1`. Для каждого POST он формирует новый W3C `traceparent` с признаком sampled **до отправки**. Это позволяет искать трассу и при таймауте клиента, когда ответа с ID платежа нет. В обычных прогонах заголовок и диагностические записи не добавляются. Режим предназначен для учебного стенда: он запрашивает трассировку всех POST и может заметно изменить нагрузку, поэтому его результаты не следует смешивать с обычными замерами.
+The scenario [history-comparison.js](../load/history-comparison.js) supports an optional mode `TRACE_DIAGNOSTICS=1`. For every POST it builds a new W3C `traceparent` with the sampled flag **before sending**. This makes it possible to look for the trace even after a client timeout, when there is no response with the payment ID. In ordinary runs the header and the diagnostic records are not added. The mode is meant for the learning stand: it requests tracing of all POSTs and can change the load noticeably, so its results should not be mixed with ordinary measurements.
 
-Если POST завершился не с 201/202 или его полное время (`blocked + duration`) достигло `DIAG_SLOW_MS` (по умолчанию 1000 мс), k6 выводит `POST_DIAG` с UTC-временем начала, `traceId`, `merchantId`, ключом идемпотентности, кодом и ошибкой HTTP, ID платежа из JSON-ответа, если он получен, а также временами k6. `DIAG_SLOW_MS=0` выводит все POST. Это времена клиента: они не разбивают обработку между внутренними сервисами. `--console-output` сохраняет строки k6 в локальный файл; каталог `load/reports/` исключён из Git. В журнале содержатся идентификаторы и ключи идемпотентности — храните его как диагностические данные стенда.
+If a POST did not end with 201/202 or its full time (`blocked + duration`) reached `DIAG_SLOW_MS` (1000 ms by default), k6 prints `POST_DIAG` with the UTC start time, `traceId`, `merchantId`, the idempotency key, the HTTP code and error, the payment ID from the JSON response if one was received, and the k6 timings. `DIAG_SLOW_MS=0` prints all POSTs. These are the client's timings: they do not split the processing between the internal services. `--console-output` saves the k6 lines to a local file; the directory `load/reports/` is excluded from Git. The log contains identifiers and idempotency keys, so store it as diagnostic data of the stand.
 
-После выкатки Payments API с этой функцией серверный span платежа содержит атрибут `payment.id` после успешной вставки или нахождения повторного платежа. При ошибке до вставки атрибута может не быть. Для короткой проверки на наборе этого стенда, если локальный `cursors.json` из прежнего замера сохранился:
+Once a Payments API with this feature is rolled out, the server span of a payment contains the attribute `payment.id` after a successful insert or after a repeated payment is found. If an error happened before the insert, the attribute may be missing. For a short check on the set of this stand, if the local `cursors.json` from the earlier measurement is still there:
 
 ```powershell
 cd E:\Projects\Highload
@@ -1844,13 +1846,13 @@ k6 run --console-output $log -e BASE_URL=http://localhost:8080 -e SOURCE=postgre
 Get-Content $log | Select-String POST_DIAG
 ```
 
-Проверка создаёт тестовые платежи на стенде. Для другого набора сначала получите действительный курсор API соответствующего продавца. Чтобы открыть Aspire Dashboard для поиска по `traceId`, в отдельном окне PowerShell выполните:
+The check creates test payments on the stand. For another set, first get a valid API cursor of the corresponding merchant. To open the Aspire Dashboard for a search by `traceId`, run in a separate PowerShell window:
 
 ```powershell
 kubectl -n highload port-forward svc/dashboard 18888:18888
 ```
 
-Откройте `http://localhost:18888`, раздел трасс, и найдите `traceId` из `POST_DIAG`. Внутри трассы смотрите span входящего HTTP-запроса, его SQL-команды и исходящие HTTP-вызовы банка и антифрода; наличие конкретных дочерних span зависит от того, какие шаги запрос успел выполнить и какие компоненты инструментированы. Для записи без ответа проверьте итог по паре `merchantId` и `idempotencyKey` в PostgreSQL, не создавая новый платёж. Например, подставьте числовой ID продавца из записи и найдите нужный ключ среди его последних платежей:
+Open `http://localhost:18888`, the traces section, and find the `traceId` from `POST_DIAG`. Inside the trace look at the span of the incoming HTTP request, its SQL commands and the outgoing HTTP calls to the bank and the antifraud; whether specific child spans are present depends on which steps the request managed to do and which components are instrumented. For a record without a response, check the outcome by the pair `merchantId` and `idempotencyKey` in PostgreSQL without creating a new payment. For example, substitute the numeric merchant ID from the record and find the key you need among its latest payments:
 
 ```powershell
 [long]$merchant = 880000000
@@ -1858,248 +1860,248 @@ $primary = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrima
 kubectl -n highload exec $primary -c postgres -- psql -U postgres -d payments -c "SELECT id, merchant_id, idempotency_key, status, created_at FROM payments WHERE merchant_id = $merchant ORDER BY created_at DESC LIMIT 20;"
 ```
 
-Сравните ключ с записью `POST_DIAG`; используйте только числовой ID продавца. Таймаут клиента не означает, что платежа нет или что он не завершится позднее. Трасса тоже не гарантирована: запрос мог не достичь Payments API, процесс мог завершиться до экспорта, а очередь телеметрии или ограниченное хранение дашборда — потерять данные. Aspire Dashboard хранит трассы в памяти: при его перезапуске они теряются; постоянное хранилище трасс в этом сценарии не добавлено. Например, ожидание получения соединения из пула может не иметь отдельного SQL span, поэтому отсутствие долгого span не доказывает, что этот шаг не задерживал запрос. Не вставляйте ID и ключи в метки метрик: они относятся к отдельным запросам, а не к агрегатам.
+Compare the key with the `POST_DIAG` record; use only the numeric merchant ID. A client timeout does not mean that there is no payment or that it will not finish later. A trace is not guaranteed either: the request may not have reached Payments API, the process may have ended before the export, and the telemetry queue or the dashboard's limited storage may have lost data. The Aspire Dashboard keeps traces in memory: they are lost when it restarts; persistent trace storage was not added in this scenario. Waiting for a connection from the pool, for example, may have no SQL span of its own, so the absence of a long span does not prove that this step did not delay the request. Do not put IDs and keys into metric labels: they belong to individual requests, not to aggregates.
 
-Проверки диагностического режима с локальной HTTP-заглушкой (нужны Node.js и k6; стенд и тестовые платежи не используются):
+Checks of the diagnostic mode with a local HTTP stub (Node.js and k6 are needed; the stand and test payments are not used):
 
 ```powershell
 node --test tests/load/history-diagnostics.test.cjs
 ```
 
-Для остановленного прогона MongoDB p99 ожидания ответа k6 составил 8,19 с, а p99 установления соединения — около 6 мс: большая часть измеренной задержки приходилась на ожидание ответа, но эта метрика не указывает конкретный сервис. В сохранившихся логах Payments API во время прогона были 503 от антифрода и сообщение о задержавшемся вызове Redis; Kubernetes также зафиксировал таймаут проверки готовности MongoDB. Несколько компонентов испытывали задержки, однако эти наблюдения не доказывают причину конкретных POST с таймаутом: идентификаторы этих запросов и полные трассы не сохранены. Выборки Prometheus с шагом 15 с не показали роста `db_client_connection_npgsql_pending_requests`; кратковременное ожидание между выборками исключить нельзя.
+For the stopped MongoDB run the k6 p99 of waiting for a response was 8.19 s and the p99 of establishing a connection about 6 ms: most of the measured latency was waiting for the response, but this metric does not point to a specific service. The Payments API logs that remained show 503s from the antifraud and a message about a delayed Redis call during the run; Kubernetes also recorded a timeout of the MongoDB readiness probe. Several components had delays, but these observations do not prove the cause of the specific POSTs that timed out: the identifiers of those requests and complete traces were not saved. Prometheus samples with a step of 15 s showed no growth of `db_client_connection_npgsql_pending_requests`; short waiting between samples cannot be excluded.
 
-После завершения параллельных тестов PostgreSQL-кластер был здоров, History.Service и Payments API готовы, страницы обоих API совпали. Нагрузка узлов по `kubectl top nodes` до новой серии составляла около 2 ядер суммарно, свободное место на C — 12,86 GiB. Повторили профиль 20 чтений и 10 POST/с, по 60 с:
+After the parallel tests finished, the PostgreSQL cluster was healthy, History.Service and Payments API were ready, and the pages of both APIs matched. The node load by `kubectl top nodes` before the new series was about 2 cores in total, and free space on C was 12.86 GiB. The profile of 20 reads and 10 POST/s, 60 s each, was repeated:
 
-| Источник | p99 первая / средняя / глубокая / declined, мс | p99 POST, мс | CPU PostgreSQL, ядер | Макс. lag истории | Макс. p99 задержки истории, мс | Ошибки / пропуски |
+| Source | p99 first / middle / deep / declined, ms | p99 POST, ms | PostgreSQL CPU, cores | Max history lag | Max p99 of the history delay, ms | Errors / drops |
 |---|---|---:|---:|---:|---:|---|
-| PostgreSQL | 904 / 959 / 1088 / 1155 | 2120 | 0,592 | 11 | 4400 | 0 / 0 |
-| MongoDB | 1827 / 1846 / 1809 / 1829 | 8469 | 0,556 | 15 | 4931 | 2 / 9 |
+| PostgreSQL | 904 / 959 / 1088 / 1155 | 2120 | 0.592 | 11 | 4400 | 0 / 0 |
+| MongoDB | 1827 / 1846 / 1809 / 1829 | 8469 | 0.556 | 15 | 4931 | 2 / 9 |
 
-Оба неуспешных запроса были POST с таймаутом 10 с; запросы чтения вернули 200. При таком таймауте исход создания платежа неизвестен без проверки по ключу идемпотентности. Первые таймауты были в начале второго прогона. В выборках Prometheus с шагом 5 с за его первые 30 секунд очередь ожидающих соединение Npgsql оставалась равной нулю, но это не исключает кратких пиков или ожидания в других местах. 503 антифрода в собранном логе также наблюдались ближе к концу прогона; считать их причиной двух ранних таймаутов нельзя. Число доступных реплик Payments API по метрике во время серии изменилось с двух до четырёх, что дополнительно ограничивает сопоставимость. После нарушения порогов второй попытки серия остановлена; преимущество базы по этой паре не оценивали.
+Both failed requests were POSTs with a 10 s timeout; the read requests returned 200. With such a timeout the outcome of creating the payment is unknown without a check by the idempotency key. The first timeouts were at the start of the second run. In Prometheus samples with a step of 5 s over its first 30 seconds the queue waiting for an Npgsql connection stayed at zero, but this does not exclude short peaks or waiting elsewhere. The antifraud's 503s in the collected log were also seen closer to the end of the run; they cannot be considered the cause of the two early timeouts. By the metric, the number of available Payments API replicas changed from two to four during the series, which further limits comparability. After the second attempt violated the thresholds, the series was stopped; the advantage of one database was not assessed from this pair.
 
-Для проверки влияния интенсивности провели отдельную серию при **5 чтениях и 3 POST/с**, также по 60 с, в порядке PostgreSQL, MongoDB, MongoDB, PostgreSQL. Все проверки прошли, пропущенных итераций не было:
+To check the effect of intensity, a separate series was run at **5 reads and 3 POST/s**, also 60 s each, in the order PostgreSQL, MongoDB, MongoDB, PostgreSQL. All checks passed, and there were no dropped iterations:
 
-| Прогон | Источник | p99 первая / средняя / глубокая / declined, мс | p99 POST, мс | CPU PostgreSQL, ядер | Макс. lag истории | Макс. p99 задержки истории, мс |
+| Run | Source | p99 first / middle / deep / declined, ms | p99 POST, ms | PostgreSQL CPU, cores | Max history lag | Max p99 of the history delay, ms |
 |---|---|---|---:|---:|---:|---:|
-| 1 | PostgreSQL | 42 / 40 / 52 / 50 | 280 | 0,205 | 1 | 486 |
-| 2 | MongoDB | 21 / 19 / 52 / 29 | 210 | 0,156 | 1 | 694 |
-| 3 | MongoDB | 38 / 27 / 24 / 47 | 423 | 0,268 | 1 | 489 |
-| 4 | PostgreSQL | 21 / 20 / 38 / 28 | 240 | 0,165 | 2 | 491 |
+| 1 | PostgreSQL | 42 / 40 / 52 / 50 | 280 | 0.205 | 1 | 486 |
+| 2 | MongoDB | 21 / 19 / 52 / 29 | 210 | 0.156 | 1 | 694 |
+| 3 | MongoDB | 38 / 27 / 24 / 47 | 423 | 0.268 | 1 | 489 |
+| 4 | PostgreSQL | 21 / 20 / 38 / 28 | 240 | 0.165 | 2 | 491 |
 
-При пониженной нагрузке за каждый прогон выполнено 481–482 запроса, из них около 75 чтений каждого типа, поэтому p99 нестабилен. В выборках со второй половины каждого прогона были доступны две реплики Payments API. CPU — среднее суммы контейнеров PostgreSQL по выборкам каждые 5 с с 30-й секунды; lag и p99 задержки истории — максимумы этих выборок, p99 оценён по гистограмме. Серия показывает отсутствие ошибок в этих четырёх прогонах, но меньший профиль и изменение числа реплик не позволяют переносить её на 20/10 или делать вывод о предельной производительности.
+At the reduced load each run made 481–482 requests, of which about 75 were reads of each type, so p99 is unstable. In the samples from the second half of each run two Payments API replicas were available. CPU is the average of the sum of the PostgreSQL containers over samples every 5 s from second 30; lag and the p99 of the history delay are the maximums of these samples, with p99 estimated from a histogram. The series shows that there were no errors in these four runs, but the smaller profile and the change in the number of replicas do not allow it to be carried over to 20/10 or a conclusion about the performance limit to be made.
 
-После остановки нагрузок PostgreSQL, MongoDB, History.Service, Ledger и Payments API были готовы, Argo CD — `Synced` и `Healthy`. Lag истории и возраст outbox по текущим метрикам были нулевыми; `/invariants` вернул `ok: true` без нарушений. Записи тестовых платежей остались на стенде. Сырые результаты и логи доступны локально в исключённых из Git каталогах `load/reports/history-repeat-20261209b/` и `load/reports/history-repeat-20261209c/`. Повторяемая связь с более интенсивной нагрузкой обнаружена, но первопричина задержки POST не установлена; для неё нужны идентификаторы запросов и полные трассы либо дополнительные контролируемые замеры.
+After the loads stopped, PostgreSQL, MongoDB, History.Service, Ledger and Payments API were ready, and Argo CD was `Synced` and `Healthy`. The history lag and the outbox age were zero by the current metrics; `/invariants` returned `ok: true` without violations. The test payment records remained on the stand. The raw results and logs are available locally in the directories `load/reports/history-repeat-20261209b/` and `load/reports/history-repeat-20261209c/`, excluded from Git. A repeatable link with a more intensive load was found, but the root cause of the POST delay was not established; that takes request identifiers and complete traces, or additional controlled measurements.
 
-### Проверка отказов History.Service и MongoDB — 13 декабря 2026 года
+### Checking failures of History.Service and MongoDB, 13 December 2026
 
-Учение выполнено на локальном k3d со сборкой History.Service `903b9785dd93`. До него Argo CD был `Synced / Healthy`, History.Service и MongoDB имели по одной готовой реплике. Проверка создавала тестовые платежи отдельных продавцов; записи остались на стенде. Исходные журналы и итоги нагрузки находятся в исключённом из Git каталоге `load/reports/history-failover-20261213/`.
+The drill was done on the local k3d with the History.Service build `903b9785dd93`. Before it Argo CD was `Synced / Healthy`, and History.Service and MongoDB had one ready replica each. The check created test payments of separate merchants; the records remained on the stand. The source logs and the load summaries are in the directory `load/reports/history-failover-20261213/`, excluded from Git.
 
-При `kubectl rollout restart deployment/history-service` шла нагрузка 2 запроса/с в течение 60 секунд (13:25:59–13:27:00 UTC, включая запуск k6) для продавца `889945679`. Все 120 запросов приняты, проверки k6 прошли; после завершения две страницы обоих API совпали по полям и курсорам для 120 уникальных платежей. Это проверка обычного последовательного обновления Deployment: она не доказывает поведение при внезапном убийстве процесса или гарантированном отсутствии всех экземпляров.
+During `kubectl rollout restart deployment/history-service` there was a load of 2 requests/s for 60 seconds (13:25:59–13:27:00 UTC, including the start of k6) for merchant `889945679`. All 120 requests were accepted and the k6 checks passed; after it finished, two pages of both APIs matched in fields and cursors for 120 unique payments. This is a check of an ordinary rolling update of a Deployment: it does not prove how the service behaves when the process is killed suddenly or when all instances are guaranteed to be absent.
 
-Затем синхронизация Argo CD временно приостанавливалась, StatefulSet MongoDB масштабировался до нуля без удаления тома. Под отсутствовал с 13:27:30 до восстановления готовности в 13:27:53 UTC. За время недоступности API платежей принял 12 тестовых платежей продавца `889945680` с HTTP 201; History API ответил 503. В журнале History.Service зафиксирована ошибка записи в MongoDB. После возврата реплики MongoDB и синхронизации Argo CD все 12 платежей появились в обоих API: поля и курсоры совпали, ID уникальны. Восстановление подтверждено состоянием `Synced / Healthy` и готовностью сервисов.
+Then the Argo CD synchronization was suspended for a while and the MongoDB StatefulSet was scaled to zero without deleting the volume. The pod was absent from 13:27:30 until readiness was restored at 13:27:53 UTC. During the unavailability the payments API accepted 12 test payments of merchant `889945680` with HTTP 201; the History API answered 503. The History.Service log recorded an error writing to MongoDB. After the MongoDB replica and the Argo CD synchronization were brought back, all 12 payments appeared in both APIs: the fields and cursors matched, and the IDs are unique. The recovery is confirmed by the `Synced / Healthy` state and the readiness of the services.
 
-После обоих сценариев `kafka-consumer-groups.sh --describe --group history` показал lag 0 по всем восьми партициям каждого из топиков `payments.captured` и `payments.finalized`. Суммарная метрика Prometheus временно включала устаревшую серию удалённого пода History.Service с lag 1, поэтому текущий lag проверен по смещениям Kafka. Полная двусторонняя сверка `history-verify-h9chl` сравнила 384 300 итоговых платежей PostgreSQL с 384 300 документами MongoDB: отсутствующих, отличающихся и лишних — 0. Уникальность документов и отсутствие потерь подтверждены на момент сверки; число повторных обработок одного события не измерялось. Отсутствие коммита смещения до успешной записи отдельно проверено автоматическим тестом `While_MongoDB_Does_Not_Answer_Nothing_Is_Committed_And_The_Batch_Is_Written_After`.
+After both scenarios `kafka-consumer-groups.sh --describe --group history` showed a lag of 0 on all eight partitions of each of the topics `payments.captured` and `payments.finalized`. The total Prometheus metric temporarily included a stale series of the deleted History.Service pod with a lag of 1, so the current lag was checked by the Kafka offsets. The full two-way reconciliation `history-verify-h9chl` compared 384,300 final PostgreSQL payments with 384,300 MongoDB documents: 0 missing, different and extra. The uniqueness of the documents and the absence of losses are confirmed as of the reconciliation; the number of repeated processings of one event was not measured. That the offset is not committed before a successful write is checked separately by the automated test `While_MongoDB_Does_Not_Answer_Nothing_Is_Committed_And_The_Batch_Is_Written_After`.
 
-### Восстановление истории одновременно с платежами — 13 декабря 2026 года
+### Backfilling the history at the same time as payments, 13 December 2026
 
-На локальном k3d-стенде Argo CD был `Synced / Healthy`, History.Service и MongoDB готовы, Payments API — две реплики, PostgreSQL — 3/3. Использован образ History.Service `ghcr.io/zr-roman/history-service:903b9785dd93`; до теста на диске C было около 8,6 GiB свободно. Без очистки MongoDB запущено задание `history-backfill-z6zlx`: оно выполняло upsert существующей истории из снимка PostgreSQL, а не восстановление пустой базы. Задание работало с 13:10:03 до 13:10:51 UTC и обработало 383 807 платежей.
+On the local k3d stand Argo CD was `Synced / Healthy`, History.Service and MongoDB were ready, Payments API had two replicas, PostgreSQL 3/3. The History.Service image `ghcr.io/zr-roman/history-service:903b9785dd93` was used; about 8.6 GiB was free on drive C before the test. The job `history-backfill-z6zlx` was started without clearing MongoDB: it did an upsert of the existing history from a PostgreSQL snapshot, not a rebuild of an empty database. The job ran from 13:10:03 to 13:10:51 UTC and processed 383,807 payments.
 
-Параллельно через обычный Payments API запускался `load/history-seed.js` для отдельного продавца `889945678`: 3 запроса/с, 120 секунд, с 13:10:25 до 13:12:26 UTC. Время запуска команды, а не точное время первого запроса k6; по PostgreSQL 76 платежей созданы до окончания задания, из них 75 к этому моменту получили итоговый статус (по `updated_at`). Всего приняты 361 запрос, проверки k6 прошли, ошибок HTTP и пропущенных итераций в отчёте нет. Итоговые статусы: 278 captured, 16 declined, 67 voided. Записи оставлены на стенде.
+In parallel, `load/history-seed.js` was run through the ordinary Payments API for a separate merchant `889945678`: 3 requests/s, 120 seconds, from 13:10:25 to 13:12:26 UTC. This is the time the command was started, not the exact time of the first k6 request; by PostgreSQL, 76 payments were created before the job ended, and 75 of them had a final status by that moment (by `updated_at`). In total 361 requests were accepted, the k6 checks passed, and the report has no HTTP errors or dropped iterations. The final statuses: 278 captured, 16 declined, 67 voided. The records were left on the stand.
 
-После нагрузки первые четыре страницы API PostgreSQL и History.Service совпали по полям и курсорам для всех 361 платежа. Затем двустороннее задание `history-verify-ff666` проверило 384 168 итоговых платежей PostgreSQL и столько же документов MongoDB: 384 168 совпало, отсутствующих, отличающихся и лишних документов — 0. History.Service и Payments API оставались готовы, Argo CD — `Synced / Healthy`.
+After the load the first four pages of the PostgreSQL API and History.Service matched in fields and cursors for all 361 payments. Then the two-way job `history-verify-ff666` checked 384,168 final PostgreSQL payments and as many MongoDB documents: 384,168 matched, with 0 missing, different and extra documents. History.Service and Payments API stayed ready, and Argo CD was `Synced / Healthy`.
 
-Оценка p99 `history.lag` для окна от запуска нагрузки до 15 секунд после её окончания — около 736 мс, получена через `histogram_quantile(0.99, sum by (le) (increase(history_lag_milliseconds_bucket{job="history-service"}[135s])))`; максимум оценок по скользящему двухминутному окну в пятисекундных выборках — около 2,42 с. Максимальный наблюдённый суммарный lag потребителя — 1 сообщение, в конце — 0. Гистограмма учитывает время от итогового статуса до записи в MongoDB и повторы, а не от HTTP-запроса до отображения в браузере. Интервал опроса, бакеты гистограммы, интерполяция Prometheus и небольшая выборка ограничивают точность; `increase` оценил около 378 наблюдений, а не точный счётчик тестового продавца. Окно может включать другие события. При этом профиле оценка ниже 5 секунд, но это один прогон на общем ноутбуке и около 26 секунд перекрытия с заданием восстановления, а не подтверждение критерия на других нагрузках.
+The estimate of the p99 of `history.lag` for the window from the start of the load to 15 seconds after its end is about 736 ms, obtained with `histogram_quantile(0.99, sum by (le) (increase(history_lag_milliseconds_bucket{job="history-service"}[135s])))`; the maximum of the estimates over a sliding two-minute window in five-second samples is about 2.42 s. The maximum observed total consumer lag is 1 message, and at the end it is 0. The histogram counts the time from the final status to the write to MongoDB, repeats included, not the time from the HTTP request to the display in the browser. The scrape interval, the histogram buckets, Prometheus interpolation and the small sample limit the precision; `increase` estimated about 378 observations, not an exact counter for the test merchant. The window may include other events. On this profile the estimate is below 5 seconds, but this is one run on a shared laptop with about 26 seconds of overlap with the backfill job, not a confirmation of the criterion at other loads.
 
-Локальные исходные результаты k6 и выборки Prometheus: `load/reports/history-overlap-20261213/`, каталог исключён из Git. Для повторения нужна отдельная серия с теми же настройками и контролем условий. После восстановления пустой или повреждённой MongoDB под нагрузкой этот эксперимент не проверяет.
+The local source k6 results and Prometheus samples are in `load/reports/history-overlap-20261213/`; the directory is excluded from Git. Repeating this takes a separate series with the same settings and controlled conditions. This experiment does not check rebuilding an empty or damaged MongoDB under load.
 
-### Проверка задержки истории на выбранном профиле — 13 декабря 2026 года
+### Checking the history delay on the chosen profile, 13 December 2026
 
-Для предварительной проверки выбрана ступень 5 запросов создания платежа/с и 10 запросов чтения MongoDB/с: она ранее выдерживалась на ноутбуке, тогда как профиль 10 POST/с и 20 чтений/с давал таймауты. Это выбранный для эксперимента профиль, а не согласованный промышленный SLO или предельная нагрузка. Выполнены три прогона по 120 секунд через `load/history-comparison.js`: чтение первой, средней и глубокой страниц и страницы `declined` продавца `879976543`; запись — тестовым продавцам с отдельным `RUN_ID`. До серии k3d был `Synced / Healthy`, PostgreSQL 3/3, MongoDB и History.Service готовы, Payments API 2/2, на C около 8,3 GiB свободно. Метрики собирал Prometheus; генератор и сервисы делили ресурсы одного ноутбука.
+For a preliminary check the step of 5 payment creation requests/s and 10 MongoDB read requests/s was chosen: the laptop had sustained it before, while the profile of 10 POST/s and 20 reads/s gave timeouts. This is a profile chosen for the experiment, not an agreed production SLO or a limit load. Three runs of 120 seconds were done through `load/history-comparison.js`: reading the first, middle and deep pages and the `declined` page of merchant `879976543`; writing to test merchants with a separate `RUN_ID`. Before the series k3d was `Synced / Healthy`, PostgreSQL 3/3, MongoDB and History.Service ready, Payments API 2/2, with about 8.3 GiB free on C. Prometheus collected the metrics; the generator and the services shared the resources of one laptop.
 
-| Повтор | Запросов всего | Ошибок / пропусков k6 | Оценка p99 записи истории | Экстраполированное число наблюдений | Макс. lag по выборкам | Доступные реплики Payments API по выборкам |
+| Repeat | Requests in total | k6 errors / drops | Estimated p99 of the history write | Extrapolated number of observations | Max lag by samples | Available Payments API replicas by samples |
 |---|---:|---:|---:|---:|---:|---|
-| 1 | 1802 | 0 / 0 | 1,095 с | 659 | 1 | 2–3 |
-| 2 | 1802 | 0 / 0 | 0,248 с | 611 | 1 | 2–4 |
-| 3 | 1802 | 0 / 0 | 0,356 с | 647 | 1 | 2 |
+| 1 | 1802 | 0 / 0 | 1.095 s | 659 | 1 | 2–3 |
+| 2 | 1802 | 0 / 0 | 0.248 s | 611 | 1 | 2–4 |
+| 3 | 1802 | 0 / 0 | 0.356 s | 647 | 1 | 2 |
 
-Проверки k6 принимали ответы создания 201/202 и чтения 200. По PostgreSQL все 1803 платежа серии стали итоговыми: 1764 captured и 39 declined. После нагрузки подтверждённые смещения группы `history` совпали с концом журналов по всем 16 партициям `payments.captured` и `payments.finalized`. Полная двусторонняя сверка `history-verify-rcpht` нашла 386 103 совпадающих итоговых платежа и документа, 0 отсутствующих, отличающихся и лишних.
+The k6 checks accepted 201/202 for creation and 200 for reads. By PostgreSQL, all 1803 payments of the series became final: 1764 captured and 39 declined. After the load the committed offsets of the `history` group matched the log ends on all 16 partitions of `payments.captured` and `payments.finalized`. The full two-way reconciliation `history-verify-rcpht` found 386,103 matching final payments and documents, with 0 missing, different and extra.
 
-p99 — оценка Prometheus `histogram_quantile(0.99, sum by (le) (increase(history_lag_milliseconds_bucket{job="history-service"}[135s])))` в момент через 15 секунд после каждого прогона. Она измеряет время от итогового статуса до записи MongoDB, не до ответа API или отображения в браузере. Окно частично выходит за нагрузку; `increase` экстраполирует по выборкам, поэтому числа наблюдений приблизительны и могут включать другие события. Значения p99 зависят от бакетов гистограммы. Максимумы lag и число реплик — выборки каждые 5 секунд; краткие изменения между ними не исключаются.
+p99 is the Prometheus estimate `histogram_quantile(0.99, sum by (le) (increase(history_lag_milliseconds_bucket{job="history-service"}[135s])))` at the moment 15 seconds after each run. It measures the time from the final status to the MongoDB write, not to the API response or the display in the browser. The window partly extends beyond the load; `increase` extrapolates from samples, so the numbers of observations are approximate and may include other events. The p99 values depend on the histogram buckets. The maximum lag and the number of replicas are from samples every 5 seconds; short changes between them are not excluded.
 
-Во всех трёх наблюдениях p99 ниже 5 секунд на выбранном профиле. Однако HPA менял число реплик в первых двух прогонах, поэтому нельзя считать их выполненными в полностью одинаковых условиях или использовать для предельной оценки. Этот результат не подтверждает p99 для иной или более высокой нагрузки; критерий из [задачи 11](backlog.md#11-нагрузочные-критерии-и-восстановление-истории) остаётся открытым до выбора целевой нагрузки и повторения в устойчивых условиях. Тестовые платежи остались на стенде. Сырые результаты k6 и запросы Prometheus находятся локально в `load/reports/history-target-20261213/`, исключённом из Git.
+In all three observations p99 is below 5 seconds on the chosen profile. But HPA changed the number of replicas in the first two runs, so they cannot be considered done in fully identical conditions or used for an estimate of the limit. This result does not confirm p99 for another or a higher load; the criterion from [item 11](backlog.md#11-load-criteria-and-restoring-the-history) stays open until a target load is chosen and the runs are repeated in stable conditions. The test payments remained on the stand. The raw k6 results and the Prometheus queries are kept locally in `load/reports/history-target-20261213/`, excluded from Git.
 
-### Повторная проверка задержки при стабильном числе реплик — 13 декабря 2026 года
+### A repeated check of the delay with a stable number of replicas, 13 December 2026
 
-На локальном k3d повторён предварительный профиль: 5 POST/с и 10 чтений истории MongoDB/с, три прогона по 120 секунд, те же четыре вида страниц продавца `879976543`. Сервис и k6 делили ресурсы ноутбука. Образы Payments API и History.Service имели тег `903b9785dd93`. На время серии HPA Payments API ограничили двумя репликами и приостановили синхронизацию Argo CD; затем восстановили исходный диапазон 2–4 и синхронизацию. По 25 выборкам Prometheus каждые 5 секунд в каждом прогоне были доступны две реплики Payments API и одна History.Service; краткие изменения между выборками не исключаются.
+The preliminary profile was repeated on the local k3d: 5 POST/s and 10 MongoDB history reads/s, three runs of 120 seconds, the same four kinds of pages of merchant `879976543`. The service and k6 shared the laptop's resources. The Payments API and History.Service images had the tag `903b9785dd93`. For the time of the series the Payments API HPA was limited to two replicas and the Argo CD synchronization was suspended; afterwards the original range of 2–4 and the synchronization were restored. By 25 Prometheus samples every 5 seconds in each run, two Payments API replicas and one History.Service replica were available; short changes between samples are not excluded.
 
-| Прогон | Запросы / успешные проверки | Ошибки / пропуски | Оценка p99 истории | Приблизительное число наблюдений | Макс. lag по выборкам |
+| Run | Requests / successful checks | Errors / drops | Estimated history p99 | Approximate number of observations | Max lag by samples |
 |---|---:|---:|---:|---:|---:|
-| 1 | 1802 / 1802 | 0 / 0 | 469 мс | 647 | 1 |
-| 2 | 1802 / 1802 | 0 / 0 | 424 мс | 671 | 1 |
-| 3 | 1802 / 1802 | 0 / 0 | 398 мс | 596 | 1 |
+| 1 | 1802 / 1802 | 0 / 0 | 469 ms | 647 | 1 |
+| 2 | 1802 / 1802 | 0 / 0 | 424 ms | 671 | 1 |
+| 3 | 1802 / 1802 | 0 / 0 | 398 ms | 596 | 1 |
 
-p99 рассчитан по `histogram_quantile(0.99, sum by (le) (increase(history_lag_milliseconds_bucket{job="history-service"}[135s])))` после 15-секундного ожидания, а число наблюдений — по соответствующему `increase` счётчика. Это задержка от итогового статуса до записи в MongoDB, а не до отображения в браузере; окно и экстраполяция Prometheus могут захватывать события за пределами нагрузки, число наблюдений приблизительно. Интерполяция по бакетам и опрос метрик ограничивают точность. Максимальный lag взят по пятиисекундным выборкам, а не непрерывно.
+p99 is calculated with `histogram_quantile(0.99, sum by (le) (increase(history_lag_milliseconds_bucket{job="history-service"}[135s])))` after a 15-second wait, and the number of observations with the corresponding `increase` of the counter. This is the delay from the final status to the write to MongoDB, not to the display in the browser; the window and the Prometheus extrapolation may capture events outside the load, and the number of observations is approximate. Interpolation over buckets and metric scraping limit the precision. The maximum lag is taken from five-second samples, not continuously.
 
-После серии отставание группы `history` было нулевым во всех 16 партициях двух топиков. Полная сверка `history-verify-zwzjp` нашла 388 627 совпавших итоговых платежей и документов, без пропусков, различий и лишних документов. Рабочие сервисы готовы, Argo CD Synced/Healthy. Созданные тестовые платежи сохранены. Сырые результаты и сценарий серии находятся локально в исключённом из Git каталоге `load/reports/history-stable-20261213/`.
+After the series the lag of the `history` group was zero on all 16 partitions of the two topics. The full reconciliation `history-verify-zwzjp` found 388,627 matching final payments and documents, with nothing missing, different or extra. The main services are ready, and Argo CD is Synced/Healthy. The test payments created are kept. The raw results and the scenario of the series are kept locally in the directory `load/reports/history-stable-20261213/`, excluded from Git.
 
-Все три оценки ниже 5 с на указанном профиле. Профиль принят как достаточный для завершения учебного этапа. Это не подтверждает критерий для более высокой нагрузки, промышленной среды или другого оборудования; исследование большей нагрузки оставлено отдельной задачей.
+All three estimates are below 5 s on this profile. The profile was accepted as sufficient to finish the learning stage. This does not confirm the criterion for a higher load, a production environment or other hardware; studying a higher load is left as a separate item.
 
-### Сопоставимые прогоны после полной сверки
+### Comparable runs after the full reconciliation
 
-9 декабря 2026 года после двусторонней сверки и проверки нового сообщения Kafka выполнены прогоны при **10 чтениях и 5 POST/с**, каждый по 60 секунд, с паузой не менее 15 секунд. До серии первая, средняя, глубокая страницы и страница `declined` продавца `879976543` совпали в обоих API по 20 записям и следующему курсору. Использованы ранее сохранённые курсоры; их положение относительно начала истории может изменяться. Источник чтения менялся в порядке PostgreSQL / MongoDB / MongoDB / PostgreSQL / PostgreSQL / MongoDB. Все шесть прогонов прошли HTTP-проверки без пропусков, однако HPA менял число доступных реплик Payments API в первых четырёх прогонах: по выборкам Prometheus — 2→4, 4, 4→3 и 2 соответственно. Их не включали в сопоставимые пары.
+On 9 December 2026, after the two-way reconciliation and the check of a new Kafka message, runs were done at **10 reads and 5 POST/s**, 60 seconds each, with a pause of at least 15 seconds. Before the series the first, middle and deep pages and the `declined` page of merchant `879976543` matched in both APIs in 20 records each and the next cursor. Previously saved cursors were used; their position relative to the beginning of the history may change. The read source alternated in the order PostgreSQL / MongoDB / MongoDB / PostgreSQL / PostgreSQL / MongoDB. All six runs passed the HTTP checks without drops, but HPA changed the number of available Payments API replicas in the first four runs: by Prometheus samples, 2→4, 4, 4→3 and 2 respectively. They were not included in the comparable pairs.
 
-Последнюю пару дополнили ещё двумя парами в обратном порядке; таблица содержит три пары. В выборках Prometheus каждые 5 секунд за время каждого из этих прогонов были видны две доступные реплики Payments API. Краткие изменения между выборками эта проверка может не заметить. Исходное состояние: Argo CD `Synced`/`Healthy`, PostgreSQL 3/3, History.Service и MongoDB готовы, на диске C около 8,97 GiB свободно. Использовались образы Payments API `415c6c3577ac` и History.Service `81c15185dd50`.
+The last pair was supplemented with two more pairs in reverse order; the table contains three pairs. Prometheus samples every 5 seconds during each of these runs showed two available Payments API replicas. This check may miss short changes between samples. The initial state: Argo CD `Synced`/`Healthy`, PostgreSQL 3/3, History.Service and MongoDB ready, about 8.97 GiB free on drive C. The images were Payments API `415c6c3577ac` and History.Service `81c15185dd50`.
 
-| Пара | Источник | p99 первая / средняя / глубокая / declined, мс | p99 POST, мс | CPU PostgreSQL, ядер | Макс. lag истории | Макс. p99 задержки истории, мс |
+| Pair | Source | p99 first / middle / deep / declined, ms | p99 POST, ms | PostgreSQL CPU, cores | Max history lag | Max p99 of the history delay, ms |
 |---|---|---|---:|---:|---:|---:|
-| 1 | PostgreSQL | 46 / 32 / 46 / 52 | 440 | 0,370 | 1 | 563 |
-| 1 | MongoDB | 92 / 108 / 129 / 92 | 514 | 0,407 | 1 | 487 |
-| 2 | MongoDB | 66 / 46 / 60 / 63 | 430 | 0,328 | 1 | 563 |
-| 2 | PostgreSQL | 24 / 20 / 32 / 21 | 210 | 0,277 | 0 | 469 |
-| 3 | PostgreSQL | 24 / 20 / 18 / 29 | 249 | 0,269 | 1 | 408 |
-| 3 | MongoDB | 38 / 30 / 33 / 42 | 271 | 0,236 | 1 | 703 |
+| 1 | PostgreSQL | 46 / 32 / 46 / 52 | 440 | 0.370 | 1 | 563 |
+| 1 | MongoDB | 92 / 108 / 129 / 92 | 514 | 0.407 | 1 | 487 |
+| 2 | MongoDB | 66 / 46 / 60 / 63 | 430 | 0.328 | 1 | 563 |
+| 2 | PostgreSQL | 24 / 20 / 32 / 21 | 210 | 0.277 | 0 | 469 |
+| 3 | PostgreSQL | 24 / 20 / 18 / 29 | 249 | 0.269 | 1 | 408 |
+| 3 | MongoDB | 38 / 30 / 33 / 42 | 271 | 0.236 | 1 | 703 |
 
-Все шесть строк таблицы имеют ноль ошибок проверок и ноль пропущенных итераций, примерно 900–902 запроса на прогон. Прочитанные страницы были одинаковыми до серии, а поток записи использовал других тестовых продавцов. p99 для каждого типа чтения рассчитан примерно по 150 запросам и поэтому чувствителен к единичным задержкам. CPU — среднее суммы контейнеров PostgreSQL по выборкам каждые 5 с с 30-й секунды до конца прогона; `rate` использует окно 1 минута, поэтому начало окна захватывает время до прогона. Lag и p99 задержки истории — максимумы выборок за тот же период, p99 приблизителен из-за бакетов гистограммы. Метрика ожидающих соединение Npgsql после выкатки отсутствовала: её нельзя считать нулём.
+All six rows of the table have zero check errors and zero dropped iterations, with about 900–902 requests per run. The pages read were identical before the series, and the write flow used other test merchants. The p99 for each type of read is calculated from about 150 requests and is therefore sensitive to single delays. CPU is the average of the sum of the PostgreSQL containers over samples every 5 s from second 30 to the end of the run; `rate` uses a window of 1 minute, so the start of the window covers time before the run. Lag and the p99 of the history delay are the maximums of the samples over the same period, and p99 is approximate because of the histogram buckets. The metric of requests waiting for an Npgsql connection was absent after the rollout: it cannot be considered zero.
 
-В этих трёх парах p99 чтения PostgreSQL ниже, чем у MongoDB, но стенд и k6 делят ресурсы одного ноутбука, выборка невелика, а условия не полностью изолированы. Результат относится только к указанному набору и профилю; по нему нельзя утверждать об общем превосходстве базы или предельной производительности. Записи тестовых платежей остались на стенде. Сырые результаты первых шести прогонов и дополнительных четырёх сохранены локально в исключённых из Git каталогах `load/reports/history-verified-20261209/` и `load/reports/history-controlled-20261209/`.
+In these three pairs the PostgreSQL read p99 is lower than MongoDB's, but the stand and k6 share the resources of one laptop, the sample is small, and the conditions are not fully isolated. The result applies only to the given set and profile; it does not support a claim that one database is better in general or about the performance limit. The test payment records remained on the stand. The raw results of the first six runs and of the four additional ones are saved locally in the directories `load/reports/history-verified-20261209/` and `load/reports/history-controlled-20261209/`, excluded from Git.
 
-## Восстановление новой базы и внезапная остановка History.Service — 13 декабря 2026 года
+## Rebuilding a new database and a sudden stop of History.Service, 13 December 2026
 
-На локальном k3d использован образ `ghcr.io/zr-roman/history-service:903b9785dd93`. Созданы отдельные базы `history_drill_20261213` и `history_drill_empty_20261213` в работающем экземпляре MongoDB, отдельные группы Kafka и временный экземпляр History.Service. Рабочая база `history` и рабочий потребитель не заменялись. Обе базы до начала соответствующих прогонов отсутствовали. Изоляция логическая: MongoDB, Kafka, PostgreSQL и ресурсы ноутбука общие.
+The image `ghcr.io/zr-roman/history-service:903b9785dd93` was used on the local k3d. Separate databases `history_drill_20261213` and `history_drill_empty_20261213` were created in the running MongoDB instance, along with separate Kafka groups and a temporary History.Service instance. The main database `history` and the main consumer were not replaced. Neither database existed before its run started. The isolation is logical: MongoDB, Kafka, PostgreSQL and the laptop's resources are shared.
 
-В первом прогоне при 3 платежах/с в течение двух минут принято 360 запросов без ошибок проверок. Задание `history-backfill-xstkg` обработало 386 129 итоговых платежей за 85 секунд. Тестовый pod был принудительно удалён в 13:59:40 UTC и новый контейнер запущен в 13:59:48 UTC; в этом промежутке создано 22 тестовых платежа. Новая группа потребителя прочитала сохранённые события; до начала backfill она успела записать в новую базу 2 296 документов. После окончания нагрузки `history-verify-m9k8q` сверил 386 463 документа с PostgreSQL: пропусков, отличий и лишних документов нет.
+In the first run, at 3 payments/s for two minutes, 360 requests were accepted without check errors. The job `history-backfill-xstkg` processed 386,129 final payments in 85 seconds. The test pod was forcibly deleted at 13:59:40 UTC and the new container was started at 13:59:48 UTC; 22 test payments were created in between. The new consumer group read the retained events; before the backfill started, it had written 2,296 documents to the new database. After the load ended, `history-verify-m9k8q` compared 386,463 documents with PostgreSQL: nothing missing, different or extra.
 
-Во втором прогоне новая база отсутствовала непосредственно перед созданием `history-backfill-q4vld`; контейнер backfill запустился в 14:02:41 UTC, а тестовый потребитель новой группы — в 14:02:42 UTC. Задание длилось 85 секунд и обработало 386 473 платежа. При профиле 3 платежа/с за две минуты принято 361 запрос без ошибок проверок и пропущенных итераций. Все 361 тестовый платёж достиг итогового статуса. После нагрузки отставание группы в восьми партициях каждого из топиков `payments.captured` и `payments.finalized` составляло ноль. Полная сверка `history-verify-f7vns` сопоставила 386 824 записи PostgreSQL и MongoDB без пропусков, отличий и лишних документов.
+In the second run the new database did not exist right before `history-backfill-q4vld` was created; the backfill container started at 14:02:41 UTC and the test consumer of the new group at 14:02:42 UTC. The job took 85 seconds and processed 386,473 payments. On a profile of 3 payments/s over two minutes 361 requests were accepted without check errors or dropped iterations. All 361 test payments reached a final status. After the load the group's lag on the eight partitions of each of the topics `payments.captured` and `payments.finalized` was zero. The full reconciliation `history-verify-f7vns` matched 386,824 PostgreSQL and MongoDB records with nothing missing, different or extra.
 
-Принудительное удаление pod проверяет восстановление после неожиданного прекращения работы экземпляра, но не гарантирует остановку в конкретный момент между записью в MongoDB и фиксацией смещения. Проверка не имитирует потерю всего экземпляра MongoDB или повреждение его хранилища и не подтверждает целевой p99 на другой нагрузке. Тестовые платежи и обе базы оставлены для проверки, временные deployment и сетевые правила удалены; рабочие сервисы готовы, Argo CD Synced/Healthy. Локальные исходные файлы нагрузки находятся в исключённом из Git `load/reports/history-isolated-20261213/`.
+Forcibly deleting the pod checks recovery after an instance stops unexpectedly, but it does not guarantee a stop at a specific moment between the write to MongoDB and the commit of the offset. The check does not imitate the loss of the whole MongoDB instance or damage to its storage and does not confirm the target p99 at another load. The test payments and both databases were kept for inspection, and the temporary deployments and network rules were deleted; the main services are ready, and Argo CD is Synced/Healthy. The local source files of the load are in `load/reports/history-isolated-20261213/`, excluded from Git.
 
-## Вебхуки: предварительные нагрузочные проверки — 15 декабря 2026 года
+## Webhooks: preliminary load checks, 15 December 2026
 
-Стенд k3d и k6 работали на одном ноутбуке Intel i5-8250U. `k6 2.2.0`, Go 1.27.0, HEAD `74f109eedebc`; сценарии замера на момент прогона были локальными изменениями. Образы: Payments API `903b9785dd93`, webhook-service и webhook-sink `f1ea3c8fcdea`. Перед серией создана резервная копия `pg-webhook-load-preflight-20261215` со статусом `completed`; предыдущая плановая копия завершилась ошибкой, её причина в ходе этих проверок не установлена. Диск C: до серии — около 8,3 ГиБ свободно, после — около 8,2 ГиБ. Данные и топики не очищались.
+The k3d stand and k6 ran on one laptop with an Intel i5-8250U. `k6 2.2.0`, Go 1.27.0, HEAD `74f109eedebc`; the measurement scenarios were local changes at the time of the run. Images: Payments API `903b9785dd93`, webhook-service and webhook-sink `f1ea3c8fcdea`. Before the series a backup `pg-webhook-load-preflight-20261215` was created with the status `completed`; the previous scheduled backup ended with an error, whose cause was not established during these checks. Drive C: had about 8.3 GiB free before the series and about 8.2 GiB after it. Data and topics were not cleared.
 
-В каждом прогоне k6 использовалась открытая модель нагрузки, 60 секунд и три отдельных обычных продавца с подпиской. На обычный поток подавалось 3 платежа/с. Три пары шли в порядке A–B, B–A, A–B. Проверялись итоговые платежи в PostgreSQL, записи доставок и соответствующие события в sink, который принимает только корректно подписанные запросы. Число доступных реплик в начале и конце каждого прогона: Payments API — 2, webhook-service при включении — 1. Изменение числа реплик между этими снимками не исключено. Нагрузка и ресурсы генератора отдельно не профилировались.
+Every k6 run used an open load model, 60 seconds and three separate ordinary merchants with a subscription. The ordinary flow got 3 payments/s. Three pairs went in the order A–B, B–A, A–B. What was checked: the final payments in PostgreSQL, the delivery records and the corresponding events in the sink, which accepts only correctly signed requests. The number of available replicas at the start and end of each run: 2 for Payments API, 1 for webhook-service when it was on. A change in the number of replicas between these snapshots is not excluded. The generator's load and resources were not profiled separately.
 
-### Приём платежей с webhook-service и без него
+### Payment intake with webhook-service and without it
 
-Профиль A: во время нагрузки webhook-service масштабирован до нуля, события оставались в Kafka; после прогона сервис включался и очередь сверялась. Профиль B: сервис работал во время нагрузки. В обоих случаях подписки уже существовали, остальные компоненты работали. Это сравнение работающего и остановленного потребителя с доставщиком; публикация событий Payments API в Kafka оставалась включённой в обоих вариантах.
+Profile A: during the load webhook-service was scaled to zero and the events stayed in Kafka; after the run the service was turned on and the queue was reconciled. Profile B: the service was running during the load. In both cases the subscriptions already existed and the other components were running. This compares a running and a stopped consumer with its deliverer; Payments API kept publishing events to Kafka in both variants.
 
-| Повтор | A: p99 ответа платежа, мс | B: p99 ответа платежа, мс | A: платежи / доставлено | B: платежи / доставлено |
+| Repeat | A: p99 of the payment response, ms | B: p99 of the payment response, ms | A: payments / delivered | B: payments / delivered |
 |---|---:|---:|---:|---:|
-| 1 | 288,73 | 199,66 | 181 / 181 | 180 / 180 |
-| 2 | 942,48 | 387,09 | 181 / 181 | 180 / 180 |
-| 3 | 507,39 | 296,30 | 181 / 181 | 181 / 181 |
+| 1 | 288.73 | 199.66 | 181 / 181 | 180 / 180 |
+| 2 | 942.48 | 387.09 | 181 / 181 | 180 / 180 |
+| 3 | 507.39 | 296.30 | 181 / 181 | 181 / 181 |
 
-Медианы p99 — 507,39 мс без webhook-service и 296,30 мс с ним. Измеренная разница составляет −41,6%, но из-за разброса и общего ноутбука она не доказывает, что включение сервиса ускоряет Payments API. У обычного потока во всех повторах были только ответы 201: 202, 429, другие ошибки и пропущенные итерации — ноль. После восстановления все 1084 уведомления доставлены с первой попытки и HTTP 204, все найдены у sink. В профиле A две из трёх оценок p99 превысили порог 500 мс из сценария этапа 3.
+The medians of p99 are 507.39 ms without webhook-service and 296.30 ms with it. The measured difference is −41.6%, but because of the spread and the shared laptop it does not prove that turning the service on speeds up Payments API. In all repeats the ordinary flow had only 201 responses: zero 202, 429, other errors and dropped iterations. After recovery all 1084 notifications were delivered on the first attempt with HTTP 204, and all were found in the sink. In profile A two of the three p99 estimates exceeded the 500 ms threshold from the stage 3 scenario.
 
-### Обычные продавцы и медленный горячий получатель
+### Ordinary merchants and a slow hot receiver
 
-Профиль A: только обычные продавцы, 3 платежа/с. Профиль B: тот же обычный поток плюс 1 платёж/с отдельного горячего продавца на временный sink в режиме `hang`. Таким образом, общий поток в B выше на 1 платёж/с: эффект медленного получателя нельзя полностью отделить от дополнительной нагрузки на платформу. Для каждого прогона использовались новые тестовые продавцы. В таблице задержка доставки — p99 от создания записи `deliveries` до её перехода в `delivered`, не полная задержка от создания платежа.
+Profile A: only ordinary merchants, 3 payments/s. Profile B: the same ordinary flow plus 1 payment/s of a separate hot merchant to a temporary sink in `hang` mode. So the total flow in B is higher by 1 payment/s: the effect of a slow receiver cannot be fully separated from the additional load on the platform. New test merchants were used for every run. In the table the delivery delay is the p99 from the creation of a `deliveries` record to its transition to `delivered`, not the full delay from the creation of the payment.
 
-**Ограничение проверки горячего получателя:** в этих прогонах проверялись наличие очереди горячего продавца и конфигурация sink в режиме `hang`, но счётчик действительно принятых sink запросов не сохранялся. Поэтому нельзя утверждать, что хотя бы один запрос дошёл до зависающего обработчика: наблюдаемая очередь могла возникнуть и по другой причине. Числа сохранены как предварительные, проверка влияния именно зависшего получателя остаётся открытой.
+**A limitation of the hot receiver check:** these runs checked that the hot merchant had a queue and that the sink was configured in `hang` mode, but the counter of requests the sink actually accepted was not saved. So it cannot be claimed that at least one request reached the hanging handler: the observed queue could have had another cause. The numbers are kept as preliminary, and checking the effect of a receiver that really hangs remains open.
 
-| Повтор | A: p99 платежа, мс | B: p99 платежа, мс | A: p99 доставки, мс | B: p99 доставки, мс | Обычные доставки A / B |
+| Repeat | A: payment p99, ms | B: payment p99, ms | A: delivery p99, ms | B: delivery p99, ms | Ordinary deliveries A / B |
 |---|---:|---:|---:|---:|---:|
-| 1 | 268,70 | 666,16 | 944,27 | 1300,78 | 181 / 181 |
-| 2 | 749,09 | 755,08 | 891,66 | 1069,94 | 181 / 180 |
-| 3 | 665,43 | 935,26 | 919,22 | 1329,77 | 181 / 181 |
+| 1 | 268.70 | 666.16 | 944.27 | 1300.78 | 181 / 181 |
+| 2 | 749.09 | 755.08 | 891.66 | 1069.94 | 181 / 180 |
+| 3 | 665.43 | 935.26 | 919.22 | 1329.77 | 181 / 181 |
 
-Медиана p99 платежей обычных продавцов — 665,43 мс в A и 755,08 мс в B (+13,5%); доставки — 919,22 и 1300,78 мс соответственно. Это наблюдение для профиля пилота, а не доказанная причинная оценка. Все 1085 обычных уведомлений были доставлены с первой попытки и HTTP 204, найдены у sink; пропущенных итераций, 202, 429 и других ошибок обычного потока не было. В каждом B все 61 платежей горячего продавца получили 201 и все 61 соответствующих доставки ожидали в очереди; после отключения тестовых подписок 183 записи переведены в `dead` с `subscription_disabled` и оставлены в базе. Очередь готовых обычных доставок в снимках каждые 10 секунд составляла 0–6 записей, но минутный прогон не проверяет отсутствие устойчивого роста на пятиминутном профиле. Оценки p99 обычных платежей во всех B и в двух из трёх A превысили 500 мс.
+The median p99 of ordinary merchants' payments is 665.43 ms in A and 755.08 ms in B (+13.5%); of deliveries, 919.22 and 1300.78 ms respectively. This is an observation for the pilot profile, not a proven causal estimate. All 1085 ordinary notifications were delivered on the first attempt with HTTP 204 and found in the sink; the ordinary flow had no dropped iterations, 202, 429 or other errors. In every B all 61 payments of the hot merchant got 201, and all 61 corresponding deliveries were waiting in the queue; after the test subscriptions were turned off, 183 records were moved to `dead` with `subscription_disabled` and left in the database. The queue of ready ordinary deliveries in snapshots every 10 seconds was 0–6 records, but a one-minute run does not check that there is no steady growth on a five-minute profile. The p99 estimates of ordinary payments exceeded 500 ms in all B runs and in two of the three A runs.
 
-### Очередь с хвостом 100 000 записей на отдельном PostgreSQL
+### A queue with a tail of 100,000 records on a separate PostgreSQL
 
-На изолированном PostgreSQL 17 повторён существующий `EXPLAIN ANALYZE` фактического `claim`: в трёх повторах при занятом URL просмотрено по 7 строк доставок за 3,153 / 1,900 / 2,108 мс, после освобождения URL — по 6 строк за 1,236 / 1,500 / 2,007 мс. Это план на конкретном наборе данных, не распределение задержек под нагрузкой.
+On an isolated PostgreSQL 17 the existing `EXPLAIN ANALYZE` of the actual `claim` was repeated: in three repeats with a busy URL 7 delivery rows each were scanned in 3.153 / 1.900 / 2.108 ms, and after the URL was freed 6 rows each in 1.236 / 1.500 / 2.007 ms. This is a plan on a specific data set, not a distribution of latencies under load.
 
-Дополнительный синтетический тест `Test_Queue_Storage_Experiment` сравнил пустой горячий хвост и 100 000 `pending` за занятым URL. В каждом повторе заранее создавались 200 готовых заданий для десяти обычных продавцов; четыре параллельных исполнителя двух экземпляров `Runner` вызывали `claim` и `finish` с успешным результатом 204 без HTTP. Дополнительная транзакция замеряла ожидание advisory lock и сама участвовала в конкуренции. В таблице p99 измерен по 200 операциям `claim` и `finish` и примерно 103–104 пробам ожидания lock; это короткий закрытый профиль, не пять минут нагрузки и не k3d.
+An additional synthetic test, `Test_Queue_Storage_Experiment`, compared an empty hot tail with 100,000 `pending` behind a busy URL. In every repeat 200 ready tasks for ten ordinary merchants were created in advance; four parallel workers of two `Runner` instances called `claim` and `finish` with a successful 204 result without HTTP. An additional transaction measured the wait for the advisory lock and took part in the contention itself. In the table p99 is measured over 200 `claim` and `finish` operations and about 103–104 probes of waiting for the lock; this is a short closed profile, not five minutes of load and not k3d.
 
-| Повтор / профиль | p99 claim, мс | p99 finish, мс | p99 ожидания пробного lock, мс | Время обработки 200, с |
+| Repeat / profile | p99 claim, ms | p99 finish, ms | p99 of the wait for the probe lock, ms | Time to process 200, s |
 |---|---:|---:|---:|---:|
-| 1 / без хвоста | 173,60 | 284,97 | 157,56 | 6,90 |
-| 1 / хвост 100k | 331,32 | 247,70 | 188,32 | 7,49 |
-| 2 / хвост 100k | 163,62 | 133,29 | 118,37 | 5,66 |
-| 2 / без хвоста | 163,47 | 104,16 | 137,01 | 5,55 |
-| 3 / без хвоста | 155,38 | 113,42 | 89,24 | 5,48 |
-| 3 / хвост 100k | 162,06 | 144,04 | 116,79 | 5,84 |
+| 1 / no tail | 173.60 | 284.97 | 157.56 | 6.90 |
+| 1 / tail 100k | 331.32 | 247.70 | 188.32 | 7.49 |
+| 2 / tail 100k | 163.62 | 133.29 | 118.37 | 5.66 |
+| 2 / no tail | 163.47 | 104.16 | 137.01 | 5.55 |
+| 3 / no tail | 155.38 | 113.42 | 89.24 | 5.48 |
+| 3 / tail 100k | 162.06 | 144.04 | 116.79 | 5.84 |
 
-Все задания обычных продавцов в этой изолированной серии завершились. Оценки пробного ожидания превысили предварительные 50 мс во всех повторах, включая профиль без хвоста. Из-за добавленного пробного клиента, малого числа выборок и отличия среды это не подтверждает и не опровергает выполнение порога на стенде. Первая синтетическая серия частично совпала с резервным копированием и не включена в таблицу: её p99 пробного lock в порядке «без хвоста / хвост» составил 772 / 930, 87 / 108 и 234 / 549 мс. Повторная таблица выше получена после завершения копирования и с чередованием порядка.
+All tasks of ordinary merchants in this isolated series finished. The estimates of the probe wait exceeded the preliminary 50 ms in all repeats, including the profile without a tail. Because of the added probe client, the small number of samples and the different environment, this neither confirms nor refutes that the threshold is met on the stand. The first synthetic series partly coincided with a backup and is not in the table: its p99 of the probe lock in the order "no tail / tail" was 772 / 930, 87 / 108 and 234 / 549 ms. The repeated table above was obtained after the backup finished, with alternating order.
 
-Сырые результаты k6 и снимки очереди находятся локально в исключённых из Git каталогах `load/reports/webhook-pilot-20261215-171345/` и `load/reports/webhook-overhead-20261215-172523/`; пробная десятисекундная пара — в `webhook-pilot-20261215-171002/`. После переноса сценария проведена дополнительная техническая пара по 5 секунд (`webhook-pilot-20261215-173749/`): обычные доставки 16/16 в каждом прогоне, ещё пять горячих доставок после очистки переведены в `dead`. Эта пара не входит в таблицы. Итоговое состояние: тестовые подписки отключены, временный sink и сетевые правила удалены, исходный список адресов webhook-service восстановлен, Argo CD `Synced` / `Healthy`, активная очередь пуста. Тестовые платежи и доставки сохранены. Команды и ограничения повторения — в [WebhookPilot](../load/WebhookPilot/README.md).
+The raw k6 results and the queue snapshots are kept locally in the directories `load/reports/webhook-pilot-20261215-171345/` and `load/reports/webhook-overhead-20261215-172523/`, excluded from Git; the ten-second trial pair is in `webhook-pilot-20261215-171002/`. After the scenario was moved, an additional technical pair of 5 seconds each was run (`webhook-pilot-20261215-173749/`): ordinary deliveries 16/16 in each run, and five more hot deliveries were moved to `dead` after the cleanup. This pair is not in the tables. The final state: the test subscriptions are off, the temporary sink and network rules are deleted, the original webhook-service address list is restored, Argo CD is `Synced` / `Healthy`, and the active queue is empty. The test payments and deliveries are kept. The commands and the limitations of repeating this are in [WebhookPilot](../load/WebhookPilot/README.md).
 
-Полный критерий этапа остаётся открытым: нужны замеры с рабочей нагрузкой и ресурсами генератора, а также отдельный профиль из [backlog, задача 14](backlog.md#14-блокировка-очереди-вебхуков-и-горячий-получатель) с большим хвостом и несколькими репликами на k3d. p99 ожидания lock в работающем webhook-service сейчас не измеряется.
+The full criterion of the stage remains open: it needs measurements with the working load and the generator's resources, as well as the separate profile from [backlog, item 14](backlog.md#14-the-webhook-queue-lock-and-a-hot-receiver) with a large tail and several replicas on k3d. The p99 of waiting for the lock in a running webhook-service is not measured now.
 
-**Попытка контрольного повтора 16 декабря.** В сценарий добавлена проверка счётчика подписанных запросов, принятых горячим sink до зависания. Во время подготовки к повторной серии свободное место на C: уменьшилось примерно с 7,49 до 7,01 ГиБ, новый pod webhook-service получил отказ соединения с PostgreSQL, и началась плановая резервная копия. Подготовку остановили до создания тестовых подписок и платежей; исходный список адресов webhook-service возвращён, временные ресурсы удалены, синхронизация Argo CD возобновлена. Копия `pg-daily-20261216030000` впоследствии завершилась успешно, Argo CD вернулся в `Synced` / `Healthy`; на C: оставалось около 6,85 ГиБ. Контрольная серия не проводилась; результаты за 15 декабря остаются с указанным ограничением.
+**An attempt at a control repeat on 16 December.** A check of the counter of signed requests that the hot sink accepted before hanging was added to the scenario. While the repeated series was being prepared, free space on C: fell from about 7.49 to 7.01 GiB, a new webhook-service pod got a connection refusal from PostgreSQL, and a scheduled backup started. The preparation was stopped before test subscriptions and payments were created; the original webhook-service address list was restored, the temporary resources were deleted, and the Argo CD synchronization was resumed. The backup `pg-daily-20261216030000` later finished successfully, and Argo CD returned to `Synced` / `Healthy`; about 6.85 GiB remained on C:. The control series was not run; the results of 15 December stand with the limitation given.
 
-# Этап 7: база перед изменениями
+# Stage 7: the baseline before the changes
 
-Что держит текущий код до правок этапа 7 ([план](stage-7.md)): ступени без горячего продавца, цена одного платежа по процессам и по исходам. С этими числами сравнивается каждое изменение этапа. Замеры 23.12.2026, коммит `9218db3`.
+What the current code sustains before the stage 7 changes ([plan](stage-7.md)): steps without a hot merchant, and the price of one payment by process and by outcome. Every change of the stage is compared with these numbers. Measured on 23 Dec 2026, commit `9218db3`.
 
-## Коротко
+## In short
 
-- **База — 750 платежей в секунду.** Это последняя ступень, где пороги пройдены в 3 повторах из 3: p99 127 мс, пропущенных итераций нет. На 1000 пороги не пройдены ни в одном повторе. По критерию этапа колено должно сдвинуться хотя бы на ступень, то есть 1000 должна пройти 3 из 3.
-- **Потолок — 1040–1100 платежей в секунду.** Сколько бы k6 ни пытался отправить, от 1250 до 2000, больше не проходит: процессор ноутбука занят на 97–99 %.
-- **Платёж стоит около 7 мс процессора**, из них PostgreSQL — 3,9 мс, Payments.Api — 1,8 мс (на 750 в секунду). Коммитов в базе payments — 6 на платёж, хотя пишущих команд три: вторую половину даёт `DISCARD ALL`, который Npgsql шлёт, когда соединение снова берут из пула.
-- **Асинхронная часть не отстаёт** и на 2000: outbox не старше 1,1 с, журнал догоняет за секунду, `/invariants` — ok во всех повторах.
+- **The baseline is 750 payments per second.** This is the last step where the thresholds pass in 3 repeats out of 3: p99 127 ms, no dropped iterations. At 1000 the thresholds do not pass in any repeat. By the criterion of the stage the knee must move by at least one step, that is, 1000 must pass 3 out of 3.
+- **The ceiling is 1040–1100 payments per second.** However much k6 tries to send, from 1250 to 2000, no more goes through: the laptop's processor is 97–99% busy.
+- **A payment costs about 7 ms of processor time**, of which PostgreSQL takes 3.9 ms and Payments.Api 1.8 ms (at 750 per second). There are 6 commits per payment in the payments database, although there are three writing commands: the other half comes from `DISCARD ALL`, which Npgsql sends when a connection is taken from the pool again.
+- **The asynchronous part does not fall behind** even at 2000: the outbox is no older than 1.1 s, the journal catches up within a second, and `/invariants` is ok in all repeats.
 
-## Стенд и методика
+## Stand and method
 
 | | |
 |---|---|
-| Матрица | три повтора по 120 с, перед каждым 30 с фона, прогрев 60 с, `--fresh`; лимитер включён, `FakeAntifraud` разрешает всё, эмулятор банка с настройками по умолчанию |
-| Серии | 500 и 750 — `matrix-20261223-195101`; 1000–2000 — `matrix-20261223-163603`; исходы на 1000 — `matrix-20261223-172606` |
-| Условия | k3d остановлен, `payments-mongo` остановлен, `synchronous_commit` включён |
-| Цена платежа | процессорное время процесса за окно нагрузки минус фон, делённое на число платежей, дошедших до итогового статуса; коммиты — по `pg_stat_database.xact_commit` |
+| Matrix | three repeats of 120 s, 30 s of background before each, a warm-up of 60 s, `--fresh`; the limiter is on, `FakeAntifraud` allows everything, the bank emulator has its default settings |
+| Series | 500 and 750: `matrix-20261223-195101`; 1000–2000: `matrix-20261223-163603`; outcomes at 1000: `matrix-20261223-172606` |
+| Conditions | k3d stopped, `payments-mongo` stopped, `synchronous_commit` on |
+| Price of a payment | the processor time of a process over the load window minus the background, divided by the number of payments that reached a final status; commits are from `pg_stat_database.xact_commit` |
 
-**Одна серия отброшена.** Первый прогон 500 и 750 (`matrix-20261223-183609`) шёл с открытыми браузером и чатами и с проверкой Defender: посторонние процессы занимали 0,69–3,07 логического процессора из 8, p99 доходил до 2053 мс. В повторной серии они занимали 0,23–0,38, в двух других — 0,19–0,60. После этого Matrix считает посторонние процессы сама и не берёт в медианы повтор, где их больше 0,7.
+**One series was discarded.** The first run of 500 and 750 (`matrix-20261223-183609`) went with a browser and chats open and with a Defender scan: unrelated processes took 0.69–3.07 of the 8 logical processors, and p99 reached 2053 ms. In the repeated series they took 0.23–0.38, and in the other two 0.19–0.60. After this Matrix counts unrelated processes itself and does not take into the medians a repeat where they exceed 0.7.
 
-## Ступени
+## Steps
 
-Медианы трёх повторов.
+Medians of three repeats.
 
-| Темп | Дошло до итога, /с | Не отправлено | Ответ: p50 / p95 / p99, мс | PostgreSQL, мс | Payments.Api, мс | Ledger, мс | Коммитов | Пороги |
+| Rate | Reached a final status, /s | Not sent | Response: p50 / p95 / p99, ms | PostgreSQL, ms | Payments.Api, ms | Ledger, ms | Commits | Thresholds |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| 500 | 500 | 0 % | 72 / 84 / 91 | 4,32 | 2,40 | 0,28 | 6,27 | 3 из 3 |
-| **750** | **750** | **0 %** | **83 / 107 / 127** | **3,87** | **1,78** | **0,14** | **6,10** | **3 из 3** |
-| 1000 | 988 | 1,2 % | 269 / 509 / 552 | 3,47 | 1,45 | 0,06 | 5,99 | 0 из 3 |
-| 1250 | 1042 | 17 % | 478 / 541 / 580 | 3,37 | 1,35 | 0,05 | 5,97 | 0 из 3 |
-| 1500 | 1084 | 28 % | 462 / 531 / 576 | 3,33 | 1,37 | 0,05 | 5,97 | 0 из 3 |
-| 1750 | 1051 | 40 % | 478 / 545 / 576 | 3,35 | 1,35 | 0,04 | 5,97 | 0 из 3 |
-| 2000 | 1102 | 45 % | 456 / 525 / 562 | 3,30 | 1,34 | 0,04 | 5,97 | 0 из 3 |
+| 500 | 500 | 0% | 72 / 84 / 91 | 4.32 | 2.40 | 0.28 | 6.27 | 3 of 3 |
+| **750** | **750** | **0%** | **83 / 107 / 127** | **3.87** | **1.78** | **0.14** | **6.10** | **3 of 3** |
+| 1000 | 988 | 1.2% | 269 / 509 / 552 | 3.47 | 1.45 | 0.06 | 5.99 | 0 of 3 |
+| 1250 | 1042 | 17% | 478 / 541 / 580 | 3.37 | 1.35 | 0.05 | 5.97 | 0 of 3 |
+| 1500 | 1084 | 28% | 462 / 531 / 576 | 3.33 | 1.37 | 0.05 | 5.97 | 0 of 3 |
+| 1750 | 1051 | 40% | 478 / 545 / 576 | 3.35 | 1.35 | 0.04 | 5.97 | 0 of 3 |
+| 2000 | 1102 | 45% | 456 / 525 / 562 | 3.30 | 1.34 | 0.04 | 5.97 | 0 of 3 |
 
-Процессор ноутбука занят на 89 % уже на 500, на 98 % на 750 и на 97–99 % выше.
+The laptop's processor is 89% busy already at 500, 98% at 750 and 97–99% above that.
 
-- **Цену платежа можно сравнивать только на одном темпе.** Она падает с нагрузкой: 4,32 мс PostgreSQL на 500 и 3,30 на 2000. Разброс PostgreSQL между повторами одной ступени — не больше 3 %, это гораздо меньше разброса p99.
-- **Выше 1000 время ответа ничего не говорит.** k6 держит не больше 500 одновременных запросов, и очередь дальше не растёт: растёт доля неотправленных.
-- **Куда уходит процессор на 1000 в секунду** (примерно 7,5 логического процессора из 8): PostgreSQL — 3,3–3,4, Payments.Api — 1,4, виртуальная машина Docker (Kafka, Redis, дашборд) — 1,2, k6 — 0,65, эмулятор банка — 0,3, `com.docker.backend` — 0,17.
+- **The price of a payment can be compared only at one rate.** It falls with the load: 4.32 ms of PostgreSQL at 500 and 3.30 at 2000. The PostgreSQL spread between repeats of one step is at most 3%, much smaller than the spread of p99.
+- **Above 1000 the response time says nothing.** k6 holds at most 500 concurrent requests, and the queue does not grow further: the share of unsent requests does.
+- **Where the processor goes at 1000 per second** (about 7.5 of the 8 logical processors): PostgreSQL 3.3–3.4, Payments.Api 1.4, the Docker virtual machine (Kafka, Redis, the dashboard) 1.2, k6 0.65, the bank emulator 0.3, `com.docker.backend` 0.17.
 
-## Исходы
+## Outcomes
 
-Отдельные прогоны на 1000 в секунду, где все платежи заканчиваются одним исходом, и смесь в той же серии.
+Separate runs at 1000 per second where all payments end with one outcome, and a mix in the same series.
 
-| Исход | Дошло до итога, /с | Не отправлено | Ответ: p50 / p95 / p99, мс | PostgreSQL, мс | Payments.Api, мс | Ledger, мс | Коммитов |
+| Outcome | Reached a final status, /s | Not sent | Response: p50 / p95 / p99, ms | PostgreSQL, ms | Payments.Api, ms | Ledger, ms | Commits |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| смесь | 992 | 0,81 % | 239 / 436 / 497 | 3,43 | 1,43 | 0,07 | 6,00 |
-| `captured` | 994 | 0,63 % | 219 / 378 / 434 | 3,47 | 1,43 | 0,07 | 6,04 |
-| `declined` | 1000 | 0 % | 76 / 96 / 112 | 2,67 | 1,50 | 0 | 4,12 |
-| `voided` | 971 | 2,9 % | 448 / 543 / 579 | 3,23 | 1,72 | 0 | 6,03 |
+| mix | 992 | 0.81% | 239 / 436 / 497 | 3.43 | 1.43 | 0.07 | 6.00 |
+| `captured` | 994 | 0.63% | 219 / 378 / 434 | 3.47 | 1.43 | 0.07 | 6.04 |
+| `declined` | 1000 | 0% | 76 / 96 / 112 | 2.67 | 1.50 | 0 | 4.12 |
+| `voided` | 971 | 2.9% | 448 / 543 / 579 | 3.23 | 1.72 | 0 | 6.03 |
 
-Проверка: цена смеси, сложенная из цен исходов по их долям, — PostgreSQL 3,45 мс против измеренных 3,43, Payments.Api 1,43 и 1,43, коммитов 6,00 и 6,00. Отклонённый платёж дешевле на один переход статуса, это 0,8 мс PostgreSQL и два коммита, и с ним 1000 в секунду проходит.
+A check: the price of the mix, added up from the prices of the outcomes by their shares, is 3.45 ms for PostgreSQL against the measured 3.43, 1.43 and 1.43 for Payments.Api, and 6.00 and 6.00 commits. A declined payment is cheaper by one status transition, which is 0.8 ms of PostgreSQL and two commits, and with it 1000 per second passes.
 
-## Что из этого следует
+## What follows from this
 
-- **Упираемся в процессор, и больше всех его берёт PostgreSQL.** Направление этапа подтверждается: снижать цену платежа в базе.
-- **Групповая вставка одна до 1500 не доведёт.** Она убирает одну из трёх пишущих команд. Оценка, не замер: экономия не больше 1 мс из примерно 7, потолок около 1250–1300.
-- **Половину коммитов можно убрать настройкой.** `No Reset On Close=true` отключает `DISCARD ALL`. Сам `DISCARD ALL` ничего не пишет на диск, поэтому процессора сэкономится меньше, чем коммитов. Сколько именно, покажет отдельный опыт до групповой вставки: иначе оба выигрыша смешаются.
-- **Сравнивать время ответа «до и после» надо на 750, а не на 1000.** На 1000 база уже за коленом, и p50 от 239 до 269 мс — это очередь, а не цена обработки.
+- **We are limited by the processor, and PostgreSQL takes the most of it.** The direction of the stage is confirmed: lower the price of a payment in the database.
+- **Batched inserts alone will not get to 1500.** They remove one of the three writing commands. An estimate, not a measurement: a saving of at most 1 ms out of about 7, and a ceiling of about 1250–1300.
+- **Half of the commits can be removed by a setting.** `No Reset On Close=true` turns off `DISCARD ALL`. `DISCARD ALL` itself writes nothing to disk, so less processor time than commits will be saved. How much exactly will be shown by a separate experiment before batched inserts: otherwise the two gains would mix.
+- **The response time "before and after" must be compared at 750, not at 1000.** At 1000 the baseline is already beyond the knee, and a p50 of 239 to 269 ms is the queue, not the price of processing.
 
-## Ограничения
+## Limitations
 
-- Три серии сняты в разное время одного дня; ступени 750 и 1000 — в разных сериях.
-- В серии 500 и 750 был открыт диспетчер задач (0,06–0,11 логического процессора).
-- На 1750 и 2000 k6 получил 74–181 отказ в соединении на повтор (не больше 0,14 % запросов), все в первую секунду нагрузки.
-- Число команд не снималось: `pg_stat_statements` требует `shared_preload_libraries` и перезапуска PostgreSQL. Вместо него — счётчик коммитов базы.
+- The three series were taken at different times of one day; the 750 and 1000 steps are in different series.
+- In the series of 500 and 750 Task Manager was open (0.06–0.11 of a logical processor).
+- At 1750 and 2000 k6 got 74–181 connection refusals per repeat (at most 0.14% of the requests), all in the first second of the load.
+- The number of commands was not recorded: `pg_stat_statements` requires `shared_preload_libraries` and a PostgreSQL restart. The database's commit counter is used instead.
 
-## Как воспроизвести
+## How to reproduce
 
-Закрыть браузер, чаты и диспетчер задач, k3d остановить.
+Close the browser, the chats and Task Manager; stop k3d.
 
 ```powershell
 docker stop payments-mongo
@@ -2109,58 +2111,58 @@ dotnet run --project load\Matrix -c Release -- --fresh --rates 1000 --outcomes m
 docker start payments-mongo
 ```
 
-# Этап 7: опыт с `No Reset On Close`
+# Stage 7: the experiment with `No Reset On Close`
 
-Npgsql шлёт `DISCARD ALL`, когда соединение снова берут из пула, и это половина коммитов платежа ([база](#этап-7-база-перед-изменениями)). Вопрос опыта: сколько даёт отказ от сброса и проходит ли с ним 1000 платежей в секунду. Замеры 24.12.2026.
+Npgsql sends `DISCARD ALL` when a connection is taken from the pool again, and this is half of a payment's commits ([the baseline](#stage-7-the-baseline-before-the-changes)). The question of the experiment: how much giving up the reset saves and whether 1000 payments per second pass with it. Measured on 24 Dec 2026.
 
-## Коротко
+## In short
 
-- **PostgreSQL тратит на платёж на 9–11 % меньше процессора**, коммитов вдвое меньше: 3 вместо 6. Выигрыш виден в каждом повторе, диапазоны не пересекаются.
-- **На 750 в секунду ответ быстрее:** p99 114 мс против 128.
-- **1000 в секунду прошла в 2 повторах из 3.** Без настройки — ни в одном. По критерию этапа (3 из 3) новая ступень не взята.
+- **PostgreSQL spends 9–11% less processor time per payment**, and there are half as many commits: 3 instead of 6. The gain is visible in every repeat, and the ranges do not overlap.
+- **At 750 per second the response is faster:** p99 114 ms against 128.
+- **1000 per second passed in 2 repeats out of 3.** Without the setting, in none. By the criterion of the stage (3 out of 3) the new step is not reached.
 
-## Методика
+## Method
 
-Две серии подряд, ночью, на одной сборке: `--fresh --rates 750,1000 --repeats 3` со сбросом соединений (`matrix-20261224-022245`) и с `No Reset On Close=true` (`matrix-20261224-024319`). Настройка менялась только у Payments.Api. Остальное — как в базе. Коммит `9218db3` и незакоммиченный параметр Matrix, который тогда назывался `--no-reset-on-close`, а теперь — `--reset-on-close off`.
+Two series in a row, at night, on one build: `--fresh --rates 750,1000 --repeats 3` with the connection reset (`matrix-20261224-022245`) and with `No Reset On Close=true` (`matrix-20261224-024319`). The setting was changed only for Payments.Api. The rest is as in the baseline. Commit `9218db3` and an uncommitted Matrix parameter, which was then called `--no-reset-on-close` and is now `--reset-on-close off`.
 
-## Результаты
+## Results
 
-Медианы трёх повторов: без настройки → с настройкой.
+Medians of three repeats: without the setting → with the setting.
 
-| Темп | PostgreSQL, мс на платёж | Payments.Api, мс на платёж | Коммитов на платёж | p50, мс | p99, мс | Не отправлено | Пороги |
+| Rate | PostgreSQL, ms per payment | Payments.Api, ms per payment | Commits per payment | p50, ms | p99, ms | Not sent | Thresholds |
 |---|---:|---:|---:|---:|---:|---:|---|
-| 750 | 3,93 → 3,57 | 1,77 → 1,76 | 6,10 → 3,06 | 84 → 79 | 128 → 114 | 0 → 0 % | 3 из 3 → 3 из 3 |
-| 1000 | 3,49 → 3,11 | 1,46 → 1,42 | 5,99 → 3,01 | 278 → 111 | 508 → 243 | 0,76 → 0,07 % | 0 из 3 → 2 из 3 |
+| 750 | 3.93 → 3.57 | 1.77 → 1.76 | 6.10 → 3.06 | 84 → 79 | 128 → 114 | 0 → 0% | 3 of 3 → 3 of 3 |
+| 1000 | 3.49 → 3.11 | 1.46 → 1.42 | 5.99 → 3.01 | 278 → 111 | 508 → 243 | 0.76 → 0.07% | 0 of 3 → 2 of 3 |
 
-1000 в секунду по повторам:
+1000 per second by repeat:
 
-| Повтор | PostgreSQL, мс: без / с | p99, мс: без / с | Не отправлено: без / с | Посторонние процессы: без / с | Пороги: без / с |
+| Repeat | PostgreSQL, ms: without / with | p99, ms: without / with | Not sent: without / with | Unrelated processes: without / with | Thresholds: without / with |
 |---|---:|---:|---:|---:|---|
-| a | 3,50 / 3,15 | 532 / 173 | 0,88 / 0 % | 0,35 / 0,21 | нет / да |
-| b | 3,45 / 3,11 | 508 / 243 | 0,76 / 0,07 % | 0,34 / 0,33 | нет / да |
-| c | 3,49 / 3,11 | 506 / 714 | 0,72 / 1,6 % | 0,31 / 0,62 | нет / нет |
+| a | 3.50 / 3.15 | 532 / 173 | 0.88 / 0% | 0.35 / 0.21 | no / yes |
+| b | 3.45 / 3.11 | 508 / 243 | 0.76 / 0.07% | 0.34 / 0.33 | no / yes |
+| c | 3.49 / 3.11 | 506 / 714 | 0.72 / 1.6% | 0.31 / 0.62 | no / no |
 
-`/invariants` — ok во всех 12 повторах, журнал догоняет за секунду. Серия без настройки повторила базу: PostgreSQL 3,93 и 3,49 мс против 3,87 и 3,47.
+`/invariants` is ok in all 12 repeats, and the journal catches up within a second. The series without the setting repeated the baseline: PostgreSQL 3.93 and 3.49 ms against 3.87 and 3.47.
 
-## Что случилось в повторе c
+## What happened in repeat c
 
-- **Это отдельные провалы, а не постоянная перегрузка.** Цена платежа та же, что в a и b. Но в 17 секундах из 120 у k6 было занято 300 и больше виртуальных пользователей: на 1–2-й, 62–65-й, 74–84-й, 95–97-й и 119–120-й. В a и b таких секунд нет, а без настройки их 44–67 на повтор.
-- **В провалах тормозил весь стенд, а не база.** Payments.Api 7 раз не дождалась Redis за 100 мс, а на 75–77-й секунде 4 запроса к банку не уложились в 300 мс.
-- **Вероятная причина — посторонние процессы.** Они заняли 0,62 логического процессора против 0,21 и 0,33 в a и b: вдвое больше взял Defender, заметно больше — `claude.exe` и `svchost.exe`, появились `GitHubDesktop.exe` и `git.exe`. При занятых на 99 % процессорах запаса на это нет. Доказать нельзя: Matrix пишет средние по процессам за повтор, а не по секундам.
-- **Повтор засчитан как провал.** Порог 0,7 он не перешёл, а менять порог после того, как известен результат, нельзя.
+- **These are separate dips, not a constant overload.** The price of a payment is the same as in a and b. But in 17 seconds out of 120 k6 had 300 or more virtual users busy: seconds 1–2, 62–65, 74–84, 95–97 and 119–120. In a and b there are no such seconds, and without the setting there are 44–67 of them per repeat.
+- **In the dips the whole stand slowed down, not the database.** 7 times Payments.Api did not get a response from Redis within 100 ms, and at seconds 75–77 4 requests to the bank did not fit into 300 ms.
+- **The likely cause is unrelated processes.** They took 0.62 of a logical processor against 0.21 and 0.33 in a and b: Defender took twice as much, `claude.exe` and `svchost.exe` noticeably more, and `GitHubDesktop.exe` and `git.exe` appeared. With the processors 99% busy there is no reserve for this. It cannot be proven: Matrix writes averages by process for a repeat, not by second.
+- **The repeat is counted as a failure.** It did not cross the threshold of 0.7, and the threshold must not be changed after the result is known.
 
-## Что из этого следует
+## What follows from this
 
-- **Выигрыш настройки доказан ценой платежа**, от повтора c он не зависит.
-- **1000 в секунду — на самом краю.** Процессор занят на 99 % и в удачных повторах. Чтобы ступень проходила уверенно, нужна следующая экономия, групповая вставка.
-- **Настройка включена постоянно** (24.12.2026, решение Романа). `AdvisoryLeaderLock` теперь снимает блокировку сам, раньше он рассчитывал на `DISCARD ALL` ([план, задача 2а](stage-7.md#задачи)). В кластере строка подключения своя (`deploy/k8s/payments-api.yaml`), там настройки пока нет.
+- **The gain of the setting is proven by the price of a payment**, which does not depend on repeat c.
+- **1000 per second is at the very edge.** The processor is 99% busy even in the successful repeats. For the step to pass with confidence, the next saving is needed: batched inserts.
+- **The setting is on permanently** (24 Dec 2026, Roman's decision). `AdvisoryLeaderLock` now releases the lock itself; it used to rely on `DISCARD ALL` ([plan, task 2a](stage-7.md#tasks)). The cluster has its own connection string (`deploy/k8s/payments-api.yaml`), and the setting is not there yet.
 
-## Ограничения
+## Limitations
 
-- Серии шли одна за другой, а не вперемежку. Дрейф стенда за 40 минут не исключён, но серия без настройки совпала с базой, снятой за несколько часов до неё.
-- Во время обеих серий работал диспетчер задач (0,05–0,12 логического процессора).
+- The series went one after the other, not interleaved. A drift of the stand over 40 minutes is not excluded, but the series without the setting matched the baseline taken several hours before it.
+- Task Manager was running during both series (0.05–0.12 of a logical processor).
 
-## Как воспроизвести
+## How to reproduce
 
 ```powershell
 docker stop payments-mongo
@@ -2169,118 +2171,118 @@ dotnet run --project load\Matrix -c Release -- --fresh --rates 750,1000 --repeat
 docker start payments-mongo
 ```
 
-# Этап 7: точка отсчёта для групповой вставки
+# Stage 7: the reference point for batched inserts
 
-Повтор 750 и 1000 на коде, где `No Reset On Close=true` включена постоянно. Вопросы: подтверждается ли экономия и проходит ли 1000 платежей в секунду 3 из 3. Замеры 24.12.2026, 12:58–13:19, отчёт `matrix-20261224-125842`, коммит `9218db3` и незакоммиченные изменения.
+A repeat of 750 and 1000 on code where `No Reset On Close=true` is on permanently. The questions: is the saving confirmed, and do 1000 payments per second pass 3 out of 3. Measured on 24 Dec 2026, 12:58–13:19, report `matrix-20261224-125842`, commit `9218db3` and uncommitted changes.
 
-## Коротко
+## In short
 
-- **Экономия подтвердилась:** на 1000 в секунду PostgreSQL тратит 3,06–3,10 мс на платёж, как и в [опыте](#этап-7-опыт-с-no-reset-on-close) (3,11–3,15), без настройки было 3,45–3,50.
-- **1000 снова прошла 2 раза из 3.** В повторе b нарушен один порог: p95 264 мс при пределе 200. В удачных повторах p95 — 192 и 195 мс, запаса почти нет.
-- **Два повтора из трёх на 750 недействительны:** посторонние процессы заняли больше 0,7 логического процессора.
-- **Точка отсчёта — эта серия и опыт вместе:** 4 действительных повтора на 750 и 6 на 1000.
+- **The saving is confirmed:** at 1000 per second PostgreSQL spends 3.06–3.10 ms per payment, as in the [experiment](#stage-7-the-experiment-with-no-reset-on-close) (3.11–3.15); without the setting it was 3.45–3.50.
+- **1000 again passed 2 times out of 3.** In repeat b one threshold was violated: p95 264 ms with a limit of 200. In the successful repeats p95 is 192 and 195 ms, almost without a margin.
+- **Two repeats out of three at 750 are invalid:** unrelated processes took more than 0.7 of a logical processor.
+- **The reference point is this series and the experiment together:** 4 valid repeats at 750 and 6 at 1000.
 
-## Результаты
+## Results
 
-| Повтор | PostgreSQL, мс | Payments.Api, мс | p50 / p95 / p99, мс | Не отправлено | Посторонние процессы | Итог |
+| Repeat | PostgreSQL, ms | Payments.Api, ms | p50 / p95 / p99, ms | Not sent | Unrelated processes | Result |
 |---|---:|---:|---:|---:|---:|---|
-| 750a | 3,41 | 1,66 | 82 / 108 / 134 | 0 % | 0,88 | недействителен |
-| 750b | 3,49 | 1,71 | 79 / 99 / 115 | 0 % | 0,50 | пороги пройдены |
-| 750c | 3,35 | 1,62 | 83 / 112 / 136 | 0 % | 0,96 | недействителен |
-| 1000a | 3,10 | 1,41 | 100 / 192 / 262 | 0,12 % | 0,41 | пороги пройдены |
-| 1000b | 3,06 | 1,40 | 107 / 264 / 332 | 0,43 % | 0,59 | p95 выше 200 мс |
-| 1000c | 3,10 | 1,42 | 99 / 195 / 307 | 0,31 % | 0,44 | пороги пройдены |
+| 750a | 3.41 | 1.66 | 82 / 108 / 134 | 0% | 0.88 | invalid |
+| 750b | 3.49 | 1.71 | 79 / 99 / 115 | 0% | 0.50 | thresholds passed |
+| 750c | 3.35 | 1.62 | 83 / 112 / 136 | 0% | 0.96 | invalid |
+| 1000a | 3.10 | 1.41 | 100 / 192 / 262 | 0.12% | 0.41 | thresholds passed |
+| 1000b | 3.06 | 1.40 | 107 / 264 / 332 | 0.43% | 0.59 | p95 above 200 ms |
+| 1000c | 3.10 | 1.42 | 99 / 195 / 307 | 0.31% | 0.44 | thresholds passed |
 
-Коммитов на платёж — 3,01–3,06, `/invariants` — ok во всех повторах.
+There are 3.01–3.06 commits per payment, and `/invariants` is ok in all repeats.
 
-## Что мешало
+## What interfered
 
-- **750a:** `svchost.exe` занял 0,33 логического процессора, заметны `MoUsoCoreWorker.exe` (обновление Windows) и Zoom.
-- **750c:** Defender (`MsMpEng.exe`) занял 0,64 против обычных 0,06.
-- **1000b:** замедления шли короткими отрезками, на 35–38-й, 95–99-й и 108–115-й секундах. В этом повторе снова работало обновление Windows (`MoUsoCoreWorker.exe` 0,07, `svchost.exe` 0,12 против 0,03–0,05 в a и c). Вероятно, дело в нём, но доказать это нельзя: Matrix пишет процессы средними за повтор.
+- **750a:** `svchost.exe` took 0.33 of a logical processor; `MoUsoCoreWorker.exe` (Windows Update) and Zoom are noticeable.
+- **750c:** Defender (`MsMpEng.exe`) took 0.64 against the usual 0.06.
+- **1000b:** the slowdowns came in short stretches, at seconds 35–38, 95–99 and 108–115. Windows Update was running again in this repeat (`MoUsoCoreWorker.exe` 0.07, `svchost.exe` 0.12 against 0.03–0.05 in a and c). It is probably the cause, but this cannot be proven: Matrix writes processes as averages for a repeat.
 
-## Точка отсчёта
+## The reference point
 
-Обе серии с `No Reset On Close=true`, только действительные повторы. Между сериями изменилось одно: блокировка лидера снимается явно, на путь платежа это не влияет.
+Both series with `No Reset On Close=true`, valid repeats only. One thing changed between the series: the leader lock is released explicitly, which does not affect the path of a payment.
 
-| Темп | Повторов | PostgreSQL, мс | Коммитов | p99, мс | Пороги |
+| Rate | Repeats | PostgreSQL, ms | Commits | p99, ms | Thresholds |
 |---|---:|---:|---:|---:|---|
-| 750 | 4 | 3,49–3,58 | 3,06 | 113–115 | 4 из 4 |
-| 1000 | 6 | 3,06–3,15 | 3,01–3,02 | 173–714 | 4 из 6 |
+| 750 | 4 | 3.49–3.58 | 3.06 | 113–115 | 4 of 4 |
+| 1000 | 6 | 3.06–3.15 | 3.01–3.02 | 173–714 | 4 of 6 |
 
-- **Ступень 1000 не взята:** критерий — 3 из 3 в одной серии, а обе серии дали 2 из 3. Оба провала пришлись на повторы, где посторонние процессы заняли больше всего среди шести: 0,59 и 0,62 против 0,21–0,44.
-- **Групповую вставку сравнивать с выключенной в тот же день, двумя сериями подряд.** Эта точка отсчёта нужна для контроля: серия без вставки должна её повторить.
+- **The 1000 step is not reached:** the criterion is 3 out of 3 in one series, and both series gave 2 out of 3. Both failures fell on the repeats where unrelated processes took the most of all six: 0.59 and 0.62 against 0.21–0.44.
+- **Compare batched inserts with batching off on the same day, in two series in a row.** This reference point is needed as a control: the series without batching must repeat it.
 
-# Этап 7: групповая вставка
+# Stage 7: batched inserts
 
-Payments.Api пишет платежи, пришедшие за 2 мс, одним `INSERT` ([план, задача 3](stage-7.md#задачи)). Вопросы: сколько это экономит, во что обходится задержке и проходит ли 1000 платежей в секунду 3 из 3. Замеры в ночь на 25.12.2026.
+Payments.Api writes the payments that arrived within 2 ms with one `INSERT` ([plan, task 3](stage-7.md#tasks)). The questions: how much this saves, what it costs in latency, and whether 1000 payments per second pass 3 out of 3. Measured in the night before 25 Dec 2026.
 
-## Коротко
+## In short
 
-- **Ступень 1000 взята:** в отдельной серии прошли 3 повтора из 3, p95 125–130 мс при пределе 200, p99 152–157, ни один запрос не пропущен.
-- **PostgreSQL тратит на платёж на 9 % меньше процессора на 750 и на 12 % меньше на 1000.** Диапазоны не пересекаются ни на одном темпе.
-- **Коммитов на платёж 2,2 вместо 3.** В пачке на 1000 в секунду в среднем 6–7 платежей, на 750 — около четырёх.
-- **Цена — задержка на 750:** p50 вырос на 1,3 мс, p99 — на 12 %. На 1000 ответы стали быстрее.
+- **The 1000 step is reached:** in a separate series 3 repeats out of 3 passed, p95 125–130 ms with a limit of 200, p99 152–157, and not a single request was dropped.
+- **PostgreSQL spends 9% less processor time per payment at 750 and 12% less at 1000.** The ranges do not overlap at either rate.
+- **There are 2.2 commits per payment instead of 3.** A batch at 1000 per second has 6–7 payments on average, at 750 about four.
+- **The price is latency at 750:** p50 rose by 1.3 ms and p99 by 12%. At 1000 the responses became faster.
 
-## Методика
+## Method
 
-Коммит `a262d0f` и незакоммиченные изменения задачи 3. Три серии с `--fresh --repeats 3`:
+Commit `a262d0f` and the uncommitted changes of task 3. Three series with `--fresh --repeats 3`:
 
-| Серия | Время | Темп | Вставка пачкой |
+| Series | Time | Rate | Batched insert |
 |---|---|---|---|
-| `matrix-20261225-010147` | 01:02–01:22 | 750, 1000 | выключена |
-| `matrix-20261225-012223` | 01:22–01:42 | 750, 1000 | включена |
-| `matrix-20261225-014647` | 01:46–01:57 | 1000 | включена |
+| `matrix-20261225-010147` | 01:02–01:22 | 750, 1000 | off |
+| `matrix-20261225-012223` | 01:22–01:42 | 750, 1000 | on |
+| `matrix-20261225-014647` | 01:46–01:57 | 1000 | on |
 
-Первые две — пара «до и после». Третью поставили, потому что во второй один повтор на 1000 вышел недействительным. Условие записали до запуска: ступень взята, если все три повтора действительны и прошли пороги. Приложение Claude на время третьей серии закрыли.
+The first two are the "before and after" pair. The third was run because in the second one repeat at 1000 turned out invalid. The condition was written down before the start: the step is reached if all three repeats are valid and passed the thresholds. The Claude application was closed for the time of the third series.
 
-## До и после
+## Before and after
 
-Медианы действительных повторов первых двух серий: без пачки → с пачкой.
+Medians of the valid repeats of the first two series: without batching → with batching.
 
-| Темп | Действительных повторов | PostgreSQL, мс на платёж | Payments.Api, мс на платёж | Коммитов на платёж | p50, мс | p99, мс | Пороги |
+| Rate | Valid repeats | PostgreSQL, ms per payment | Payments.Api, ms per payment | Commits per payment | p50, ms | p99, ms | Thresholds |
 |---|---|---:|---:|---:|---:|---:|---|
-| 750 | 2 → 2 | 3,45 → 3,14 | 1,75 → 1,71 | 3,06 → 2,32 | 80,6 → 81,9 | 125 → 140 | 2 из 2 → 2 из 2 |
-| 1000 | 3 → 2 | 3,07 → 2,70 | 1,46 → 1,35 | 3,01 → 2,15 | 113 → 105 | 328 → 218 | 1 из 3 → 2 из 2 |
+| 750 | 2 → 2 | 3.45 → 3.14 | 1.75 → 1.71 | 3.06 → 2.32 | 80.6 → 81.9 | 125 → 140 | 2 of 2 → 2 of 2 |
+| 1000 | 3 → 2 | 3.07 → 2.70 | 1.46 → 1.35 | 3.01 → 2.15 | 113 → 105 | 328 → 218 | 1 of 3 → 2 of 2 |
 
-Все повторы на 1000 в секунду:
+All repeats at 1000 per second:
 
-| Серия и повтор | PostgreSQL, мс | p50 / p95 / p99, мс | Не отправлено | Посторонние процессы | Итог |
+| Series and repeat | PostgreSQL, ms | p50 / p95 / p99, ms | Not sent | Unrelated processes | Result |
 |---|---:|---:|---:|---:|---|
-| без пачки, a | 2,99 | 298 / 546 / 628 | 2,1 % | 0,59 | пороги не пройдены |
-| без пачки, b | 3,10 | 113 / 212 / 328 | 0,22 % | 0,36 | p95 выше 200 мс |
-| без пачки, c | 3,07 | 103 / 170 / 215 | 0,02 % | 0,37 | пороги пройдены |
-| с пачкой, a | 2,71 | 96 / 145 / 183 | 0 % | 0,47 | пороги пройдены |
-| с пачкой, b | 2,65 | 110 / 272 / 388 | 1,2 % | 0,88 | недействителен |
-| с пачкой, c | 2,69 | 114 / 191 / 254 | 0,17 % | 0,69 | пороги пройдены |
-| отдельная серия, a | 2,71 | 93 / 130 / 157 | 0 % | 0,35 | пороги пройдены |
-| отдельная серия, b | 2,69 | 91 / 125 / 152 | 0 % | 0,37 | пороги пройдены |
-| отдельная серия, c | 2,69 | 90 / 128 / 157 | 0 % | 0,35 | пороги пройдены |
+| without batching, a | 2.99 | 298 / 546 / 628 | 2.1% | 0.59 | thresholds not passed |
+| without batching, b | 3.10 | 113 / 212 / 328 | 0.22% | 0.36 | p95 above 200 ms |
+| without batching, c | 3.07 | 103 / 170 / 215 | 0.02% | 0.37 | thresholds passed |
+| with batching, a | 2.71 | 96 / 145 / 183 | 0% | 0.47 | thresholds passed |
+| with batching, b | 2.65 | 110 / 272 / 388 | 1.2% | 0.88 | invalid |
+| with batching, c | 2.69 | 114 / 191 / 254 | 0.17% | 0.69 | thresholds passed |
+| separate series, a | 2.71 | 93 / 130 / 157 | 0% | 0.35 | thresholds passed |
+| separate series, b | 2.69 | 91 / 125 / 152 | 0% | 0.37 | thresholds passed |
+| separate series, c | 2.69 | 90 / 128 / 157 | 0% | 0.35 | thresholds passed |
 
-`/invariants` — ok во всех 15 повторах, журнал догоняет за секунду. Серия без пачки повторила [точку отсчёта](#этап-7-точка-отсчёта-для-групповой-вставки): PostgreSQL 3,45 и 2,99–3,10 мс против 3,49–3,58 и 3,06–3,15.
+`/invariants` is ok in all 15 repeats, and the journal catches up within a second. The series without batching repeated the [reference point](#stage-7-the-reference-point-for-batched-inserts): PostgreSQL 3.45 and 2.99–3.10 ms against 3.49–3.58 and 3.06–3.15.
 
-## Почему пачка больше, чем ожидали
+## Why a batch is larger than expected
 
-k6 шлёт запросы равномерно, и в окно 2 мс на 1000 в секунду попадает около трёх платежей. Но пишет один писатель: пока база выполняет одну вставку, копится следующая. Размер пачки посчитан по коммитам: от 3,01 на платёж осталось 2,15–2,18, значит, на вставку приходится около 0,14–0,17. Прямого замера в этих сериях нет: столбец «Платежей в одном INSERT» появился в отчёте Matrix после них.
+k6 sends requests evenly, and at 1000 per second about three payments fall into a window of 2 ms. But there is one writer: while the database runs one insert, the next one accumulates. The batch size is calculated from the commits: of 3.01 per payment 2.15–2.18 are left, so an insert accounts for about 0.14–0.17. There is no direct measurement in these series: the column "Платежей в одном INSERT" (payments in one INSERT) appeared in the Matrix report after them.
 
-## Что мешало
+## What interfered
 
-- **Приложение Claude.** В трёх недействительных повторах из трёх больше всех посторонних заняло `claude.exe`: 0,30–0,44 логического процессора против обычных 0,01. Без него в третьей серии посторонние процессы держались на 0,35–0,37, и повторы почти совпали.
-- **Диспетчер задач** занимал 0,10–0,14 в каждом повторе первых двух серий и оставался открыт в третьей (0,11 в повторе a).
+- **The Claude application.** In three invalid repeats out of three `claude.exe` took the most of all unrelated processes: 0.30–0.44 of a logical processor against the usual 0.01. Without it, in the third series unrelated processes stayed at 0.35–0.37, and the repeats almost coincided.
+- **Task Manager** took 0.10–0.14 in every repeat of the first two series and stayed open in the third (0.11 in repeat a).
 
-## Холодный старт
+## Cold start
 
-В начале прогрева второй серии вызовы банка не уложились в 300 мс, circuit breaker разомкнулся, и 3597 платежей из 43 679 получили 202. Восстановление довело все: 3489, о которых банк не знал, стали `voided`, остальные — `captured` и `declined`. Так же было в серии `matrix-20261224-125842` до групповой вставки (3756 ответов 202), только там эти платежи стали `declined`. В измеряемые повторы это не попало. Заодно это первая проверка отмены неизвестных банку платежей на ноутбуке: на ручной разбор не ушёл ни один.
+At the start of the second series' warm-up the bank calls did not fit into 300 ms, the circuit breaker opened, and 3597 payments out of 43,679 got 202. Recovery finished them all: 3489, which the bank did not know about, became `voided`, and the rest `captured` and `declined`. It was the same in the series `matrix-20261224-125842` before batched inserts (3756 responses of 202), only there these payments became `declined`. This did not get into the measured repeats. It is also the first check on the laptop of cancelling payments unknown to the bank: not one went to manual review.
 
-## Ограничения
+## Limitations
 
-- **В третьей серии не было ступени 750 между повторами**, и посторонних процессов было меньше. Поэтому сравнивать её с серией без пачки по задержке нельзя, экономию доказывает только пара.
-- **На 750 по два действительных повтора**, и p99 с пачкой в них 114 и 165 мс: рост на 12 % — в пределах разброса.
-- Серии шли одна за другой, а не вперемежку.
+- **The third series had no 750 step between repeats**, and there were fewer unrelated processes. So its latency cannot be compared with the series without batching; only the pair proves the saving.
+- **There are two valid repeats each at 750**, and p99 with batching in them is 114 and 165 ms: a rise of 12% is within the spread.
+- The series went one after the other, not interleaved.
 
-## Как воспроизвести
+## How to reproduce
 
-Закрыть приложение Claude (и в трее), диспетчер задач и браузер, приостановить обновления Windows.
+Close the Claude application (in the tray too), Task Manager and the browser; pause Windows updates.
 
 ```powershell
 docker stop payments-mongo
@@ -2290,96 +2292,96 @@ dotnet run --project load\Matrix -c Release -- --fresh --rates 1000 --repeats 3 
 docker start payments-mongo
 ```
 
-# Этап 7: опыт с `synchronous_commit` для `authorized`
+# Stage 7: the experiment with `synchronous_commit` for `authorized`
 
-Переход в `authorized` может не ждать записи на диск: настройка `PaymentStore:AsyncAuthorizedCommit` ([план, задача 4](stage-7.md#задачи)). Вопросы: сколько это экономит и чем платим при падении PostgreSQL. Заодно серия без настройки проверяет, не замедлили ли приём правки групповой вставки после ревью. Замеры 25.12.2026.
+The transition to `authorized` does not have to wait for the write to disk: the setting `PaymentStore:AsyncAuthorizedCommit` ([plan, task 4](stage-7.md#tasks)). The questions: how much this saves and what we pay when PostgreSQL crashes. The series without the setting also checks whether the fixes to batched inserts after the review slowed payment intake down. Measured on 25 Dec 2026.
 
-## Коротко
+## In short
 
-- **Записей на диск на платёж — на 28–29 % меньше,** но процессора PostgreSQL это почти не экономит: 2,68 мс на платёж вместо 2,74 на 1000 в секунду (−2 %).
-- **На 1000 в секунду выигрыш не отличить от разброса между сериями.** Ночная серия без настройки показала те же цифры, что серия с ней.
-- **На 1250 p50 ниже на 11 %, но ступень не взята ни с настройкой, ни без неё:** 0 из 3 в обеих сериях, p95 выше 200 мс.
-- **Цена:** после падения PostgreSQL платёж может вернуться из `authorized` в `created`. Подтверждённые вставки, `captured` и `voided` не теряются.
-- **Заметного замедления от правок после ревью нет:** без настройки PostgreSQL тратит на платёж на 1–2 % больше, чем ночью, и это в пределах разброса.
+- **There are 28–29% fewer disk writes per payment,** but this saves almost no PostgreSQL processor time: 2.68 ms per payment instead of 2.74 at 1000 per second (−2%).
+- **At 1000 per second the gain cannot be told from the spread between series.** The night series without the setting showed the same numbers as the series with it.
+- **At 1250 p50 is 11% lower, but the step is not reached either with the setting or without it:** 0 out of 3 in both series, p95 above 200 ms.
+- **The price:** after a PostgreSQL crash a payment may go back from `authorized` to `created`. Acknowledged inserts, `captured` and `voided` are not lost.
+- **There is no noticeable slowdown from the fixes after the review:** without the setting PostgreSQL spends 1–2% more per payment than at night, which is within the spread.
 
-## Методика
+## Method
 
-Коммит `5f1cf5a`, две серии подряд, `--fresh --rates 1000,1250 --repeats 3`:
+Commit `5f1cf5a`, two series in a row, `--fresh --rates 1000,1250 --repeats 3`:
 
-| Серия | Время | `authorized` |
+| Series | Time | `authorized` |
 |---|---|---|
-| `matrix-20261225-174816` | 17:48–18:09 | ждёт диска |
-| `matrix-20261225-180913` | 18:09–18:29 | не ждёт |
+| `matrix-20261225-174816` | 17:48–18:09 | waits for the disk |
+| `matrix-20261225-180913` | 18:09–18:29 | does not wait |
 
-Условие для включения предложено до серий: на 1000 PostgreSQL тратит на платёж меньше процессора или p50 ниже, диапазоны повторов не пересекаются, а p99 не хуже.
+The condition for turning it on was proposed before the series: at 1000 PostgreSQL spends less processor time per payment or p50 is lower, the ranges of the repeats do not overlap, and p99 is no worse.
 
-## До и после
+## Before and after
 
-Медианы действительных повторов: ждёт → не ждёт.
+Medians of the valid repeats: waits → does not wait.
 
-| Темп | Действительных повторов | Записей WAL на платёж | PostgreSQL, мс на платёж | Коммитов на платёж | p50, мс | p95, мс | p99, мс | Пороги |
+| Rate | Valid repeats | WAL writes per payment | PostgreSQL, ms per payment | Commits per payment | p50, ms | p95, ms | p99, ms | Thresholds |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| 1000 | 2 → 3 | 1,30 → 0,92 | 2,74 → 2,68 | 2,17 → 2,18 | 94,3 → 92,7 | 141 → 130 | 183 → 154 | 2 из 2 → 3 из 3 |
-| 1250 | 3 → 3 | 0,95 → 0,68 | 2,41 → 2,38 | 2,06 → 2,08 | 151 → 135 | 287 → 218 | 344 → 275 | 0 из 3 → 0 из 3 |
+| 1000 | 2 → 3 | 1.30 → 0.92 | 2.74 → 2.68 | 2.17 → 2.18 | 94.3 → 92.7 | 141 → 130 | 183 → 154 | 2 of 2 → 3 of 3 |
+| 1250 | 3 → 3 | 0.95 → 0.68 | 2.41 → 2.38 | 2.06 → 2.08 | 151 → 135 | 287 → 218 | 344 → 275 | 0 of 3 → 0 of 3 |
 
-Все повторы на 1000 в секунду и рядом ночная серия с групповой вставкой, до правок после ревью и без этой настройки:
+All repeats at 1000 per second and next to them the night series with batched inserts, before the fixes after the review and without this setting:
 
-| Серия и повтор | PostgreSQL, мс | p50 / p95 / p99, мс | Не отправлено | Посторонние процессы | Итог |
+| Series and repeat | PostgreSQL, ms | p50 / p95 / p99, ms | Not sent | Unrelated processes | Result |
 |---|---:|---:|---:|---:|---|
-| ждёт, a | 2,74 | 93 / 133 / 163 | 0 % | 0,38 | пороги пройдены |
-| ждёт, b | 2,74 | 95 / 150 / 203 | 0,06 % | 0,49 | пороги пройдены |
-| ждёт, c | 2,67 | 100 / 466 / 780 | 2,4 % | 0,77 | недействителен |
-| не ждёт, a | 2,71 | 93 / 130 / 154 | 0 % | 0,35 | пороги пройдены |
-| не ждёт, b | 2,68 | 93 / 130 / 157 | 0 % | 0,47 | пороги пройдены |
-| не ждёт, c | 2,68 | 91 / 125 / 148 | 0 % | 0,37 | пороги пройдены |
-| ночная, ждёт, a | 2,71 | 93 / 130 / 157 | 0 % | 0,35 | пороги пройдены |
-| ночная, ждёт, b | 2,69 | 91 / 125 / 152 | 0 % | 0,37 | пороги пройдены |
-| ночная, ждёт, c | 2,69 | 90 / 128 / 157 | 0 % | 0,35 | пороги пройдены |
+| waits, a | 2.74 | 93 / 133 / 163 | 0% | 0.38 | thresholds passed |
+| waits, b | 2.74 | 95 / 150 / 203 | 0.06% | 0.49 | thresholds passed |
+| waits, c | 2.67 | 100 / 466 / 780 | 2.4% | 0.77 | invalid |
+| does not wait, a | 2.71 | 93 / 130 / 154 | 0% | 0.35 | thresholds passed |
+| does not wait, b | 2.68 | 93 / 130 / 157 | 0% | 0.47 | thresholds passed |
+| does not wait, c | 2.68 | 91 / 125 / 148 | 0% | 0.37 | thresholds passed |
+| night, waits, a | 2.71 | 93 / 130 / 157 | 0% | 0.35 | thresholds passed |
+| night, waits, b | 2.69 | 91 / 125 / 152 | 0% | 0.37 | thresholds passed |
+| night, waits, c | 2.69 | 90 / 128 / 157 | 0% | 0.35 | thresholds passed |
 
-Повторы на 1250 в секунду:
+Repeats at 1250 per second:
 
-| Серия и повтор | PostgreSQL, мс | p50 / p95 / p99, мс | Не отправлено |
+| Series and repeat | PostgreSQL, ms | p50 / p95 / p99, ms | Not sent |
 |---|---:|---:|---:|
-| ждёт, a | 2,41 | 160 / 287 / 344 | 0,47 % |
-| ждёт, b | 2,40 | 151 / 289 / 362 | 0,37 % |
-| ждёт, c | 2,42 | 141 / 220 / 272 | 0,15 % |
-| не ждёт, a | 2,40 | 135 / 227 / 275 | 0,13 % |
-| не ждёт, b | 2,38 | 129 / 218 / 278 | 0,22 % |
-| не ждёт, c | 2,37 | 136 / 216 / 267 | 0,13 % |
+| waits, a | 2.41 | 160 / 287 / 344 | 0.47% |
+| waits, b | 2.40 | 151 / 289 / 362 | 0.37% |
+| waits, c | 2.42 | 141 / 220 / 272 | 0.15% |
+| does not wait, a | 2.40 | 135 / 227 / 275 | 0.13% |
+| does not wait, b | 2.38 | 129 / 218 / 278 | 0.22% |
+| does not wait, c | 2.37 | 136 / 216 / 267 | 0.13% |
 
-`/invariants` — ok во всех 12 повторах, журнал догоняет за секунду.
+`/invariants` is ok in all 12 repeats, and the journal catches up within a second.
 
-## Как читать результат
+## How to read the result
 
-**Формально условие выполнено:** на 1000 диапазоны не пересекаются ни по процессору (2,68–2,71 против 2,74 мс), ни по p50 (90,9–92,8 против 93,4–95,1 мс), и p99 не хуже. Но условие было слабым: оно не требовало сравнить выигрыш с разбросом между сериями. Он такого же размера. Ночная серия без настройки дала 2,69–2,71 мс, p50 90–93 и p99 152–157, то есть те же цифры, что серия с настройкой. К тому же в серии без настройки только два действительных повтора.
+**Formally the condition is met:** at 1000 the ranges do not overlap either by processor time (2.68–2.71 against 2.74 ms) or by p50 (90.9–92.8 against 93.4–95.1 ms), and p99 is no worse. But the condition was weak: it did not require comparing the gain with the spread between series. The spread is of the same size. The night series without the setting gave 2.69–2.71 ms, p50 90–93 and p99 152–157, that is, the same numbers as the series with the setting. Besides, the series without the setting has only two valid repeats.
 
-**Почему выигрыша почти нет.** Настройка убирает ожидание диска, но не саму команду: коммитов осталось столько же. Узкое место стенда — процессор, он занят на 97–99 %: пока один платёж ждёт диска, процессор работает на другие. Групповая вставка убрала 0,86 коммита на платёж вместе с командами и сэкономила 12 % процессора PostgreSQL, эта настройка не убрала ни одного.
+**Why there is almost no gain.** The setting removes the wait for the disk but not the command itself: the number of commits stayed the same. The bottleneck of the stand is the processor, which is 97–99% busy: while one payment waits for the disk, the processor works on others. Batched inserts removed 0.86 of a commit per payment together with the commands and saved 12% of PostgreSQL processor time; this setting did not remove any.
 
-**Правки после ревью.** Обе серии идут на коде с правками. Без настройки PostgreSQL тратит на платёж 2,74 мс против 2,69–2,71 ночью, p50 93–95 мс против 90–93, Payments.Api — 1,35–1,40 мс против 1,36–1,39. Разница в 1–2 % не больше разброса между сериями. Замедление такого размера эти серии ни подтвердить, ни исключить не могут, но обе ступень 1000 держат.
+**The fixes after the review.** Both series run on code with the fixes. Without the setting PostgreSQL spends 2.74 ms per payment against 2.69–2.71 at night, p50 is 93–95 ms against 90–93, and Payments.Api is 1.35–1.40 ms against 1.36–1.39. A difference of 1–2% is no larger than the spread between series. These series can neither confirm nor exclude a slowdown of this size, but both sustain the 1000 step.
 
-## Что будет при падении PostgreSQL
+## What happens when PostgreSQL crashes
 
-Воспроизводимая проверка — тесты `AuthorizedCommitTests`: они останавливают запись журнала и роняют настоящий PostgreSQL. Переход в `authorized` пропадает каждый раз, восстановление доводит платёж до итога и не авторизует его в банке заново. `captured` и `voided`, записанные следом, остаются.
+The reproducible check is the `AuthorizedCommitTests` tests: they pause WAL writing and crash a real PostgreSQL. The transition to `authorized` is lost every time, and recovery takes the payment to a final status without authorizing it with the bank again. `captured` and `voided` written after it remain.
 
-Ниже — предварительные наблюдения в облаке, 25.12.2026, код коммита `4e95e2e`. Доказательством они не служат.
+Below are preliminary observations in the cloud, 25 Dec 2026, the code of commit `4e95e2e`. They do not serve as proof.
 
-- **Аварийная остановка под нагрузкой.** Изолированный PostgreSQL 16.16, 32 потока вставляют и проводят платежи, через 3 с — `pg_ctl stop -m immediate`, по пять остановок с настройкой и без неё. С настройкой 8 из 154 платежей, ждавших в `authorized`, вернулись в `created`, без неё — ни одного из 149. Подтверждённые вставки и `captured` не пропали ни разу: по 17 с лишним тысяч в каждой половине. Программа опыта в репозиторий не вошла. О потере при отключении питания опыт не говорит.
-- **Короткая пара серий** на Linux, с заменами для него в Matrix: `--fresh --rates 300,600 --repeats 1 --duration 40`. На 600 в секунду записей WAL на платёж 1,78 вместо 2,52, выигрыша в процессоре и p50 нет.
+- **A crash stop under load.** An isolated PostgreSQL 16.16, 32 threads insert and capture payments, after 3 s `pg_ctl stop -m immediate`, five stops each with the setting and without it. With the setting 8 of the 154 payments waiting in `authorized` went back to `created`; without it, none of 149. Acknowledged inserts and `captured` were never lost: more than 17,000 in each half. The program of the experiment did not go into the repository. The experiment says nothing about losses on a power failure.
+- **A short pair of series** on Linux, with replacements for it in Matrix: `--fresh --rates 300,600 --repeats 1 --duration 40`. At 600 per second there are 1.78 WAL writes per payment instead of 2.52, with no gain in processor time or p50.
 
-## Что мешало
+## What interfered
 
-- **Chrome** проснулся в повторе 1000c первой серии: 0,18 логического процессора. Посторонние процессы заняли 0,77 при пороге 0,7, и повтор недействителен.
-- **Диспетчер задач** был открыт в обеих сериях: 0,09–0,11 в каждом повторе.
+- **Chrome** woke up in repeat 1000c of the first series: 0.18 of a logical processor. Unrelated processes took 0.77 with a threshold of 0.7, and the repeat is invalid.
+- **Task Manager** was open in both series: 0.09–0.11 in every repeat.
 
-## Ограничения
+## Limitations
 
-- Серии шли одна за другой, а не вперемежку, и серия с настройкой — всегда второй. Разница на 1250 может быть следствием порядка; других серий на 1250 с групповой вставкой нет.
-- Ночная серия шла без ступени 1250 между повторами, на коде до правок после ревью.
-- Вывод верен для стенда, который упирается в процессор. Там, где узкое место — диск, записей на 28–29 % меньше может значить больше.
+- The series went one after the other, not interleaved, and the series with the setting was always second. The difference at 1250 may be a consequence of the order; there are no other series at 1250 with batched inserts.
+- The night series had no 1250 step between repeats and ran on the code before the fixes after the review.
+- The conclusion holds for a stand limited by the processor. Where the bottleneck is the disk, 28–29% fewer writes may mean more.
 
-## Как воспроизвести
+## How to reproduce
 
-Закрыть приложение Claude (и в трее), диспетчер задач и браузер, приостановить обновления Windows.
+Close the Claude application (in the tray too), Task Manager and the browser; pause Windows updates.
 
 ```powershell
 docker stop payments-mongo
@@ -2388,108 +2390,108 @@ dotnet run --project load\Matrix -c Release -- --fresh --rates 1000,1250 --repea
 docker start payments-mongo
 ```
 
-# Этап 7: запись переходов пачками
+# Stage 7: writing transitions in batches
 
-Payments.Api пишет переходы в `authorized` и в `captured` пачками: в одну команду попадают все платежи, которые накопились, пока выполнялась предыдущая ([план, задача 5](stage-7.md#задачи)). Вопросы: сколько это экономит, во что обходится задержке и проходит ли 1250 платежей в секунду 3 из 3. Замеры 25.12.2026.
+Payments.Api writes the transitions to `authorized` and to `captured` in batches: one command takes all the payments that accumulated while the previous one was running ([plan, task 5](stage-7.md#tasks)). The questions: how much this saves, what it costs in latency, and whether 1250 payments per second pass 3 out of 3. Measured on 25 Dec 2026.
 
-## Коротко
+## In short
 
-- **Ступень 1250 взята:** 3 повтора из 3, p95 106–113 мс при пределе 200, p99 121–130, отправлены все запросы. Без пачек — 0 из 3, как и во всех прошлых сериях на 1250.
-- **PostgreSQL тратит на платёж меньше процессора:** на 27 % на 1000 в секунду и на 34 % на 1250. Вместе с Payments.Api на 1000 — 3,35 мс вместо 4,04 (−17 %), диапазоны не пересекаются.
-- **Ответ быстрее:** на 1000 в секунду p50 84 мс вместо 101, p99 112 вместо 206.
-- **Весь ноутбук тратит на платёж почти столько же:** 7,25 мс вместо 7,36. Большую часть экономии забрал Docker, в котором работают Kafka и Redis ([почему](#куда-ушёл-сэкономленный-процессор)).
-- **Настройка включена** (25.12.2026, решение Романа): условие, записанное до серий, выполнено.
+- **The 1250 step is reached:** 3 repeats out of 3, p95 106–113 ms with a limit of 200, p99 121–130, and all requests were sent. Without batches it is 0 out of 3, as in all previous series at 1250.
+- **PostgreSQL spends less processor time per payment:** 27% less at 1000 per second and 34% less at 1250. Together with Payments.Api at 1000 it is 3.35 ms instead of 4.04 (−17%), and the ranges do not overlap.
+- **The response is faster:** at 1000 per second p50 is 84 ms instead of 101 and p99 112 instead of 206.
+- **The whole laptop spends almost as much per payment:** 7.25 ms instead of 7.36. Most of the saving was taken by Docker, where Kafka and Redis run ([why](#where-the-saved-processor-time-went)).
+- **The setting is on** (25 Dec 2026, Roman's decision): the condition written down before the series is met.
 
-## Методика
+## Method
 
-Коммит `ef95ec2` и код задачи 5, который после серий вошёл в `81f2c25`. Две серии подряд, `--fresh --rates 1000,1250 --repeats 3`:
+Commit `ef95ec2` and the code of task 5, which after the series went into `81f2c25`. Two series in a row, `--fresh --rates 1000,1250 --repeats 3`:
 
-| Серия | Время | Переходы |
+| Series | Time | Transitions |
 |---|---|---|
-| `matrix-20261225-223400` | 22:34–22:55 | по одному |
-| `matrix-20261225-225522` | 22:55–23:15 | пачками |
+| `matrix-20261225-223400` | 22:34–22:55 | one at a time |
+| `matrix-20261225-225522` | 22:55–23:15 | in batches |
 
-Остальные настройки одинаковы: групповая вставка и `No Reset On Close` включены, `authorized` ждёт диска. Все 12 повторов действительны.
+The other settings are the same: batched inserts and `No Reset On Close` are on, and `authorized` waits for the disk. All 12 repeats are valid.
 
-## До и после
+## Before and after
 
-Медианы трёх повторов: по одному → пачками.
+Medians of three repeats: one at a time → in batches.
 
-| Темп | PostgreSQL, мс на платёж | Payments.Api, мс на платёж | Коммитов на платёж | p50, мс | p95, мс | p99, мс | Не отправлено | Пороги |
+| Rate | PostgreSQL, ms per payment | Payments.Api, ms per payment | Commits per payment | p50, ms | p95, ms | p99, ms | Not sent | Thresholds |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| 1000 | 2,69 → 1,96 | 1,38 → 1,38 | 2,15 → 0,97 | 101 → 84 | 157 → 100 | 206 → 112 | 0,02 → 0 % | 3 из 3 → 3 из 3 |
-| 1250 | 2,40 → 1,58 | 1,15 → 1,16 | 2,04 → 0,74 | 182 → 88 | 387 → 107 | 505 → 121 | 1,7 → 0 % | 0 из 3 → 3 из 3 |
+| 1000 | 2.69 → 1.96 | 1.38 → 1.38 | 2.15 → 0.97 | 101 → 84 | 157 → 100 | 206 → 112 | 0.02 → 0% | 3 of 3 → 3 of 3 |
+| 1250 | 2.40 → 1.58 | 1.15 → 1.16 | 2.04 → 0.74 | 182 → 88 | 387 → 107 | 505 → 121 | 1.7 → 0% | 0 of 3 → 3 of 3 |
 
-В одной команде перехода в `captured` в среднем 3,8 платежа на 1000 в секунду и 5,0 на 1250.
+One command of the transition to `captured` has on average 3.8 payments at 1000 per second and 5.0 at 1250.
 
-Условие включения из [плана](stage-7.md#задачи), для 1000 в секунду:
+The condition for turning it on from the [plan](stage-7.md#tasks), for 1000 per second:
 
-| Что | Условие | По одному → пачками |
+| What | Condition | One at a time → in batches |
 |---|---|---|
-| PostgreSQL и Payments.Api, мс на платёж | меньше хотя бы на 0,3, диапазоны не пересекаются | 4,04 → 3,35; диапазоны 4,01–4,07 и 3,32–3,39 |
-| p50 | рост не больше 5 мс | 101 → 84 мс |
-| p99 | рост не больше 30 %, ниже 500 мс | 206 → 112 мс |
-| Доля HOT-обновлений | ниже не больше чем на 1 пункт | 96,5 → 97,3 % |
-| `/invariants` | ok во всех повторах | ok во всех 12 |
+| PostgreSQL and Payments.Api, ms per payment | lower by at least 0.3, the ranges do not overlap | 4.04 → 3.35; ranges 4.01–4.07 and 3.32–3.39 |
+| p50 | growth of at most 5 ms | 101 → 84 ms |
+| p99 | growth of at most 30%, below 500 ms | 206 → 112 ms |
+| Share of HOT updates | lower by at most 1 point | 96.5 → 97.3% |
+| `/invariants` | ok in all repeats | ok in all 12 |
 
-Все повторы:
+All repeats:
 
-| Серия и повтор | PostgreSQL и Payments.Api, мс | p50 / p95 / p99, мс | HOT | Не отправлено | Посторонние процессы | Пороги |
+| Series and repeat | PostgreSQL and Payments.Api, ms | p50 / p95 / p99, ms | HOT | Not sent | Unrelated processes | Thresholds |
 |---|---:|---:|---:|---:|---:|---|
-| по одному, 1000a | 4,04 | 104 / 168 / 210 | 96,5 % | 0,02 % | 0,44 | пройдены |
-| по одному, 1000b | 4,07 | 101 / 157 / 206 | 95,8 % | 0,08 % | 0,37 | пройдены |
-| по одному, 1000c | 4,01 | 97 / 154 / 200 | 97,9 % | 0 % | 0,62 | пройдены |
-| пачками, 1000a | 3,39 | 84 / 100 / 112 | 97,6 % | 0 % | 0,37 | пройдены |
-| пачками, 1000b | 3,32 | 85 / 103 / 116 | 97,3 % | 0 % | 0,39 | пройдены |
-| пачками, 1000c | 3,35 | 84 / 100 / 111 | 97,2 % | 0 % | 0,36 | пройдены |
-| по одному, 1250a | 3,49 | 288 / 491 / 558 | 92,4 % | 4,3 % | 0,61 | не пройдены |
-| по одному, 1250b | 3,59 | 182 / 387 / 505 | 91,2 % | 1,7 % | 0,57 | не пройдены |
-| по одному, 1250c | 3,55 | 149 / 278 / 352 | 93,7 % | 0,44 % | 0,40 | p95 выше 200 мс |
-| пачками, 1250a | 2,76 | 88 / 107 / 121 | 95,9 % | 0 % | 0,33 | пройдены |
-| пачками, 1250b | 2,76 | 87 / 106 / 121 | 95,8 % | 0 % | 0,28 | пройдены |
-| пачками, 1250c | 2,64 | 90 / 113 / 130 | 96,1 % | 0 % | 0,63 | пройдены |
+| one at a time, 1000a | 4.04 | 104 / 168 / 210 | 96.5% | 0.02% | 0.44 | passed |
+| one at a time, 1000b | 4.07 | 101 / 157 / 206 | 95.8% | 0.08% | 0.37 | passed |
+| one at a time, 1000c | 4.01 | 97 / 154 / 200 | 97.9% | 0% | 0.62 | passed |
+| in batches, 1000a | 3.39 | 84 / 100 / 112 | 97.6% | 0% | 0.37 | passed |
+| in batches, 1000b | 3.32 | 85 / 103 / 116 | 97.3% | 0% | 0.39 | passed |
+| in batches, 1000c | 3.35 | 84 / 100 / 111 | 97.2% | 0% | 0.36 | passed |
+| one at a time, 1250a | 3.49 | 288 / 491 / 558 | 92.4% | 4.3% | 0.61 | not passed |
+| one at a time, 1250b | 3.59 | 182 / 387 / 505 | 91.2% | 1.7% | 0.57 | not passed |
+| one at a time, 1250c | 3.55 | 149 / 278 / 352 | 93.7% | 0.44% | 0.40 | p95 above 200 ms |
+| in batches, 1250a | 2.76 | 88 / 107 / 121 | 95.9% | 0% | 0.33 | passed |
+| in batches, 1250b | 2.76 | 87 / 106 / 121 | 95.8% | 0% | 0.28 | passed |
+| in batches, 1250c | 2.64 | 90 / 113 / 130 | 96.1% | 0% | 0.63 | passed |
 
-## Как читать результат
+## How to read the result
 
-**Экономия — на командах, а не на диске.** Записей WAL на платёж на 1000 в секунду почти столько же, 0,98 вместо 1,01: коммиты, пришедшие одновременно, и раньше делили одну запись. Но четыре платежа в пачке — это одна команда на переход вместо четырёх.
+**The saving is on commands, not on the disk.** At 1000 per second there are almost as many WAL writes per payment, 0.98 instead of 1.01: commits that arrived at the same time shared one write before too. But four payments in a batch are one command per transition instead of four.
 
-**Порядком серий разницу не объяснить.** Серия с пачками шла второй. Но серия без них повторила прошлые с теми же настройками: PostgreSQL и Payments.Api — 4,04 мс против 4,05–4,12. И задержка с пачками ниже, чем в любом из 13 действительных повторов на 1000 с групповой вставкой, но без пачек переходов: лучшие p50 и p99 среди них — 90 и 148 мс, а худшие с пачками — 85 и 116.
+**The order of the series does not explain the difference.** The series with batches went second. But the series without them repeated the earlier ones with the same settings: PostgreSQL and Payments.Api 4.04 ms against 4.05–4.12. And the latency with batches is lower than in any of the 13 valid repeats at 1000 with batched inserts but without batched transitions: the best p50 and p99 among those are 90 and 148 ms, while the worst with batches are 85 and 116.
 
-## Куда ушёл сэкономленный процессор
+## Where the saved processor time went
 
-Процессорное время на платёж, медианы, мс. Docker — это `vmmemWSL` и `com.docker.backend`, ноутбук — все процессы вместе с k6 и посторонними:
+Processor time per payment, medians, ms. Docker is `vmmemWSL` and `com.docker.backend`; the laptop is all processes including k6 and unrelated ones:
 
-| Темп | PostgreSQL | Docker | Весь ноутбук | Коммитов Ledger на платёж |
+| Rate | PostgreSQL | Docker | The whole laptop | Ledger commits per payment |
 |---|---:|---:|---:|---:|
-| 1000 | 2,69 → 1,96 | 1,82 → 2,33 | 7,36 → 7,25 | 0,111 → 0,160 |
-| 1250 | 2,40 → 1,58 | 1,23 → 1,80 | 6,07 → 5,98 | 0,075 → 0,114 |
+| 1000 | 2.69 → 1.96 | 1.82 → 2.33 | 7.36 → 7.25 | 0.111 → 0.160 |
+| 1250 | 2.40 → 1.58 | 1.23 → 1.80 | 6.07 → 5.98 | 0.075 → 0.114 |
 
-**Вероятная причина — мелкие пачки relay.** Он не ждёт, пока в outbox накопится больше: закончил проход и сразу начал следующий. Чем свободнее процессор, тем короче проходы и меньше событий в каждом, а запросов к Kafka на платёж больше. Косвенно это видно по Ledger: его пачка уменьшилась с девяти платежей до шести. **[Опыт 26.12.2026](#этап-7-опыт-с-паузой-relay) этого не подтвердил:** с паузой проходов вдвое меньше, а Docker тратит меньше только на 7–10 %.
+**The likely cause is small relay batches.** The relay does not wait for more to accumulate in the outbox: it finishes a pass and starts the next one at once. The freer the processor, the shorter the passes and the fewer events in each, and the more Kafka requests per payment. Indirectly this shows in the Ledger: its batch shrank from nine payments to six. **The [experiment of 26 Dec 2026](#stage-7-the-experiment-with-a-relay-pause) did not confirm this:** with a pause there are half as many passes, but Docker spends only 7–10% less.
 
-**Так было и раньше.** В сериях 24 и 25.12.2026 без пачек переходов Docker тратил на платёж 2,4–2,8 мс на 750 в секунду, 1,3–1,9 на 1000 и 1,1–1,3 на 1250. Отсюда два вывода:
-- **Процессор, занятый на 97–99 %, не значит, что стенд на пределе:** на 750 в секунду он занят так же. Предел видно по задержке и пропущенным запросам.
-- **Docker теперь дороже PostgreSQL,** и часть этого, возможно, удастся вернуть. У relay есть пауза после каждой пачки, `Outbox:BusyDelayMs`, сейчас 0. С ней пачки станут крупнее, а журнал отстанет примерно на её длину. Опыт показал, что под нагрузкой она почти ничего не даёт.
+**It was like this before too.** In the series of 24 and 25 Dec 2026 without batched transitions Docker spent 2.4–2.8 ms per payment at 750 per second, 1.3–1.9 at 1000 and 1.1–1.3 at 1250. Two conclusions follow:
+- **A processor that is 97–99% busy does not mean that the stand is at its limit:** at 750 per second it is just as busy. The limit shows in latency and dropped requests.
+- **Docker is now more expensive than PostgreSQL,** and it may be possible to get part of this back. The relay has a pause after every batch, `Outbox:BusyDelayMs`, now 0. With it the batches would be larger and the journal would lag by about its length. The experiment showed that under load it gives almost nothing.
 
-## Цена
+## The price
 
-Писатель у каждого перехода один на экземпляр. Если его соединение с базой замолчит, не разорвавшись, переходы всех платежей этого экземпляра ждут таймаута команды, 30 с, а не только один платёж. Платежи не теряются: писатель повторяет команду, а те, что старше 30 с, доводит восстановление. У групповой вставки то же самое ([ограничения](limitations.md)).
+There is one writer for each transition per instance. If its database connection goes silent without breaking, the transitions of all payments of this instance wait for the command timeout, 30 s, not just one payment. Payments are not lost: the writer repeats the command, and recovery finishes those older than 30 s. Batched inserts have the same property ([limitations](limitations.md)).
 
-## Что мешало
+## What interfered
 
-- **Холодный старт** серии без пачек. В начале прогрева 239 вызовов банка не уложились в 300 мс, circuit breaker разомкнулся, и 4812 платежей доводило восстановление: 4768 стали `voided`, 43 — `captured`, один — `declined`. Повторы начались позже, в них через восстановление не прошёл ни один платёж. В серии с пачками такого не было.
-- **Диспетчер задач** был открыт в обеих сериях: 0,07–0,17 логического процессора.
-- **Обновление Windows** (`TiWorker.exe`, 0,13) пришлось на повтор 1000c без пачек. По задержке он всё равно лучший из трёх.
+- **A cold start** of the series without batches. At the start of the warm-up 239 bank calls did not fit into 300 ms, the circuit breaker opened, and recovery had to finish 4812 payments: 4768 became `voided`, 43 `captured`, one `declined`. The repeats started later, and not a single payment went through recovery in them. The series with batches had nothing like this.
+- **Task Manager** was open in both series: 0.07–0.17 of a logical processor.
+- **Windows Update** (`TiWorker.exe`, 0.13) fell on repeat 1000c without batches. By latency it is still the best of the three.
 
-## Ограничения
+## Limitations
 
-- Серии шли одна за другой, а не вперемежку.
-- Kafka и Redis внутри Docker не разделить, а пачку relay Matrix не измеряет. Поэтому причина роста Docker — предположение, а не замер.
-- Новое колено не найдено: 1250 — верхняя ступень этих серий. Его ищет итоговая серия (задача 9).
-- В кластере настройка включится со следующим релизом: он берёт её из того же `appsettings.json`. Там её не измеряли.
+- The series went one after the other, not interleaved.
+- Kafka and Redis inside Docker cannot be separated, and Matrix does not measure the relay batch. So the cause of Docker's growth is an assumption, not a measurement.
+- The new knee was not found: 1250 is the top step of these series. The final series (task 9) looks for it.
+- In the cluster the setting will be turned on with the next release: it is taken from the same `appsettings.json`. It was not measured there.
 
-## Как воспроизвести
+## How to reproduce
 
-Закрыть приложение Claude (и в трее), диспетчер задач и браузер, приостановить обновления Windows.
+Close the Claude application (in the tray too), Task Manager and the browser; pause Windows updates.
 
 ```powershell
 docker stop payments-mongo
@@ -2498,103 +2500,103 @@ dotnet run --project load\Matrix -c Release -- --fresh --rates 1000,1250 --repea
 docker start payments-mongo
 ```
 
-# Этап 7: опыт с паузой relay
+# Stage 7: the experiment with a relay pause
 
-Relay забирает из outbox всё, что накопилось, отправляет в Kafka и сразу начинает следующий проход. Вопрос опыта: станет ли платёж дешевле, если после каждой пачки ждать 20 мс ([план, задача 5а](stage-7.md#задачи)). Замеры 26.12.2026.
+The relay takes everything that has accumulated in the outbox, sends it to Kafka and starts the next pass at once. The question of the experiment: does a payment become cheaper if the relay waits 20 ms after every batch ([plan, task 5a](stage-7.md#tasks)). Measured on 26 Dec 2026.
 
-## Коротко
+## In short
 
-- **Пауза не включена:** условие, записанное до серий, не выполнено. На 1250 платежей в секунду весь стенд тратит на платёж 5,54 мс вместо 5,69, на 0,15 меньше при пороге 0,3. На 1500 разницы нет: 4,72 и 4,73 мс.
-- **Ступень 1500 взята без всякой паузы:** 3 повтора из 3, p95 123–143 мс при пределе 200, p99 148–243 при пределе 500. Это желаемая цель этапа, база была 750.
-- **Процессор Docker забирает в основном не relay.** Проходов у него с паузой стало примерно вдвое меньше, а Docker тратит меньше только на 7–10 %.
+- **The pause is not turned on:** the condition written down before the series is not met. At 1250 payments per second the whole stand spends 5.54 ms per payment instead of 5.69, 0.15 less with a threshold of 0.3. At 1500 there is no difference: 4.72 and 4.73 ms.
+- **The 1500 step is reached without any pause:** 3 repeats out of 3, p95 123–143 ms with a limit of 200, p99 148–243 with a limit of 500. This is the desired goal of the stage; the baseline was 750.
+- **It is mostly not the relay that takes Docker's processor time.** With the pause it makes about half as many passes, but Docker spends only 7–10% less.
 
-## Методика
+## Method
 
-Коммит `b6be68a`. Две серии подряд, `--fresh --rates 1250,1500 --repeats 3`:
+Commit `b6be68a`. Two series in a row, `--fresh --rates 1250,1500 --repeats 3`:
 
-| Серия | Время | Пауза relay |
+| Series | Time | Relay pause |
 |---|---|---|
-| `matrix-20261226-005923` | 00:59–01:20 | нет |
-| `matrix-20261226-012014` | 01:20–01:40 | 20 мс (`Outbox:BusyDelayMs`) |
+| `matrix-20261226-005923` | 00:59–01:20 | no |
+| `matrix-20261226-012014` | 01:20–01:40 | 20 ms (`Outbox:BusyDelayMs`) |
 
-Остальные настройки — из `appsettings.json`: групповая вставка, запись переходов пачками и `No Reset On Close` включены, все команды ждут диска.
+The other settings are from `appsettings.json`: batched inserts, batched transitions and `No Reset On Close` are on, and all commands wait for the disk.
 
-Два повтора на 1250 недействительны, по одному в каждой серии: посторонние процессы заняли 0,73 и 0,85 логического процессора при пороге 0,7. Медианы на 1250 поэтому по двум повторам.
+Two repeats at 1250 are invalid, one in each series: unrelated processes took 0.73 and 0.85 of a logical processor with a threshold of 0.7. So the medians at 1250 are over two repeats.
 
-## До и после
+## Before and after
 
-Медианы действительных повторов: без паузы → с паузой.
+Medians of the valid repeats: without the pause → with the pause.
 
-| Темп | Весь стенд, мс на платёж | Docker, мс на платёж | PostgreSQL и Payments.Api, мс на платёж | p50, мс | p95, мс | p99, мс | Задержка журнала p50, мс | Задержка журнала p99, мс | Пороги |
+| Rate | The whole stand, ms per payment | Docker, ms per payment | PostgreSQL and Payments.Api, ms per payment | p50, ms | p95, ms | p99, ms | Journal delay p50, ms | Journal delay p99, ms | Thresholds |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 1250 | 5,69 → 5,54 | 1,86 → 1,67 | 2,74 → 2,77 | 89 → 87 | 109 → 112 | 124 → 132 | 152 → 170 | 300 → 330 | 2 из 2 → 2 из 2 |
-| 1500 | 4,73 → 4,72 | 1,48 → 1,37 | 2,27 → 2,34 | 95 → 90 | 125 → 118 | 152 → 139 | 175 → 182 | 346 → 376 | 3 из 3 → 3 из 3 |
+| 1250 | 5.69 → 5.54 | 1.86 → 1.67 | 2.74 → 2.77 | 89 → 87 | 109 → 112 | 124 → 132 | 152 → 170 | 300 → 330 | 2 of 2 → 2 of 2 |
+| 1500 | 4.73 → 4.72 | 1.48 → 1.37 | 2.27 → 2.34 | 95 → 90 | 125 → 118 | 152 → 139 | 175 → 182 | 346 → 376 | 3 of 3 → 3 of 3 |
 
-Условие включения из [плана](stage-7.md#задачи):
+The condition for turning it on from the [plan](stage-7.md#tasks):
 
-| Что | Условие | Без паузы → с паузой | Выполнено |
+| What | Condition | Without the pause → with the pause | Met |
 |---|---|---|---|
-| Выигрыш: весь стенд на 1250 | меньше хотя бы на 0,3 мс, диапазоны не пересекаются | 5,69 → 5,54; диапазоны 5,68–5,70 и 5,43–5,64 | нет |
-| Или выигрыш: ступень 1500 | с паузой 3 из 3, без неё не больше одного | 3 из 3 → 3 из 3 | нет |
-| Цена: p50 на 1250 | рост не больше 5 мс | 89 → 87 мс | да |
-| Цена: p99 на 1250 | рост не больше 30 %, ниже 500 мс | 124 → 132 мс | да |
-| Цена: p99 задержки журнала на 1250 | не выше худшего повтора без паузы больше чем на 50 мс | худший 326, с паузой 330 мс | да |
-| `/invariants` | ok во всех повторах | ok во всех 12 | да |
+| Gain: the whole stand at 1250 | lower by at least 0.3 ms, the ranges do not overlap | 5.69 → 5.54; ranges 5.68–5.70 and 5.43–5.64 | no |
+| Or gain: the 1500 step | 3 of 3 with the pause, at most one without it | 3 of 3 → 3 of 3 | no |
+| Price: p50 at 1250 | growth of at most 5 ms | 89 → 87 ms | yes |
+| Price: p99 at 1250 | growth of at most 30%, below 500 ms | 124 → 132 ms | yes |
+| Price: p99 of the journal delay at 1250 | above the worst repeat without the pause by at most 50 ms | the worst is 326, with the pause 330 ms | yes |
+| `/invariants` | ok in all repeats | ok in all 12 | yes |
 
-Недействительные повторы вывода не меняют. С ними медиана на 1250 — 5,68 → 5,43 мс, до порога всё равно не хватает, и диапазоны пересекаются.
+The invalid repeats do not change the conclusion. With them the median at 1250 is 5.68 → 5.43 ms, which is still short of the threshold, and the ranges overlap.
 
-Все повторы:
+All repeats:
 
-| Серия и повтор | Весь стенд, мс | Docker, мс | p50 / p95 / p99, мс | Задержка журнала p50 / p99, мс | Не отправлено | Посторонние процессы | Пороги |
+| Series and repeat | The whole stand, ms | Docker, ms | p50 / p95 / p99, ms | Journal delay p50 / p99, ms | Not sent | Unrelated processes | Thresholds |
 |---|---:|---:|---:|---:|---:|---:|---|
-| без паузы, 1250a (недействителен) | 5,39 | 1,72 | 92 / 126 / 161 | 167 / 420 | 0,04 % | 0,73 | пройдены |
-| без паузы, 1250b | 5,68 | 1,86 | 89 / 110 / 126 | 154 / 326 | 0 % | 0,35 | пройдены |
-| без паузы, 1250c | 5,70 | 1,86 | 89 / 108 / 123 | 151 / 275 | 0 % | 0,36 | пройдены |
-| с паузой, 1250a | 5,64 | 1,74 | 85 / 104 / 119 | 162 / 292 | 0 % | 0,40 | пройдены |
-| с паузой, 1250b (недействителен) | 5,30 | 1,57 | 91 / 161 / 237 | 189 / 854 | 0,2 % | 0,85 | пройдены |
-| с паузой, 1250c | 5,43 | 1,61 | 89 / 120 / 145 | 179 / 368 | 0,02 % | 0,64 | пройдены |
-| без паузы, 1500a | 4,73 | 1,48 | 95 / 125 / 152 | 175 / 346 | 0,02 % | 0,39 | пройдены |
-| без паузы, 1500b | 4,77 | 1,48 | 94 / 123 / 148 | 170 / 325 | 0,01 % | 0,35 | пройдены |
-| без паузы, 1500c | 4,61 | 1,45 | 98 / 143 / 243 | 186 / 726 | 0,36 % | 0,59 | пройдены |
-| с паузой, 1500a | 4,72 | 1,37 | 90 / 116 / 138 | 182 / 333 | 0,01 % | 0,37 | пройдены |
-| с паузой, 1500b | 4,65 | 1,32 | 91 / 120 / 142 | 189 / 427 | 0 % | 0,51 | пройдены |
-| с паузой, 1500c | 4,74 | 1,38 | 90 / 118 / 139 | 181 / 376 | 0,05 % | 0,39 | пройдены |
+| without the pause, 1250a (invalid) | 5.39 | 1.72 | 92 / 126 / 161 | 167 / 420 | 0.04% | 0.73 | passed |
+| without the pause, 1250b | 5.68 | 1.86 | 89 / 110 / 126 | 154 / 326 | 0% | 0.35 | passed |
+| without the pause, 1250c | 5.70 | 1.86 | 89 / 108 / 123 | 151 / 275 | 0% | 0.36 | passed |
+| with the pause, 1250a | 5.64 | 1.74 | 85 / 104 / 119 | 162 / 292 | 0% | 0.40 | passed |
+| with the pause, 1250b (invalid) | 5.30 | 1.57 | 91 / 161 / 237 | 189 / 854 | 0.2% | 0.85 | passed |
+| with the pause, 1250c | 5.43 | 1.61 | 89 / 120 / 145 | 179 / 368 | 0.02% | 0.64 | passed |
+| without the pause, 1500a | 4.73 | 1.48 | 95 / 125 / 152 | 175 / 346 | 0.02% | 0.39 | passed |
+| without the pause, 1500b | 4.77 | 1.48 | 94 / 123 / 148 | 170 / 325 | 0.01% | 0.35 | passed |
+| without the pause, 1500c | 4.61 | 1.45 | 98 / 143 / 243 | 186 / 726 | 0.36% | 0.59 | passed |
+| with the pause, 1500a | 4.72 | 1.37 | 90 / 116 / 138 | 182 / 333 | 0.01% | 0.37 | passed |
+| with the pause, 1500b | 4.65 | 1.32 | 91 / 120 / 142 | 189 / 427 | 0% | 0.51 | passed |
+| with the pause, 1500c | 4.74 | 1.38 | 90 / 118 / 139 | 181 / 376 | 0.05% | 0.39 | passed |
 
-## Почему выигрыш мал
+## Why the gain is small
 
-**Оценка в плане была неверной.** По числу коммитов выходило, что relay отправляет 110 пачек в секунду по 11 платежей. Средняя длина outbox говорит другое. Строка лежит в нём примерно полтора прохода: ждёт начала следующего, а потом её отправляют и удаляют.
+**The estimate in the plan was wrong.** By the number of commits it came out that the relay sends 110 batches per second of 11 payments each. The average length of the outbox says otherwise. A row stays in it for about one and a half passes: it waits for the next pass to start, and then it is sent and deleted.
 
-| Темп 1250 | Строк в outbox в среднем | Строка лежит в outbox, мс | Проходов relay в секунду | Платежей за проход |
+| Rate 1250 | Rows in the outbox on average | A row stays in the outbox, ms | Relay passes per second | Payments per pass |
 |---|---:|---:|---:|---:|
-| без паузы | 66 | 53 | около 28 | около 44 |
-| с паузой | 90 | 72 | около 15 | около 85 |
+| without the pause | 66 | 53 | about 28 | about 44 |
+| with the pause | 90 | 72 | about 15 | about 85 |
 
-Пачки и без паузы были крупными, укрупнять их почти незачем.
+The batches were large without the pause too, and there is almost no point in making them larger.
 
-**Docker подешевел на 0,19 мс на платёж.** Столько же сэкономила проверка в облаке, но там это была половина процессора Kafka, а на ноутбуке — десятая часть Docker. На что уходит остальное, Matrix не видит: Kafka, Redis, дашборд и сама виртуальная машина для неё один процесс.
+**Docker became 0.19 ms per payment cheaper.** The check in the cloud saved as much, but there it was half of Kafka's processor time, while on the laptop it is a tenth of Docker's. Matrix does not see where the rest goes: Kafka, Redis, the dashboard and the virtual machine itself are one process for it.
 
-## Ступень 1500
+## The 1500 step
 
-Взята с теми настройками, которые и так включены. Платёж на ней обходится стенду дешевле, чем на 1250: 4,73 мс вместо 5,69. Пачки крупнее, 9,4 платежа в одном `INSERT` вместо 6,7.
+It is reached with the settings that are on anyway. A payment at this step costs the stand less than at 1250: 4.73 ms instead of 5.69. The batches are larger, 9.4 payments in one `INSERT` instead of 6.7.
 
-Журнал успевает: lag всех партиций вместе держится около 200–230 сообщений, а после нагрузки его нет уже через секунду. Исключение — конец повтора 1500c. Там outbox и lag ненадолго выросли, и k6 не отправил 0,36 % запросов при допустимом 1 %.
+The journal keeps up: the lag of all partitions together stays at about 200–230 messages, and a second after the load it is gone. The exception is the end of repeat 1500c. There the outbox and the lag grew for a short time, and k6 did not send 0.36% of the requests with 1% allowed.
 
-На матрице этапа 3 та же ступень не проходила ни разу: p99 был 369–387 мс.
+In the stage 3 matrix the same step never passed: p99 was 369–387 ms.
 
-## Что мешало
+## What interfered
 
-- **Диспетчер задач** был открыт в обеих сериях: 0,10–0,25 логического процессора.
-- **Telegram** занял 0,29 в повторе 1250b с паузой и 0,14 в 1250c.
+- **Task Manager** was open in both series: 0.10–0.25 of a logical processor.
+- **Telegram** took 0.29 in repeat 1250b with the pause and 0.14 in 1250c.
 
-## Ограничения
+## Limitations
 
-- Серии шли одна за другой, а не вперемежку.
-- Число проходов relay — расчёт по длине outbox, замеры раз в секунду. Точное число пишет метрика `payments.outbox.batch.size`, но она есть только в дашборде.
-- Новое колено не найдено: 1500 — верхняя ступень этих серий. Его ищет итоговая серия (задача 9).
+- The series went one after the other, not interleaved.
+- The number of relay passes is calculated from the length of the outbox, measured once a second. The metric `payments.outbox.batch.size` records the exact number, but it is only in the dashboard.
+- The new knee was not found: 1500 is the top step of these series. The final series (task 9) looks for it.
 
-## Как воспроизвести
+## How to reproduce
 
-Закрыть приложение Claude (и в трее), диспетчер задач, браузер и мессенджеры.
+Close the Claude application (in the tray too), Task Manager, the browser and the messengers.
 
 ```powershell
 docker stop payments-mongo
@@ -2603,168 +2605,168 @@ dotnet run --project load\Matrix -c Release -- --fresh --rates 1250,1500 --repea
 docker start payments-mongo
 ```
 
-# Этап 7: параллельные писатели Ledger
+# Stage 7: parallel Ledger writers
 
-Раньше экземпляр Ledger писал свои партиции по очереди, и отставшая задерживала остальные ([этап 3, шаг 7](#шаг-7-горячая-партиция-и-один-писатель)). Теперь у каждой партиции свой писатель ([план, задача 6](stage-7.md#задачи)). Серии на ноутбуке и проверка в облаке — 26.12.2026.
+A Ledger instance used to write its partitions in turn, and one that fell behind held up the others ([stage 3, step 7](#step-7-a-hot-partition-and-one-writer)). Now every partition has its own writer ([plan, task 6](stage-7.md#tasks)). The series on the laptop and the check in the cloud were on 26 Dec 2026.
 
-## Коротко
+## In short
 
-- **Медленная партиция не задерживает соседей.** Одной партиции достаётся 90 % платежей, а Ledger нарочно пишет их по одному. Остальные партиции раньше отставали до 1399 сообщений, теперь — самое большее на 7.
-- **Сама медленная партиция пишется в 2,7 раза быстрее:** 784 платежа в секунду вместо 295. Весь журнал догоняет за 82 с вместо 263.
-- **Платёж попадает в журнал почти вдвое быстрее, а стенду обошёлся не дороже.** На 1250 в секунду медиана задержки — 80 мс вместо 152, на 1500 — 92 вместо 175. Весь стенд тратит 5,51 и 4,63 мс процессора на платёж, раньше 5,69 и 4,73.
-- **Условие приёмки выполнено с одной оговоркой:** на 1250 действительны два повтора из трёх.
-- **Сбои проверены под нагрузкой в облаке.** После каждого в журнале ровно столько платежей, сколько отправлено, а закоммиченные смещения ни разу не ушли назад.
+- **A slow partition does not hold up its neighbors.** One partition gets 90% of the payments, and the Ledger deliberately writes them one at a time. The other partitions used to lag by up to 1399 messages; now it is 7 at most.
+- **The slow partition itself is written 2.7 times faster:** 784 payments per second instead of 295. The whole journal catches up in 82 s instead of 263.
+- **A payment gets into the journal almost twice as fast, and it costs the stand no more.** At 1250 per second the median delay is 80 ms instead of 152, at 1500 it is 92 instead of 175. The whole stand spends 5.51 and 4.63 ms of processor time per payment; it used to be 5.69 and 4.73.
+- **The acceptance condition is met with one reservation:** at 1250 two repeats out of three are valid.
+- **Failures were checked under load in the cloud.** After each one the journal has exactly as many payments as were sent, and the committed offsets never went back.
 
-## Серии на ноутбуке
+## The series on the laptop
 
-| Серия | Время | Коммит | Что |
+| Series | Time | Commit | What |
 |---|---|---|---|
-| `matrix-20261226-140726` | 14:07–14:18 | `81972b4`, код до задачи | горячая партиция, один повтор 60 с |
-| `matrix-20261226-141847` | 14:19–14:24 | `5a554b3`, новый код | она же |
-| `matrix-20261226-142439` | 14:24–14:45 | `5a554b3` | 1250 и 1500 без перекоса, три повтора по 120 с |
-| `matrix-20261226-005923` | 00:59–01:20 | `b6be68a`, код до задачи | сравнение для 1250 и 1500, [опыт с паузой relay](#этап-7-опыт-с-паузой-relay) |
+| `matrix-20261226-140726` | 14:07–14:18 | `81972b4`, the code before the task | hot partition, one repeat of 60 s |
+| `matrix-20261226-141847` | 14:19–14:24 | `5a554b3`, the new code | the same |
+| `matrix-20261226-142439` | 14:24–14:45 | `5a554b3` | 1250 and 1500 without skew, three repeats of 120 s |
+| `matrix-20261226-005923` | 00:59–01:20 | `b6be68a`, the code before the task | comparison for 1250 and 1500, [the experiment with a relay pause](#stage-7-the-experiment-with-a-relay-pause) |
 
-Сам код новых писателей — в `65aba0c`, следующий коммит меняет только документы.
+The code of the new writers itself is in `65aba0c`; the next commit changes only documents.
 
-### Горячая партиция
+### The hot partition
 
-Прогон 6 матрицы: 1500 платежей в секунду, 90 % — одному продавцу. Лимитер выключен, своей квоты у продавца нет, поэтому ключ без соли, и весь его поток идёт в одну партицию. `--ledger-batch 1` делает запись медленной: своя SQL-команда на каждый платёж.
+Run 6 of the matrix: 1500 payments per second, 90% to one merchant. The limiter is off and the merchant has no quota of its own, so the key is unsalted and its whole flow goes to one partition. `--ledger-batch 1` makes writing slow: a separate SQL command for every payment.
 
-| | До | После |
+| | Before | After |
 |---|---:|---:|
-| Lag прочих партиций, макс. | 1 399 | 7 |
-| Lag горячей партиции, макс. | 73 564 | 62 280 |
-| Запись горячей партиции, пик, /с | 295 | 784 |
-| Журнал догнал за, с | 263 | 82 |
-| Задержка журнала p50 / p99, с | 151 / 263 | 57 / 81 |
-| p99 ответа остальным продавцам, мс | 111 | 132 |
-| Ledger, мс процессора на платёж | 0,60 | 0,34 |
-| Docker, мс процессора на платёж | 3,06 | 0,71 |
-| Весь стенд, мс процессора на платёж | 8,18 | 5,44 |
+| Lag of the other partitions, max. | 1,399 | 7 |
+| Hot partition lag, max. | 73,564 | 62,280 |
+| Hot partition writes, peak, /s | 295 | 784 |
+| Journal caught up in, s | 263 | 82 |
+| Journal delay p50 / p99, s | 151 / 263 | 57 / 81 |
+| p99 of the response to the other merchants, ms | 111 | 132 |
+| Ledger, ms of processor time per payment | 0.60 | 0.34 |
+| Docker, ms of processor time per payment | 3.06 | 0.71 |
+| The whole stand, ms of processor time per payment | 8.18 | 5.44 |
 | `/invariants` | ok | ok |
 
-Раньше каждый платёж ждал ещё и коммита своего смещения. Теперь коммит один на все партиции, раз в 50 мс: отсюда и скорость, и дешёвый Docker, в котором работает Kafka. Горячая партиция всё равно отстаёт: 784 в секунду меньше, чем 1337 входящих. Пачки по одному платежу здесь нарочно, с обычными отставания нет.
+Every payment used to wait for the commit of its offset as well. Now there is one commit for all partitions, once every 50 ms: hence both the speed and a cheaper Docker, where Kafka runs. The hot partition still falls behind: 784 per second is less than the 1337 coming in. The batches of one payment are deliberate here; with ordinary ones there is no lag.
 
-### Обычная нагрузка
+### Ordinary load
 
-Медианы действительных повторов, до → после:
+Medians of the valid repeats, before → after:
 
-| Темп | Весь стенд, мс на платёж | PostgreSQL, мс на платёж | Docker, мс на платёж | p50 / p99 ответа, мс | Задержка журнала p50, мс | Задержка журнала p99, мс | Lag партиции, макс. |
+| Rate | The whole stand, ms per payment | PostgreSQL, ms per payment | Docker, ms per payment | p50 / p99 of the response, ms | Journal delay p50, ms | Journal delay p99, ms | Partition lag, max |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 1250 | 5,69 → 5,51 | 1,57 → 1,68 | 1,86 → 1,61 | 89 / 124 → 91 / 132 | 152 → 80 | 300 → 143 | 61 → 35 |
-| 1500 | 4,73 → 4,63 | 1,27 → 1,38 | 1,48 → 1,26 | 95 / 152 → 96 / 168 | 175 → 92 | 346 → 162 | 80 → 51 |
+| 1250 | 5.69 → 5.51 | 1.57 → 1.68 | 1.86 → 1.61 | 89 / 124 → 91 / 132 | 152 → 80 | 300 → 143 | 61 → 35 |
+| 1500 | 4.73 → 4.63 | 1.27 → 1.38 | 1.48 → 1.26 | 95 / 152 → 96 / 168 | 175 → 92 | 346 → 162 | 80 → 51 |
 
-PostgreSQL подорожал на 0,11 мс на платёж: партиции больше не ждут друг друга, поэтому пачки мельче, и коммитов в базе журнала в 2,5 раза больше. Docker подешевел сильнее, на 0,22–0,25 мс. Причину глубже не искали.
+PostgreSQL became 0.11 ms per payment more expensive: the partitions no longer wait for each other, so the batches are smaller, and there are 2.5 times more commits in the journal database. Docker became cheaper by more, 0.22–0.25 ms. The cause was not investigated further.
 
-Все повторы нового кода:
+All repeats of the new code:
 
-| Повтор | Весь стенд, мс | p50 / p95 / p99, мс | Задержка журнала p50 / p99, мс | Lag всех партиций: первая половина → вторая | Не отправлено | Посторонние процессы | Пороги |
+| Repeat | The whole stand, ms | p50 / p95 / p99, ms | Journal delay p50 / p99, ms | Lag of all partitions: first half → second | Not sent | Unrelated processes | Thresholds |
 |---|---:|---:|---:|---:|---:|---:|---|
-| 1250a | 5,49 | 91 / 116 / 134 | 79 / 138 | 94 → 92 | 0 % | 0,46 | пройдены |
-| 1250b | 5,53 | 91 / 113 / 130 | 81 / 149 | 87 → 107 | 0 % | 0,46 | пройдены |
-| 1250c (недействителен) | 5,35 | 92 / 120 / 142 | 84 / 163 | 103 → 99 | 0 % | 0,70 | пройдены |
-| 1500a | 4,64 | 96 / 132 / 200 | 92 / 165 | 125 → 142 | 0,06 % | 0,51 | пройдены |
-| 1500b | 4,63 | 95 / 124 / 145 | 91 / 162 | 113 → 121 | 0 % | 0,47 | пройдены |
-| 1500c | 4,59 | 101 / 136 / 168 | 94 / 161 | 137 → 138 | 0,09 % | 0,58 | пройдены |
+| 1250a | 5.49 | 91 / 116 / 134 | 79 / 138 | 94 → 92 | 0% | 0.46 | passed |
+| 1250b | 5.53 | 91 / 113 / 130 | 81 / 149 | 87 → 107 | 0% | 0.46 | passed |
+| 1250c (invalid) | 5.35 | 92 / 120 / 142 | 84 / 163 | 103 → 99 | 0% | 0.70 | passed |
+| 1500a | 4.64 | 96 / 132 / 200 | 92 / 165 | 125 → 142 | 0.06% | 0.51 | passed |
+| 1500b | 4.63 | 95 / 124 / 145 | 91 / 162 | 113 → 121 | 0% | 0.47 | passed |
+| 1500c | 4.59 | 101 / 136 / 168 | 94 / 161 | 137 → 138 | 0.09% | 0.58 | passed |
 
-Lag — средняя сумма по восьми партициям. Это сообщения, которые в пути: на 1500 в секунду сотня с небольшим проходит меньше чем за 0,1 с. Внутри второй половины заметного роста нет: наклон от −40 до +31 сообщения в минуту, это близко к разбросу замеров.
+Lag is the average sum over the eight partitions. These are messages in flight: at 1500 per second, a little over a hundred pass in less than 0.1 s. Within the second half there is no noticeable growth: the slope is from −40 to +31 messages per minute, which is close to the spread of the measurements.
 
-### Условие приёмки
+### The acceptance condition
 
-Записано в [плане](stage-7.md#задачи) до серий.
+It was written down in the [plan](stage-7.md#tasks) before the series.
 
-| Что | Условие | Получилось | Выполнено |
+| What | Condition | Result | Met |
 |---|---|---|---|
-| Горячая: lag прочих партиций | не больше 100 и в 5 раз меньше, чем до | 7 против 1399 | да |
-| Горячая: запись горячей партиции | не медленнее | 784 в секунду против 295 | да |
-| 1500 | 3 повтора из 3 | 3 из 3 | да |
-| 1250 | 3 повтора из 3 | пороги пройдены в трёх, действительны два | с оговоркой |
-| Lag во второй половине | не растёт | держится, 92–142 сообщения на все партиции | да |
-| Журнал догоняет | не дольше 5 с | не дольше 1 с | да |
-| Весь стенд, мс на платёж | не больше 5,99 на 1250 и 5,03 на 1500 | 5,51 и 4,63 | да |
-| Задержка журнала на 1250 | p50 не больше 162 мс, p99 не больше 376 | 80 и 143, худший p99 — 163 | да |
-| `/invariants` | ok во всех повторах | ok во всех | да |
+| Hot: lag of the other partitions | at most 100 and 5 times less than before | 7 against 1399 | yes |
+| Hot: writing the hot partition | no slower | 784 per second against 295 | yes |
+| 1500 | 3 repeats of 3 | 3 of 3 | yes |
+| 1250 | 3 repeats of 3 | the thresholds passed in three, two are valid | with a reservation |
+| Lag in the second half | does not grow | steady, 92–142 messages over all partitions | yes |
+| The journal catches up | in at most 5 s | in at most 1 s | yes |
+| The whole stand, ms per payment | at most 5.99 at 1250 and 5.03 at 1500 | 5.51 and 4.63 | yes |
+| Journal delay at 1250 | p50 at most 162 ms, p99 at most 376 | 80 and 143, the worst p99 is 163 | yes |
+| `/invariants` | ok in all repeats | ok in all | yes |
 
-Повтор 1250c недействителен, потому что посторонние процессы заняли 0,70 логического процессора, чуть больше порога 0,7: служба Windows `svchost.exe` 0,17, диспетчер задач 0,10, обновление Windows 0,08. Помеха могла только ухудшить его цифры, но и они укладываются в условие. Поэтому условие считаем выполненным.
+Repeat 1250c is invalid because unrelated processes took 0.70 of a logical processor, slightly more than the threshold of 0.7: the Windows service `svchost.exe` 0.17, Task Manager 0.10, Windows Update 0.08. The interference could only make its numbers worse, but even they fit into the condition. So we consider the condition met.
 
-## Проверка в облаке
+## The check in the cloud
 
-Она шла до серий, на промежуточной версии кода без коммита. Это предварительные наблюдения, по ним судили о направлении и о поведении при сбоях.
+It went before the series, on an intermediate version of the code without a commit. These are preliminary observations used to judge the direction and the behavior on failures.
 
-### Облачный стенд
+### The cloud stand
 
-Облачная машина с 4 ядрами, Linux, PostgreSQL 16, Kafka 4.3.2. База и Kafka здесь отвечают быстрее, чем на ноутбуке, поэтому сравнивать можно только столбцы между собой. «До» — Ledger из коммита `81972b4`, «после» — он же с параллельными писателями.
+A cloud machine with 4 cores, Linux, PostgreSQL 16, Kafka 4.3.2. The database and Kafka respond faster here than on the laptop, so only the columns can be compared with each other. "Before" is the Ledger from commit `81972b4`, "after" is the same with parallel writers.
 
-### Горячая партиция в облаке
+### The hot partition in the cloud
 
-Тот же прогон 6, по одному повтору в 40 секунд.
+The same run 6, one repeat of 40 seconds each.
 
-| | До | После |
+| | Before | After |
 |---|---:|---:|
-| Lag прочих партиций, макс. | 531 | 5 |
-| Lag горячей партиции, макс. | 29 983 | 12 067 |
-| Запись горячей партиции, пик, /с | 945 | 1430 |
-| Журнал догнал за, с | 33 | 7,6 |
-| Задержка журнала p50 / p99, мс | 23 780 / 32 125 | 5 711 / 9 010 |
-| p99 ответа остальным продавцам, мс | 84 | 82 |
-| Ledger, мс процессора на платёж | 0,37 | 0,22 |
-| Весь стенд, мс процессора на платёж | 2,13 | 1,96 |
+| Lag of the other partitions, max. | 531 | 5 |
+| Hot partition lag, max. | 29,983 | 12,067 |
+| Hot partition writes, peak, /s | 945 | 1430 |
+| Journal caught up in, s | 33 | 7.6 |
+| Journal delay p50 / p99, ms | 23,780 / 32,125 | 5,711 / 9,010 |
+| p99 of the response to the other merchants, ms | 84 | 82 |
+| Ledger, ms of processor time per payment | 0.37 | 0.22 |
+| The whole stand, ms of processor time per payment | 2.13 | 1.96 |
 
-Горячая партиция тоже пишется быстрее: её писатель не ждёт ни соседей, ни коммита смещения после каждого платежа. Раз она быстрее разбирается, меньше и задержка по всем платежам.
+The hot partition is also written faster: its writer waits neither for its neighbors nor for the commit of the offset after every payment. Since it is drained faster, the delay over all payments is smaller too.
 
-### Скорость и цена в облаке
+### Speed and price in the cloud
 
-Только Ledger, без Payments.Api: сообщения в Kafka пишет генератор. Медианы трёх повторов, старый и новый код вперемежку.
+The Ledger only, without Payments.Api: a generator writes the messages to Kafka. Medians of three repeats, with the old and the new code interleaved.
 
-| | До | После |
+| | Before | After |
 |---|---:|---:|
-| Отставание 200 000 платежей во всех партициях, записано в секунду | 62 900 | 142 800 |
-| Отставание 150 000 в одной партиции, записано в секунду | 64 200 | 66 300 |
-| 1500 в секунду поровну: задержка p50 / p99, мс | 27,4 / 32,5 | 21,4 / 27,0 |
-| То же: Ledger, мс процессора на платёж | 0,073 | 0,055 |
-| То же: PostgreSQL | 0,081 | 0,093 |
-| То же: Kafka | 0,111 | 0,067 |
+| A lag of 200,000 payments over all partitions, written per second | 62,900 | 142,800 |
+| A lag of 150,000 in one partition, written per second | 64,200 | 66,300 |
+| 1500 per second evenly: delay p50 / p99, ms | 27.4 / 32.5 | 21.4 / 27.0 |
+| The same: Ledger, ms of processor time per payment | 0.073 | 0.055 |
+| The same: PostgreSQL | 0.081 | 0.093 |
+| The same: Kafka | 0.111 | 0.067 |
 
-Kafka тратит меньше, потому что раньше каждая пачка каждой партиции коммитила своё смещение, а теперь один коммит на все партиции не чаще раза в 50 мс. PostgreSQL тратит чуть больше: команд столько же, но идут они одновременно. Причину глубже не искали.
+Kafka spends less because every batch of every partition used to commit its own offset, and now there is one commit for all partitions at most once every 50 ms. PostgreSQL spends slightly more: there are as many commands, but they run at the same time. The cause was not investigated further.
 
-## Настройки клиента Kafka
+## Kafka client settings
 
-Пауза выбрасывает из памяти клиента всё, что он прочитал вперёд из этой партиции. После паузы её надо запросить снова. Новый запрос уходит только после ответа на предыдущий, а его брокер держит до 500 мс, если в других партициях ничего нового нет. К тому же партицию, прочитанную с запасом, клиент не запрашивает ещё секунду.
+A pause throws away everything the client has read ahead from this partition. After the pause it has to be requested again. A new request goes out only after the response to the previous one, and the broker holds that one for up to 500 ms if there is nothing new in the other partitions. Besides, the client does not request a partition that has been read with a reserve for another second.
 
-С настройками по умолчанию отставание в одной партиции разбиралось со скоростью 9 600 платежей в секунду вместо 66 300. Поэтому в `PaymentsConsumer` стоят `QueuedMinMessages` 10 000, `FetchWaitMaxMs` 50 и `FetchQueueBackoffMs` 10. Цена: без нагрузки консьюмер спрашивает брокер 20 раз в секунду вместо двух.
+With the default settings a lag in one partition was drained at 9,600 payments per second instead of 66,300. That is why `PaymentsConsumer` has `QueuedMinMessages` 10,000, `FetchWaitMaxMs` 50 and `FetchQueueBackoffMs` 10. The price: without load the consumer polls the broker 20 times per second instead of twice.
 
-## Сбои под нагрузкой
+## Failures under load
 
-Проверено в облаке: 1500 платежей в секунду, пачки обычные. После каждого сбоя сверялись число платежей в журнале и `/invariants`, а закоммиченные смещения всё время записывались.
+Checked in the cloud: 1500 payments per second, ordinary batches. After every failure the number of payments in the journal and `/invariants` were checked, and the committed offsets were recorded all the time.
 
-| Что сломали | Что было |
+| What was broken | What happened |
 |---|---|
-| Ledger убит (`kill -9`), дважды | Новый процесс ждал партиции 10 с, это таймаут сессии. Прочитанное дважды отсеял `processed_payments` |
-| Второй экземпляр вошёл в группу и вышел, трижды | Журнал ни разу не останавливался дольше чем на 0,1 с |
-| PostgreSQL аварийно перезапущен, дважды | 16 пачек не записались, по одной на партицию при каждом перезапуске. Через секунду писатели их повторили |
-| Kafka не отвечала от 5 до 25 с, шесть раз | Каждый раз чтение продолжилось само |
-| Брокер убит и запущен снова | Журнал стоял 24 с и догнал за 10 с. Старый код — так же |
-| Три брокера, координатор группы пропал на 12 и 15 с | Журнал стоял 22 с, старый код — столько же ([ограничение](limitations.md)) |
-| Одна партиция заблокирована чужой транзакцией, и Kafka пропала на 14 с | Прочие отстали на 3–11 сообщений, заблокированная — на 680, потом журнал догнал. Прежний писатель дописал пачку, когда у партиции уже был новый, и смещение назад не ушло |
-| Журнал заблокирован, 400 000 платежей ждут, шесть ребалансов за 18 с | Память процесса — 182 МБ (без ребалансов — 141, без нагрузки — 95). До правки, когда отозванный писатель держал очередь, — 240 МБ. Старые и новые писатели вместе заняли все 16 соединений с базой, это закрыла [задача 7](stage-7.md#задачи) |
-| Kafka пропала на 80 с | Коммит ждал все 80 с. Через 0,2 с после её возвращения экземпляр снова получил партиции |
-| Сервис остановлен, пока Kafka недоступна | 25 с, предел хоста на остановку. Старый код — столько же |
+| Ledger killed (`kill -9`), twice | The new process waited 10 s for the partitions, which is the session timeout. `processed_payments` filtered out what was read twice |
+| A second instance joined the group and left, three times | The journal never stopped for longer than 0.1 s |
+| PostgreSQL crash-restarted, twice | 16 batches were not written, one per partition at each restart. The writers repeated them a second later |
+| Kafka did not respond for 5 to 25 s, six times | Every time reading resumed by itself |
+| The broker killed and started again | The journal stood still for 24 s and caught up in 10 s. The old code did the same |
+| Three brokers, the group coordinator was gone for 12 and 15 s | The journal stood still for 22 s, the old code for as long ([a limitation](limitations.md)) |
+| One partition is locked by another transaction, and Kafka was gone for 14 s | The others lagged by 3–11 messages and the locked one by 680, then the journal caught up. The former writer finished its batch when the partition already had a new one, and the offset did not go back |
+| The journal is locked, 400,000 payments are waiting, six rebalances in 18 s | The process memory is 182 MB (141 without rebalances, 95 without load). Before the fix, when a revoked writer held its queue, it was 240 MB. The old and new writers together took all 16 database connections; [task 7](stage-7.md#tasks) closed this |
+| Kafka was gone for 80 s | The commit waited for all 80 s. 0.2 s after Kafka came back the instance got its partitions again |
+| The service is stopped while Kafka is unavailable | 25 s, the host's limit for a shutdown. The old code took as long |
 
-## Почему не фоновый коммит клиента
+## Why not the client's background commit
 
-Клиент Kafka умеет коммитить сам: сервис отмечает записанное смещение (`StoreOffset`), клиент отправляет отметки раз в `AutoCommitIntervalMs`. Этот вариант был написан и отвергнут. Kafka пропадала на 15 с, и в одном прогоне из восьми консьюмер не вернулся в группу. За это время клиент отправил 178 коммитов, и возврат ждал ответа на каждый. Теперь коммит отправляет цикл чтения и ждёт ответа, поэтому в пути он всегда один.
+The Kafka client can commit by itself: the service marks the written offset (`StoreOffset`), and the client sends the marks once per `AutoCommitIntervalMs`. This variant was written and rejected. Kafka was gone for 15 s, and in one run out of eight the consumer did not return to the group. In that time the client had sent 178 commits, and the return waited for a response to each of them. Now the read loop sends the commit and waits for the response, so there is always only one in flight.
 
-## Ограничения
+## Limitations
 
-- Горячая партиция — по одному повтору до и после, и на ноутбуке, и в облаке. Разница в 200 раз больше любого разброса.
-- Сравнение на 1250 и 1500 — с серией той же ночи, а не с соседней: между ними 13 часов.
-- Сбои проверены только в облаке.
-- Скрипты проверки скорости и сбоев писались под облачную машину, в репозитории их нет.
-- Продавцу со своей квотой ключ солят, и его доля есть в каждой партиции. При медленной записи отстают все, и параллельные писатели соседей не защищают.
+- The hot partition has one repeat each before and after, both on the laptop and in the cloud. The 200-fold difference is larger than any spread.
+- The comparison at 1250 and 1500 is with a series of the same night, not with an adjacent one: there are 13 hours between them.
+- Failures were checked only in the cloud.
+- The scripts for checking speed and failures were written for the cloud machine; they are not in the repository.
+- The key of a merchant with its own quota is salted, and its share is in every partition. When writing is slow, all of them lag, and parallel writers do not protect the neighbors.
 
-## Как воспроизвести
+## How to reproduce
 
-Закрыть приложение Claude (и в трее), диспетчер задач, браузер и мессенджеры.
+Close the Claude application (in the tray too), Task Manager, the browser and the messengers.
 
 ```powershell
 docker stop payments-mongo
@@ -2779,72 +2781,72 @@ dotnet run --project load\Matrix -c Release -- --fresh --rates 1250,1500 --repea
 docker start payments-mongo
 ```
 
-Горячая партиция в облаке:
+The hot partition in the cloud:
 
 ```bash
 dotnet run --project load/Matrix -c Release -- --fresh --runs 6 --repeats 1 --duration 40 --warmup 10 --background 10 --ledger-batch 1 --max-foreign-cores 4
 ```
 
-# Этап 7: дописывание пачки при отзыве партиции
+# Stage 7: finishing a batch when a partition is revoked
 
-При каждой ребалансировке Kafka отбирает у экземпляра все партиции и раздаёт их заново. Раньше пачка, которая в этот момент писалась, оставалась без смещения, и новый владелец читал её ещё раз. А если база стояла, прежний писатель держал соединение, и вместе с новыми писателями они занимали весь пул. Теперь отзыв ждёт писателя до 2 с, коммитит дописанное, а застрявшую команду прерывает ([план, задача 7](stage-7.md#задачи)).
+On every rebalance Kafka takes all partitions away from an instance and hands them out again. A batch being written at that moment used to be left without an offset, and the new owner read it once more. And if the database was stuck, the former writer held a connection, and together with the new writers they took the whole pool. Now a revocation waits up to 2 s for the writer, commits what has been finished, and cancels a stuck command ([plan, task 7](stage-7.md#tasks)).
 
-Проверено 26.12.2026 только в облаке: 4 ядра, Linux, PostgreSQL 16, Kafka 4.3.2, один экземпляр Ledger без Payments.Api. **Это предварительные цифры**: серии на ноутбуке не было, скрипты писались под облачную машину, и в репозитории их нет. «До» — код серий задачи 6 (`65aba0c`), «после» — код этой задачи, коммит «Ledger: отзыв партиции дожидается её пачки». Все цифры «после» сняты заново после правок по ревью. Второй участник группы вступает, ничего не читает и выходит, поэтому каждый его приход — две ребалансировки или одна, если выход и новый приход совпали.
+Checked on 26 Dec 2026 only in the cloud: 4 cores, Linux, PostgreSQL 16, Kafka 4.3.2, one Ledger instance without Payments.Api. **These are preliminary numbers**: there was no series on the laptop, the scripts were written for the cloud machine, and they are not in the repository. "Before" is the code of the task 6 series (`65aba0c`), "after" is the code of this task, commit "Ledger: отзыв партиции дожидается её пачки" (Ledger: a partition revocation waits for its batch). All the "after" numbers were taken again after the review fixes. The second group member joins, reads nothing and leaves, so each of its visits is two rebalances, or one if the leave and the next join coincided.
 
-| | До | После |
+| | Before | After |
 |---|---:|---:|
-| 1500 платежей в секунду, 6 ребалансировок: прочитано повторно, два прогона | 0 и 30 | 0 и 0 |
-| Разбор 600 000 платежей, 3 ребалансировки: прочитано повторно, восемь прогонов до и пять после | от 1405 до 4500 | 0 во всех |
-| От отзыва всех восьми партиций под полной записью до новых, медиана пяти прогонов (от и до), мс | 16 (11–22) | 30 (9–44) |
-| Журнал заблокирован, 6 ребалансировок: команд записи в базе одновременно, макс. | 16 | 8 |
-| То же: память процесса, макс., МБ, один прогон | 186 | 184 |
-| Ровная нагрузка 1500 в секунду: задержка от создания платежа до проводки p50 / p99, мс, два прогона | 23,2 / 46,2 и 24,6 / 29,2 | 23,6 / 27,7 и 23,9 / 29,5 |
+| 1500 payments per second, 6 rebalances: read again, two runs | 0 and 30 | 0 and 0 |
+| Draining 600,000 payments, 3 rebalances: read again, eight runs before and five after | from 1405 to 4500 | 0 in all |
+| From the revocation of all eight partitions under full writing to the new ones, median of five runs (min to max), ms | 16 (11–22) | 30 (9–44) |
+| The journal is locked, 6 rebalances: concurrent write commands in the database, max | 16 | 8 |
+| The same: process memory, max, MB, one run | 186 | 184 |
+| A steady load of 1500 per second: delay from the creation of a payment to its posting p50 / p99, ms, two runs | 23.2 / 46.2 and 24.6 / 29.2 | 23.6 / 27.7 and 23.9 / 29.5 |
 
-Повторное чтение и раньше было безвредным: `processed_payments` отсекал каждый платёж. Но это лишняя работа, и на разборе отставания она стоила до 500 платежей, целой пачки, на партицию.
+Reading again was harmless before too: `processed_payments` filtered out every payment. But it is extra work, and when draining a lag it cost up to 500 payments, a whole batch, per partition.
 
-Цена — примерно 15 мс на ребалансировку под полной нагрузкой, по медианам; разброс большой. Когда база стоит, отзыв ждёт писателей 2 с, а если она не отвечает и на отмену, до 5 с. Коммит смещений — сверх этого. Всё это время группа не читает новые сообщения и не начинает новых пачек.
+The price is about 15 ms per rebalance under full load, by the medians; the spread is large. When the database is stuck, a revocation waits 2 s for the writers, and up to 5 s if the database does not respond to the cancellation either. The commit of the offsets is on top of this. All this time the group reads no new messages and starts no new batches.
 
-**Простои при разборе отставания.** Всего было 20 прогонов: 8 на старом коде и 12 на новом, из них 7 до правок по ревью и 5 после. В одиннадцати запись один раз стояла от 2,3 до 3,7 с: в двух на старом и в девяти на новом.
+**Stalls while draining a lag.** There were 20 runs in total: 8 on the old code and 12 on the new one, 7 of those before the review fixes and 5 after. In eleven of them writing stood still once for 2.3 to 3.7 s: in two on the old code and in nine on the new one.
 
-- У пятнадцати прогонов есть шкала времени. В восьми из них был простой (семь новых, один старый), и причина в самом опыте. Одна и та же половина партиций дважды подряд досталась Ledger, он дочитал её до конца, а вторую половину держал участник, который ничего не читает. Как только он вышел, запись пошла через миллисекунды. В остальных семи половины чередовались, и простоя не было.
-- У пяти прогонов шкалы нет. В трёх из них был простой (два новых, один старый), и его причина не разобрана. Скорее всего, она та же.
+- Fifteen runs have a timeline. Eight of them had a stall (seven new, one old), and the cause is in the experiment itself. The same half of the partitions went to the Ledger twice in a row, it read that half to the end, and the second half was held by the member that reads nothing. As soon as that member left, writing resumed within milliseconds. In the other seven the halves alternated, and there was no stall.
+- Five runs have no timeline. Three of them had a stall (two new, one old), and its cause was not analyzed. Most likely it is the same.
 
-**Сбои под нагрузкой** 1500 в секунду, новый код, по одному прогону, последний сбой трижды. Во всех число платежей в журнале равно числу отправленных, `/invariants` — ok, смещения назад не уходили.
+**Failures under a load** of 1500 per second, the new code, one run each, the last failure three times. In all of them the number of payments in the journal equals the number sent, `/invariants` is ok, and the offsets did not go back.
 
-| Что сломали | Что было |
+| What was broken | What happened |
 |---|---|
-| Второй экземпляр вошёл в группу и вышел, трижды | Журнал ни разу не останавливался дольше чем на 0,1 с |
-| PostgreSQL аварийно перезапущен, дважды | 16 пачек не прошли и повторены через секунду, журнал стоял не дольше 1,1 с |
-| Kafka не отвечала 15 с | Журнал стоял 25 с и догнал за 10 с. Лишние 10 с похожи на таймаут сессии: столько координатор ждёт прежнего участника. По логам это не проверено, на старом коде прогон не повторялся |
-| Одна партиция заблокирована, и Kafka пропала на 14 с | Команда прежнего писателя прервана, пачку записал новый |
-| Сервис остановлен, пока Kafka недоступна | Остановка заняла 25 с, предел хоста, как и раньше. В трёх прогонах журнал стоял 30, 38 и 39 с. Разницу объясняет журнал Kafka: если координатор после возвращения ещё числит прежнего участника в группе, новый ждёт около 10 с, пока истечёт его сессия |
+| A second instance joined the group and left, three times | The journal never stopped for longer than 0.1 s |
+| PostgreSQL crash-restarted, twice | 16 batches failed and were repeated a second later, and the journal stood still for at most 1.1 s |
+| Kafka did not respond for 15 s | The journal stood still for 25 s and caught up in 10 s. The extra 10 s look like the session timeout: that is how long the coordinator waits for the former member. This was not checked in the logs, and the run was not repeated on the old code |
+| One partition is locked, and Kafka was gone for 14 s | The former writer's command was cancelled, and the new one wrote the batch |
+| The service is stopped while Kafka is unavailable | The shutdown took 25 s, the host's limit, as before. In three runs the journal stood still for 30, 38 and 39 s. The Kafka log explains the difference: if the coordinator still counts the former member in the group after coming back, the new one waits about 10 s until its session expires |
 
-**Сколько длится прерывание команды.** Отдельный опыт с Npgsql 11.0.0, по одному замеру:
+**How long cancelling a command takes.** A separate experiment with Npgsql 11.0.0, one measurement each:
 
-| Что с базой | Прерванная команда закончилась через |
+| State of the database | The cancelled command ended after |
 |---|---:|
-| Отвечает | 0,03 с |
-| Процессы заморожены, `Timeout` 15 с (по умолчанию, как на ноутбуке) | 30 с |
-| Сеть пропала, `Timeout=3` (как в k8s) | 6 с |
+| Responds | 0.03 s |
+| The processes are frozen, `Timeout` 15 s (the default, as on the laptop) | 30 s |
+| The network is gone, `Timeout=3` (as in k8s) | 6 s |
 
-Отзыв при этом ждёт писателей не дольше 5 с: старый писатель заканчивает сам, когда закончит. Поэтому частые ребалансировки при замороженной базе накапливают старых писателей. Один прогон: 1500 платежей в секунду, процессы PostgreSQL заморожены на 45 с, шесть ребалансировок подряд.
+A revocation waits for the writers for at most 5 s in this case: the old writer finishes by itself, whenever it finishes. So frequent rebalances with a frozen database accumulate old writers. One run: 1500 payments per second, the PostgreSQL processes frozen for 45 s, six rebalances in a row.
 
 | | |
 |---|---:|
-| Соединений с базой до сбоя | 8 |
-| Весь пул, 16, занят через | 13 с |
-| Соединений всего, макс. | 24 |
-| Отзыв, пока писатели застряли | 5 с, один из семи — 2 с |
-| Платежей отправлено и записано | 59 992 и 59 992 |
+| Database connections before the failure | 8 |
+| The whole pool, 16, is taken after | 13 s |
+| Connections in total, max | 24 |
+| Revocation while the writers are stuck | 5 s, one of seven 2 s |
+| Payments sent and written | 59,992 and 59,992 |
 
-Соединения сверх пула, скорее всего, — запросы на отмену, отдельно это не проверялось.
+The connections above the pool are most likely cancellation requests; this was not checked separately.
 
-## Как воспроизвести
+## How to reproduce
 
-Цифры из таблиц в репозитории не воспроизводятся. Само поведение проверяют тесты на настоящих Kafka и PostgreSQL:
+The numbers in the tables cannot be reproduced from the repository. The behavior itself is checked by tests on a real Kafka and PostgreSQL:
 
 ```powershell
 dotnet test --project tests\Ledger.Service.Tests\Ledger.Service.Tests.csproj
 ```
 
-Они покрывают отзыв, остановку сервиса, прерывание застрявшей команды и потерю партиций (`Lost`). Перезапуск PostgreSQL и недоступность Kafka проверены только в облаке.
+They cover a revocation, a service shutdown, cancelling a stuck command and losing partitions (`Lost`). A PostgreSQL restart and an unavailable Kafka were checked only in the cloud.

@@ -1,325 +1,327 @@
-# Наблюдаемость: Prometheus, Grafana и отказы нод
+# Observability: Prometheus, Grafana and node failures
 
-Метрики стенда собираются в Prometheus и показываются на дашбордах Grafana, которые лежат в git рядом с манифестами. На них проверены отказы нод: с репликой Payments.Api и с Kafka. Половина находок оказалась не про сервис, а про сам мониторинг — они в разделе [«Чему научил мониторинг»](#чему-научил-мониторинг). Кластер и выкатка — в [deploy/k8s/README.md](../deploy/k8s/README.md) и [gitops.md](gitops.md).
+**English** | [Русский](observability.ru.md)
 
-## Вебхуки
+The stand's metrics are collected in Prometheus and shown on Grafana dashboards, which are kept in git next to the manifests. They were used to test node failures: with a Payments.Api replica and with Kafka. Half of the findings turned out to be not about the service but about the monitoring itself; they are in the section ["What the monitoring taught us"](#what-the-monitoring-taught-us). The cluster and the rollout are described in [deploy/k8s/README.md](../deploy/k8s/README.md) and [gitops.md](gitops.md).
 
-Webhook-service предоставляет `/metrics` на отдельном порту `5701`, который доступен Prometheus из namespace `monitoring`, но не открывает административный API на порту `5700`. PodMonitor использует `job="webhook-service"`. Метрики HTTP-попыток `webhook_delivery_attempts_total{result="success|error"}` и гистограмма `webhook_delivery_duration_seconds` живут в процессе и сбрасываются при рестарте; успех означает HTTP 2xx, а не подтверждение записи результата в базу. Ошибки сохранения результата учитываются отдельно в `webhook_delivery_result_write_errors_total`.
+## Webhooks
 
-`webhook_inbox_invalid_events_total` считает попытки обработки некорректных Kafka-событий, которые потребитель пропускает. При неудачном подтверждении смещения одно сообщение может увеличить счётчик повторно. Тело события и его поля в журнал не пишутся; для поиска доступны тема, партиция и смещение. Счётчик сбрасывается с процессом, а отдельная таблица для отклонённых событий не ведётся.
+Webhook-service serves `/metrics` on a separate port `5701`, which is available to Prometheus from the `monitoring` namespace but does not open the administrative API on port `5700`. The PodMonitor uses `job="webhook-service"`. The metrics of HTTP attempts `webhook_delivery_attempts_total{result="success|error"}` and the histogram `webhook_delivery_duration_seconds` live in the process and are reset on a restart; success means HTTP 2xx, not a confirmation that the result was written to the database. Errors in saving the result are counted separately in `webhook_delivery_result_write_errors_total`.
 
-Очередь читается из PostgreSQL при каждом scrape: `webhook_queue_deliveries{status="pending|in_flight|dead|disabled"}` и `webhook_queue_oldest_overdue_seconds`. Просрочка считается от `next_attempt_at` для `pending` и от `lease_until` для `in_flight` с истёкшей арендой; будущие повторы и ещё действующие аренды не увеличивают её. Учитываются только включённые подписки; если просрочки нет, значение равно нулю. `pending` и `in_flight` относятся к включённым подпискам, `disabled` — незавершённые доставки отключённых подписок, `dead` — все доставки в DLQ. При нескольких репликах каждое значение очереди отражает одну общую базу, поэтому используют `max`, а не сумму. При ошибке PostgreSQL метрики очереди не подменяются нулями: `webhook_queue_scrape_success` равна 0 и появляется отдельный алерт.
+`webhook_inbox_invalid_events_total` counts attempts to process malformed Kafka events, which the consumer skips. If an offset commit fails, one message may increase the counter again. The event body and its fields are not written to the log; the topic, partition and offset are available for a search. The counter is reset with the process, and there is no separate table for rejected events.
 
-Метрика `webhook_queue_oldest_overdue_seconds` заменяет прежнюю `webhook_queue_oldest_pending_seconds`: её смысл изменился, поэтому старое имя больше не экспортируется. Во время выкатки, если правила уже обновлены, а старый образ ещё работает, `WebhookQueueMetricsUnavailable` предупредит об отсутствии новой метрики; после обновления образа предупреждение должно исчезнуть. Внешние дашборды и запросы со старым именем нужно обновить.
+The queue is read from PostgreSQL on every scrape: `webhook_queue_deliveries{status="pending|in_flight|dead|disabled"}` and `webhook_queue_oldest_overdue_seconds`. The overdue time is counted from `next_attempt_at` for `pending` and from `lease_until` for `in_flight` with an expired lease; future retries and leases that are still valid do not increase it. Only enabled subscriptions are counted; if nothing is overdue, the value is zero. `pending` and `in_flight` refer to enabled subscriptions, `disabled` means unfinished deliveries of disabled subscriptions, and `dead` means all deliveries in the DLQ. With several replicas each queue value reflects one shared database, so `max` is used, not a sum. On a PostgreSQL error the queue metrics are not replaced with zeros: `webhook_queue_scrape_success` is 0, and a separate alert appears.
 
-Дашборд **Highload · Вебхуки** показывает очередь, попытки, длительность и отставание Kafka. Предварительные алерты: просрочка задания больше 5 минут в течение 2 минут, рост DLQ за 10 минут, отставание группы `webhooks` свыше 1000 сообщений в течение 2 минут и недоступность наблюдения. Порог требует уточнения по результатам учения. Отдельный `WebhookKafkaOffsetsIncomplete` предупреждает об отсутствии смещений в любой из восьми партиций каждой темы: новая группа может ещё не зафиксировать некоторые смещения; отсутствие не следует считать нулевым отставанием. Общий `KafkaExporterUnavailable` также относится к метрикам вебхуков.
+The metric `webhook_queue_oldest_overdue_seconds` replaces the former `webhook_queue_oldest_pending_seconds`: its meaning has changed, so the old name is no longer exported. During a rollout, if the rules have already been updated and the old image is still running, `WebhookQueueMetricsUnavailable` warns that the new metric is missing; the warning should disappear after the image is updated. External dashboards and queries with the old name have to be updated.
 
-Проверять сбор после выкатки запросами `up{job="webhook-service"}`, `webhook_queue_scrape_success{job="webhook-service"}` и `kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks"}`.
+The dashboard **Highload · Вебхуки** (Webhooks) shows the queue, attempts, duration and Kafka lag. Preliminary alerts: a job overdue by more than 5 minutes for 2 minutes, growth of the DLQ over 10 minutes, a lag of the `webhooks` group above 1000 messages for 2 minutes, and unavailable monitoring. The threshold has to be refined from the results of a drill. A separate `WebhookKafkaOffsetsIncomplete` warns about missing offsets in any of the eight partitions of each topic: a new group may not have committed some offsets yet, and a missing one should not be treated as a zero lag. The common `KafkaExporterUnavailable` also applies to the webhook metrics.
 
-**Учение 15 декабря 2026.** При остановленном sink платёж `01a27682-36ae-7eca-9c29-f700ec5afbf1` продавца `1042200115` завершился как `captured`. В Prometheus число `pending` выросло с 0 до 1, прежняя метрика возраста от создания достигла примерно 58 секунд, счётчик HTTP-ошибок — 3. После восстановления sink очередь и её возраст вернулись к нулю, счётчик успешных попыток вырос до 1; в PostgreSQL доставка получила статус `delivered` после четырёх попыток с ответом 204. Учение использовало прежнюю метрику и не проверяет новую метрику просрочки. Сервис и Argo CD восстановлены.
+After a rollout, check the collection with the queries `up{job="webhook-service"}`, `webhook_queue_scrape_success{job="webhook-service"}` and `kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks"}`.
 
-**Проверка `WebhookQueueOld` на k3d, 15 декабря 2026.** Для отдельного продавца `1937426809` создана подписка через API; получатель `webhook-sink` остановлен, а его breaker временно открыт вручную, чтобы готовая к отправке доставка оставалась в очереди. Платёж `01a27a81-8a40-7e55-86cd-4244e0608226` получил `captured`; доставка ожидала в `pending` без попыток. Метрика просрочки выросла с нуля: при наблюдении 315 с алерт был `pending`, при 435 с — `firing`. Пороги правила не менялись: просрочка больше 300 с в течение 2 минут.
+**The drill of 15 December 2026.** With the sink stopped, payment `01a27682-36ae-7eca-9c29-f700ec5afbf1` of merchant `1042200115` ended as `captured`. In Prometheus the number of `pending` grew from 0 to 1, the former metric of the age since creation reached about 58 seconds, and the counter of HTTP errors reached 3. After the sink was restored, the queue and its age returned to zero and the counter of successful attempts grew to 1; in PostgreSQL the delivery got the status `delivered` after four attempts, with a 204 response. The drill used the former metric and does not check the new overdue metric. The service and Argo CD were restored.
 
-После восстановления sink тестовый секрет зарегистрирован заново, поскольку состояние sink хранится в памяти; временный breaker удалён. Sink принял подписанное событие, доставка перешла в `delivered` с одной попытки и ответом 204, метрика просрочки вернулась к нулю, алерт погас. Тестовая подписка отключена, секрет удалён, Argo CD вернулся в `Synced` / `Healthy`. Открытый вручную breaker моделировал длительную блокировку готовой доставки; это не проверка обычного расписания повторов и не нагрузочный замер.
+**The check of `WebhookQueueOld` on k3d, 15 December 2026.** A subscription was created through the API for a separate merchant `1937426809`; the receiver `webhook-sink` was stopped, and its breaker was temporarily opened by hand so that a delivery ready to be sent would stay in the queue. Payment `01a27a81-8a40-7e55-86cd-4244e0608226` got `captured`; the delivery waited in `pending` without attempts. The overdue metric grew from zero: observed at 315 s the alert was `pending`, at 435 s it was `firing`. The thresholds of the rule were not changed: overdue by more than 300 s for 2 minutes.
 
-Первая попытка учения прервалась из-за ошибки проверки одной строки результата PostgreSQL в сценарии. Sink, breaker и Argo CD были восстановлены; после отключения тестовой подписки доставка `01a27a7e-7083-7f60-8c3e-888846909a3c` продавца `1820391240` осталась в DLQ со статусом `dead` и причиной `subscription_disabled`. Она не участвовала в успешной повторной проверке.
+After the sink was restored, the test secret was registered again, because the sink keeps its state in memory; the temporary breaker was removed. The sink accepted the signed event, the delivery moved to `delivered` on the first attempt with a 204 response, the overdue metric returned to zero, and the alert went out. The test subscription was disabled, the secret deleted, and Argo CD returned to `Synced` / `Healthy`. The breaker opened by hand modeled a long block of a ready delivery; this is neither a check of the ordinary retry schedule nor a load measurement.
 
-## Как устроено
+The first attempt at the drill was cut short by an error in the scenario's check of one row of a PostgreSQL result. The sink, the breaker and Argo CD were restored; after the test subscription was disabled, delivery `01a27a7e-7083-7f60-8c3e-888846909a3c` of merchant `1820391240` remained in the DLQ with the status `dead` and the reason `subscription_disabled`. It took no part in the successful repeated check.
 
-### Проверка телеметрии антифрода 13 декабря 2026 года
+## How it works
 
-Для последующей диагностики добавлен счётчик `antifraud_redis_errors_total` с ограниченными метками транспорта, операции и типа ошибки; описание и пример запроса — в [README антифрода](../src/antifraud-service/README.md#телеметрия). Новые метки начинают поступать после сборки и выкатки обновлённого антифрода и не уточняют ошибки прошлых прогонов.
+### Check of the antifraud telemetry, 13 December 2026
 
-Проверка нового образа под нагрузкой показала, что у новых серий счётчика `increase` может вернуть ноль, хотя абсолютный счётчик уже ненулевой: ошибки произошли до первой записанной точки серии. Для диагностики первого появления следует сохранять абсолютные значения и время экспорта, не считая их автоматически точными значениями за интервал. [Результат прогонов](load-testing.md#проверка-метрик-ошибок-redis-под-нагрузкой--13-декабря-2026-года).
+For later diagnostics the counter `antifraud_redis_errors_total` was added, with bounded labels for the transport, the operation and the type of error; the description and a query example are in the [antifraud README](../src/antifraud-service/README.md#telemetry). The new labels start arriving after the updated antifraud is built and rolled out, and they do not clarify the errors of past runs.
 
-На локальном Kubernetes-стенде приложение Argo CD `highload` было `Synced / Healthy`, обе реплики антифрода готовы. Образ `ghcr.io/zr-roman/antifraud:2cf7186b8763` собран из коммита, содержащего изменение телеметрии `b5a1ddd`. Через Payments API создан тестовый платёж `01a26f29-a475-79b1-8fbd-4fea4a76622b` продавца `889945677` на 123 ₽; API вернул `captured`, платёж оставлен на учебном стенде.
+A check of the new image under load showed that for new series of a counter `increase` may return zero although the absolute counter is already above zero: the errors happened before the first recorded point of the series. To diagnose a first appearance, save the absolute values and the export time, without automatically treating them as exact values for the interval. [The result of the runs](load-testing.md#checking-the-redis-error-metrics-under-load-13-december-2026).
 
-В Prometheus после ожидания интервала экспорта появились собственные `antifraud_checks_total`, `antifraud_decisions_total` и серии гистограммы `antifraud_check_duration_milliseconds_{bucket,count,sum}` с отдельными `instance` для двух подов; видны исходы `success`, `allow` и транспорт `http`. До экспорта первый запрос не возвращал данные: отсутствие серии сразу после запроса не является доказательством ошибки. Серия `antifraud_failures_total` не наблюдалась; отказ при этой проверке намеренно не создавался, поэтому по отсутствию серии нельзя судить о работе счётчика ошибок.
+On the local Kubernetes stand the Argo CD application `highload` was `Synced / Healthy`, and both antifraud replicas were ready. The image `ghcr.io/zr-roman/antifraud:2cf7186b8763` was built from a commit that contains the telemetry change `b5a1ddd`. A test payment `01a26f29-a475-79b1-8fbd-4fea4a76622b` of merchant `889945677` for ₽123 was created through the Payments API; the API returned `captured`, and the payment was left on the learning stand.
 
-Для запроса передан `traceparent` с идентификатором `721c6a77654d4a5392747b176a883b90`, но панель трасс открыть при проверке не удалось: встроенный браузер завершился ошибкой. Позднее панель открыли и проверили этот ID, два ID нагрузочного прогона и новый тестовый ID: они не найдены. Во время нагрузочного прогона коллектор получал partial success с отброшенными span, а dashboard записывал ошибки `Duplicate span id`. Сквозная трасса Payments API → антифрод → Redis на кластере не подтверждена; нужна диагностика потери span. Результаты и ограничения повторной проверки — в [отчёте](load-testing.md#повторная-диагностика-redis-и-сохранённых-трасс); локальную передачу traceparent и Redis-спаны ранее проверяли отдельно, см. [README антифрода](../src/antifraud-service/README.md#телеметрия).
+After waiting for the export interval, Prometheus showed the antifraud's own `antifraud_checks_total`, `antifraud_decisions_total` and the series of the histogram `antifraud_check_duration_milliseconds_{bucket,count,sum}` with separate `instance` values for the two pods; the outcomes `success` and `allow` and the transport `http` are visible. Before the export the first query returned no data: the absence of a series right after a request does not prove an error. The series `antifraud_failures_total` was not observed; no failure was deliberately created during this check, so the absence of the series says nothing about whether the error counter works.
 
-History.Service экспортирует метрики чтения через свой OpenTelemetry meter `History.Service`. Счётчик `history.read.requests` учитывает прошедшие валидацию запросы с исходом `success` или `error`. Гистограмма `history.read.duration` измеряет в миллисекундах выполнение чтения страницы, включая MongoDB. Гистограмма `history.read.page.size` показывает число платежей в успешной странице. Запросы, отклонённые при валидации, и отменённые клиентом запросы в эти показатели не входят. Общую продолжительность HTTP-запросов и ответы по кодам измеряет стандартная инструментация ASP.NET Core.
+The request was sent with a `traceparent` with the identifier `721c6a77654d4a5392747b176a883b90`, but the trace panel could not be opened during the check: the built-in browser ended with an error. Later the panel was opened and this ID, two IDs of the load run and a new test ID were checked: none was found. During the load run the collector was getting a partial success with dropped spans, and the dashboard was logging `Duplicate span id` errors. An end-to-end trace Payments API → antifraud → Redis on the cluster is not confirmed; the loss of spans needs diagnosing. The results and limitations of the repeated check are in the [report](load-testing.md#repeated-diagnostics-of-redis-and-the-saved-traces); the local passing of traceparent and the Redis spans were checked separately earlier, see the [antifraud README](../src/antifraud-service/README.md#telemetry).
 
-После преобразования Prometheus гистограмма длительности доступна как `history_read_duration_milliseconds`. Например, p95 и p99 за пять минут можно получить запросами `histogram_quantile(0.95, sum by (le) (rate(history_read_duration_milliseconds_bucket{outcome="success"}[5m])))` и `histogram_quantile(0.99, sum by (le) (rate(history_read_duration_milliseconds_bucket{outcome="success"}[5m])))`. Для этих расчётов необходимы наблюдения и опубликованные бакеты гистограммы.
+History.Service exports read metrics through its own OpenTelemetry meter `History.Service`. The counter `history.read.requests` counts requests that passed validation, with the outcome `success` or `error`. The histogram `history.read.duration` measures the reading of a page in milliseconds, including MongoDB. The histogram `history.read.page.size` shows the number of payments in a successful page. Requests rejected at validation and requests cancelled by the client are not included in these metrics. The total duration of HTTP requests and the responses by code are measured by the standard ASP.NET Core instrumentation.
+
+After the Prometheus conversion the duration histogram is available as `history_read_duration_milliseconds`. For example, p95 and p99 over five minutes can be obtained with the queries `histogram_quantile(0.95, sum by (le) (rate(history_read_duration_milliseconds_bucket{outcome="success"}[5m])))` and `histogram_quantile(0.99, sum by (le) (rate(history_read_duration_milliseconds_bucket{outcome="success"}[5m])))`. These calculations need observations and published histogram buckets.
 
 ```
  Payments.Api, Ledger ──OTLP──► OpenTelemetry Collector ──OTLP──► Prometheus ◄── scrape: kubelet, kube-state-metrics,
-        (каждые 15 с)                  │                        (namespace          node-exporter, Traefik, Argo CD
+        (every 15 s)                   │                        (namespace          node-exporter, Traefik, Argo CD
                                        └──► Aspire dashboard     monitoring)
-                                            (трейсы, логи)            │
+                                            (traces, logs)            │
                                                                       ▼
                                                    Grafana: «Highload · Платежи», «Highload · Устойчивость»
 ```
 
-- **kube-prometheus-stack** ставит Argo CD из Helm-чарта: [deploy/argocd/monitoring.yaml](../deploy/argocd/monitoring.yaml), значения — [deploy/monitoring/values.yaml](../deploy/monitoring/values.yaml). Правила алертов — [deploy/k8s/alerts.yaml](../deploy/k8s/alerts.yaml), их проверяет CI (раздел [«Алерты саги»](#алерты-саги)); Alertmanager отправляет сработавшие алерты в Telegram, боту `@HighloadAlert192832Bot` (токен — SealedSecret `deploy/monitoring/secrets/alertmanager-telegram-sealed.yaml`): критичные повторяются раз в час, предупреждения раз в 4 часа, «resolved» приходит тоже. Те же алерты видны в его интерфейсе и в Grafana. Стандартные правила чарта выключены: они написаны для kubeadm, и на k3s часть из них горит постоянно.
-- **Метрики сервисов приходят по OTLP**, а не через scrape. Сервисы отправляют их в Collector ([deploy/k8s/otel-collector.yaml](../deploy/k8s/otel-collector.yaml)), тот — в OTLP-приёмник Prometheus и в Aspire dashboard. Имена при переводе: точки → `_`, у счётчиков `_total`, единица — суффиксом (`ledger.payment.delay`, мс → `ledger_payment_delay_milliseconds`), `service.name` → `job`, `service.instance.id` → `instance`.
-- **Traefik, Argo CD и Kafka Exporter** Prometheus опрашивает сам: PodMonitor и ServiceMonitor в [deploy/k8s/monitors.yaml](../deploy/k8s/monitors.yaml). Экспортёр Strimzi читает сохранённые смещения группы `ledger` даже без активных потребителей (`showAllOffsets: true`). Доступ к внутреннему порту Kafka задают политики Strimzi и [network-policies-egress.yaml](../deploy/k8s/network-policies-egress.yaml).
-- **Дашборды — JSON в [deploy/k8s/dashboards](../deploy/k8s/dashboards)**, kustomize собирает из них ConfigMap с меткой `grafana_dashboard: "1"`, sidecar Grafana находит его и кладёт файлы на диск. Правка дашборда — коммит, как и всё остальное. Изменённый в интерфейсе дашборд при следующей синхронизации вернётся к версии из git.
-- **Мониторинг живёт на server-0**: Prometheus, kube-state-metrics, Grafana и Collector закреплены за нодой control-plane. Почему — в находках.
+- **kube-prometheus-stack** is installed by Argo CD from the Helm chart: [deploy/argocd/monitoring.yaml](../deploy/argocd/monitoring.yaml), with the values in [deploy/monitoring/values.yaml](../deploy/monitoring/values.yaml). The alert rules are in [deploy/k8s/alerts.yaml](../deploy/k8s/alerts.yaml) and are checked by CI (the section ["Saga alerts"](#saga-alerts)); Alertmanager sends fired alerts to Telegram, to the bot `@HighloadAlert192832Bot` (the token is the SealedSecret `deploy/monitoring/secrets/alertmanager-telegram-sealed.yaml`): critical ones are repeated once an hour, warnings once every 4 hours, and "resolved" arrives too. The same alerts are visible in its UI and in Grafana. The chart's default rules are turned off: they are written for kubeadm, and on k3s some of them fire all the time.
+- **The service metrics arrive over OTLP**, not through a scrape. The services send them to the Collector ([deploy/k8s/otel-collector.yaml](../deploy/k8s/otel-collector.yaml)), and it sends them to the OTLP receiver of Prometheus and to the Aspire dashboard. How names are converted: dots become `_`, counters get `_total`, the unit is added as a suffix (`ledger.payment.delay`, ms → `ledger_payment_delay_milliseconds`), `service.name` → `job`, `service.instance.id` → `instance`.
+- **Traefik, Argo CD and Kafka Exporter** are polled by Prometheus itself: the PodMonitors and ServiceMonitors are in [deploy/k8s/monitors.yaml](../deploy/k8s/monitors.yaml). The Strimzi exporter reads the saved offsets of the `ledger` group even without active consumers (`showAllOffsets: true`). Access to the internal Kafka port is set by the Strimzi policies and [network-policies-egress.yaml](../deploy/k8s/network-policies-egress.yaml).
+- **The dashboards are JSON in [deploy/k8s/dashboards](../deploy/k8s/dashboards)**; kustomize builds a ConfigMap from them with the label `grafana_dashboard: "1"`, and the Grafana sidecar finds it and puts the files on disk. A change to a dashboard is a commit, like everything else. A dashboard changed in the UI goes back to the version from git at the next synchronization.
+- **The monitoring lives on server-0**: Prometheus, kube-state-metrics, Grafana and the Collector are pinned to the control-plane node. Why is explained in the findings.
 
-## Дашборды
+## Dashboards
 
-**«Highload · Платежи»** — путь платежа:
+**«Highload · Платежи»** (Payments) is the path of a payment:
 
-В секции «История платежей — History.Service» показаны задержка от итогового статуса до записи в MongoDB, время чтения страницы (p50, p95 и p99), частота успешных запросов и ошибок, средний размер страницы, отставание потребителя Kafka по партициям и скорость записи по статусам. На тихом стенде графики, основанные на `rate`, могут не содержать данных до следующего запроса или платежа. Квантили гистограмм приблизительны, а задержка записи зависит от разницы часов сервисов. Отставание отправляет сам History.Service, поэтому его исчезновение при остановке сервиса требует отдельного контроля.
+The section «История платежей — History.Service» (Payment history) shows the delay from the final status to the write in MongoDB, the page read time (p50, p95 and p99), the rate of successful requests and errors, the average page size, the Kafka consumer lag by partition and the write rate by status. On a quiet stand the charts based on `rate` may have no data until the next request or payment. The histogram quantiles are approximate, and the write delay depends on the clock difference between the services. The lag is sent by History.Service itself, so its disappearance when the service stops needs separate monitoring.
 
-| Панель | На какой вопрос отвечает |
+| Panel | What question it answers |
 |---|---|
-| POST /payments по статусам ответа | Сколько принято и с каким исходом: 201, 202 (банк не ответил вовремя), 422, 429 |
-| Время ответа | p50, p95, p99 по всем репликам |
-| Исходы платежей | Проведены, отклонены, отменены (void; включая те, что отменило восстановление, потому что банк о них не знал), без ответа банка, повторы по ключу идемпотентности, лимиты |
-| Пул соединений с Postgres | Сколько соединений занято у самой загруженной реплики против размера пула |
-| Проведено → отправлено из outbox → записано в журнал | Три скорости на одном графике. Разошлись — где-то копится очередь |
-| Возраст самого старого сообщения в outbox | Насколько отстаёт отправка в Kafka |
-| Lag Ledger по партициям | Сколько сообщений ещё не в журнале; перекос одной партиции виден только так |
-| От проведения до записи в журнал | Весь асинхронный путь в одном числе |
+| POST /payments by response status | How many were accepted and with what outcome: 201, 202 (the bank did not answer in time), 422, 429 |
+| Response time | p50, p95, p99 across all replicas |
+| Payment outcomes | Captured, declined, voided (including those voided by recovery because the bank did not know about them), without a bank answer, repeats by idempotency key, limits |
+| The Postgres connection pool | How many connections the busiest replica uses against the size of the pool |
+| Captured → sent from the outbox → written to the journal | Three rates on one chart. If they diverge, a queue is building up somewhere |
+| Age of the oldest message in the outbox | How far sending to Kafka lags behind |
+| Ledger lag by partition | How many messages are not in the journal yet; a skew of one partition is visible only this way |
+| From capture to the write to the journal | The whole asynchronous path in one number |
 
-Строка «Сага» на том же дашборде — что происходит между банком и проведением (статусы и переходы — в [README](../README.md#статусы-платежа)):
+The «Сага» (Saga) row on the same dashboard shows what happens between the bank and the capture (the statuses and transitions are in the [README](../README.md#payment-statuses)):
 
-| Панель | На какой вопрос отвечает |
+| Panel | What question it answers |
 |---|---|
-| Решения антифрода | Сколько платежей антифрод разрешил, отклонил и оставил без решения — отдельно в запросе и в восстановлении |
-| Fail open | Сколько проведено без проверки и какая это доля проверок в запросе |
-| Отменённые платежи по причинам | Отказ антифрода и void; банк о платеже не знал, и его отменило восстановление (`timeout_reversal`); void ответил 404 или 409 — банк холда не держал; банк сам ответил, что авторизация отменена |
-| Оставлено в работе | Сколько саг оставили платёж ждать банк или антифрод |
-| Возраст самого старого незавершённого платежа | Сколько ждёт самый старый платёж в `created` и в `authorized`; красная линия — порог алертов, 5 минут |
-| Время ответа антифрода | p50 и p99 каждой попытки: повтор — отдельная попытка |
+| Antifraud decisions | How many payments the antifraud allowed, refused and left without a decision, separately in the request and in recovery |
+| Fail open | How many were captured without a check, and what share of the checks in the request that is |
+| Voided payments by reason | An antifraud refusal and a void; the bank did not know about the payment, and recovery voided it (`timeout_reversal`); the void answered 404 or 409, so the bank held no hold; the bank itself answered that the authorization was voided |
+| Left in progress | How many sagas left a payment waiting for the bank or the antifraud |
+| Age of the oldest unfinished payment | How long the oldest payment has been waiting in `created` and in `authorized`; the red line is the alert threshold, 5 minutes |
+| Antifraud response time | p50 and p99 of each attempt: a retry is a separate attempt |
 
-**«Highload · Устойчивость»** — что происходит со стендом:
+**«Highload · Устойчивость»** (Resilience) shows what is happening to the stand:
 
-| Панель | На какой вопрос отвечает |
+| Panel | What question it answers |
 |---|---|
-| Traefik → Payments.Api: попытки по кодам | Попытки, а не запросы: попытка к мёртвому поду, повторённая на другом, тоже здесь |
-| Traefik: что спрятали повторы | Попытки к подам с 5xx против ответов 5xx клиенту. Разница — работа повторов |
-| Ноды | Ready по мнению Kubernetes |
-| Доступные реплики, рестарты | Readiness и падения контейнеров |
-| HPA | Сколько реплик есть и сколько хочет HPA, загрузка CPU против цели, CPU по подам |
+| Traefik → Payments.Api: attempts by code | Attempts, not requests: an attempt to a dead pod that was retried on another one is here too |
+| Traefik: what the retries hid | Attempts to the pods with 5xx against 5xx responses to the client. The difference is the work of the retries |
+| Nodes | Ready according to Kubernetes |
+| Available replicas, restarts | Readiness and container crashes |
+| HPA | How many replicas there are and how many HPA wants, CPU load against the target, CPU by pod |
 
-Вертикальные пунктиры на обоих — синхронизации Argo CD: видно, какой коммит что поменял.
+The vertical dotted lines on both are Argo CD synchronizations: they show which commit changed what.
 
-## Алерты саги
+## Saga alerts
 
-Платёж, который сага оставила в работе, клиент видит как ответ 202, а не как ошибку, поэтому `ClientErrorsHigh` его не заметит. Для саги — свои правила, группа `highload.saga` в [deploy/k8s/alerts.yaml](../deploy/k8s/alerts.yaml):
+The client sees a payment that the saga left in progress as a 202 response, not as an error, so `ClientErrorsHigh` will not notice it. The saga has its own rules, the group `highload.saga` in [deploy/k8s/alerts.yaml](../deploy/k8s/alerts.yaml):
 
-| Алерт | Условие | Важность |
+| Alert | Condition | Severity |
 |---|---|---|
-| `PaymentsStuckInCreated` | самый старый платёж в `created` ждёт больше 5 мин, 30 с: банк не ответил, а восстановление не может узнать его решение | critical |
-| `PaymentsRecoveryManualReview` | после пяти ошибок конкретный платёж исключён из автоматических повторов и ожидает ручного разбора | critical |
-| `PaymentsStuckInAuthorized` | то же для `authorized`: банк держит деньги покупателя, а платёж не проведён и не отменён | critical |
-| `AntifraudFailingOpen` | больше 5 % проверок в запросе кончаются fail open, окно 2 мин, 5 мин | warning |
+| `PaymentsStuckInCreated` | the oldest payment in `created` has been waiting for more than 5 min, for 30 s: the bank did not answer, and recovery cannot learn its decision | critical |
+| `PaymentsRecoveryManualReview` | after five errors a specific payment is excluded from automatic retries and waits for manual review | critical |
+| `PaymentsStuckInAuthorized` | the same for `authorized`: the bank holds the buyer's money, but the payment is neither captured nor voided | critical |
+| `AntifraudFailingOpen` | more than 5% of the checks in the request end in fail open, window 2 min, for 5 min | warning |
 
-9 декабря 2026 года на локальном стенде выполнено учение [RecoveryDrill](../load/RecoveryDrill/README.md) с синтетическим платежом `c15534ec-e0d5-4d13-9b94-57d8bf7dbdcf`. После пяти ошибок восстановления платёж перешёл на ручной разбор, `PaymentsRecoveryManualReview` сработал; после отключения сбоя платёж завершился со статусом `declined`, алерт погас, проводок и отметки обработки в Ledger на момент проверки не было. Синхронизация Argo CD возобновлена. Это проверка одного синтетического платежа, не отправлявшегося в банк; сохранённый локально отчёт исключён из Git.
+On 9 December 2026 a [RecoveryDrill](../load/RecoveryDrill/README.md) was carried out on the local stand with the synthetic payment `c15534ec-e0d5-4d13-9b94-57d8bf7dbdcf`. After five recovery errors the payment went to manual review, and `PaymentsRecoveryManualReview` fired; after the failure was turned off the payment ended with the status `declined`, the alert went out, and at the time of the check the Ledger had no postings and no processing mark. Argo CD synchronization was resumed. This is a check of one synthetic payment that was not sent to the bank; the report saved locally is excluded from Git.
 
-В предыдущем запуске 9 декабря платёж также завершился, но скрипт не дождался погашения алерта за три минуты: после выкатки ряды старых подов ещё показывали `1` в Prometheus. Алерт погас позднее. Время ожидания сценария увеличено до восьми минут; повторное учение выше завершилось успешно. Наблюдение старых рядов не означает, что платёж оставался на ручном разборе.
+In the previous run on 9 December the payment also completed, but the script did not see the alert go out within three minutes: after the rollout the series of the old pods still showed `1` in Prometheus. The alert went out later. The scenario's waiting time was increased to eight minutes, and the repeated drill above completed successfully. Seeing old series does not mean that the payment remained in manual review.
 
-- **Почему 5 минут.** Gauge показывает возраст самого старого платежа, каким его застал последний проход восстановления, а проходы идут раз в 10 секунд: под нагрузкой он ходит пилой от 0 до 10 секунд. Восстановление берёт платёж через 30 секунд. Пять минут намного выше и того, и другого: такой платёж ждёт того, что лежит.
-- **Почему `max`.** Gauge обновляет только лидер восстановления, остальные экземпляры показывают 0. Застывшее значение мёртвого лидера держится ещё 5 минут (пункт 7 в [«Чему научил мониторинг»](#чему-научил-мониторинг)).
-- **Почему доля, а не любой fail open.** Fail open для того и сделан, чтобы проверка, которая изредка не уложилась в 150 мс, не задерживала платёж. Когда антифрод лежит, без проверки проходит около половины платежей k6: суммы от 10 до 1000 ₽, порог — 500 ₽. Остальные ждут в `authorized`, и их ловит `PaymentsStuckInAuthorized`. Сам fail open — warning: клиент не ждёт, а убыток с каждого платежа ограничен порогом.
-- **Проверено отказом на стенде.** Учения саги остановили антифрод на 450 с под нагрузкой 50 платежей в секунду. `PaymentsStuckInAuthorized` и `AntifraudFailingOpen` сработали через 332 с, `PaymentsStuckInCreated` молчал. Погасли алерты через 212 и 152 с после возвращения антифрода. После правки восстановления — через 120–121 и 121–150 с в двух прогонах ([отчёт](load-testing.md#восстановление-после-возвращения-антифрода)). `PaymentsStuckInAuthorized` может сработать и на 40 с раньше 330 с: платёж, которому в запросе не хватило решения незадолго до отказа, восстановление берёт только через 30 с, и он ждёт вместе со всеми. Возраст считается от его создания.
+- **Why 5 minutes.** The gauge shows the age of the oldest payment as the last recovery pass found it, and the passes run every 10 seconds: under load it moves in a saw from 0 to 10 seconds. Recovery picks up a payment after 30 seconds. Five minutes is far above both: such a payment is waiting for something that is down.
+- **Why `max`.** Only the recovery leader updates the gauge; the other instances show 0. The frozen value of a dead leader stays for another 5 minutes (item 7 in ["What the monitoring taught us"](#what-the-monitoring-taught-us)).
+- **Why a share, not any fail open.** Fail open exists precisely so that a check that occasionally did not fit into 150 ms does not delay a payment. When the antifraud is down, about half of the k6 payments pass without a check: the amounts are from ₽10 to ₽1000, and the threshold is ₽500. The others wait in `authorized`, and `PaymentsStuckInAuthorized` catches them. Fail open itself is a warning: the client does not wait, and the loss on each payment is bounded by the threshold.
+- **Checked by a failure on the stand.** The saga drills stopped the antifraud for 450 s under a load of 50 payments per second. `PaymentsStuckInAuthorized` and `AntifraudFailingOpen` fired after 332 s, and `PaymentsStuckInCreated` stayed silent. The alerts went out 212 and 152 s after the antifraud came back. After the recovery fix it was 120–121 and 121–150 s in two runs ([report](load-testing.md#recovery-after-the-antifraud-comes-back)). `PaymentsStuckInAuthorized` may also fire up to 40 s earlier than 330 s: a payment that missed its decision in the request shortly before the failure is picked up by recovery only after 30 s, and it waits together with all the others. The age is counted from its creation.
 
-Правила проверяет job `promtool` в [manifests.yml](../.github/workflows/manifests.yml). Kubeconform проверяет поля PrometheusRule, а PromQL для него — просто строки. `promtool check rules` разбирает каждое выражение и шаблон аннотаций, `promtool test rules` прогоняет правила саги на придуманных сериях ([deploy/k8s/alerts.test.yaml](../deploy/k8s/alerts.test.yaml)): пороги, окна, `for` и текст аннотаций. Версия promtool — та же, что у Prometheus на стенде. Чего тесты не ловят — переименования метрики в коде: серии в тестах названы вручную, и с переименованной метрикой тесты останутся зелёными, а алерт будет молчать. Это видно только на стенде.
+The rules are checked by the `promtool` job in [manifests.yml](../.github/workflows/manifests.yml). Kubeconform checks the fields of a PrometheusRule, but to it PromQL is just strings. `promtool check rules` parses every expression and annotation template, and `promtool test rules` runs the saga rules on made-up series ([deploy/k8s/alerts.test.yaml](../deploy/k8s/alerts.test.yaml)): thresholds, windows, `for` and the text of the annotations. The promtool version is the same as that of Prometheus on the stand. What the tests do not catch is a metric renamed in the code: the series in the tests are named by hand, so with a renamed metric the tests stay green while the alert stays silent. This is visible only on the stand.
 
-## Решения и почему
+## Decisions and why
 
-### Отставание и доступность Ledger
+### Ledger lag and availability
 
-`LedgerConsumerBacklog` срабатывает, если сумма `kafka_consumergroup_lag` группы `ledger` и топика `payments.captured` превышает 1000 сообщений непрерывно 2 минуты. Порог предварительный для учебного стенда, он не является гарантией времени обработки: его нужно уточнить по измерениям и требованиям. Отставание по сохранённому Kafka смещению может включать сообщения, уже записанные в PostgreSQL, но ещё не подтверждённые потребителем. Собственная метрика Ledger считает незаписанные сообщения и показана на графике рядом; после остановки Ledger она может не обновляться.
+`LedgerConsumerBacklog` fires if the sum of `kafka_consumergroup_lag` of the `ledger` group and the topic `payments.captured` exceeds 1000 messages continuously for 2 minutes. The threshold is preliminary for the learning stand and does not guarantee a processing time: it has to be refined from measurements and requirements. The lag by the offset saved in Kafka may include messages that are already written to PostgreSQL but not yet confirmed by the consumer. The Ledger's own metric counts unwritten messages and is shown on the chart next to it; after the Ledger stops it may not be updated.
 
-`LedgerUnavailable` сообщает об отсутствии доступных реплик в течение минуты, даже когда очередь пуста. `LedgerAvailabilityMetricsMissing` обнаруживает отсутствие метрики kube-state-metrics. `KafkaExporterUnavailable` сообщает об отсутствии цели scrape или недоступности экспортёра. `LedgerOffsetsMissing` сообщает, когда нет значений хотя бы для одной из восьми партиций или все они отсутствуют; отрицательные значения не считаются корректными. При новом потребителе без сохранённых смещений это предупреждение возможно до первой фиксации. При изменении числа партиций необходимо обновить порог в правиле и тестах. Пропавшие метрики не означают нулевое отставание.
+`LedgerUnavailable` reports that there have been no available replicas for a minute, even when the queue is empty. `LedgerAvailabilityMetricsMissing` detects a missing kube-state-metrics metric. `KafkaExporterUnavailable` reports a missing scrape target or an unavailable exporter. `LedgerOffsetsMissing` reports when there are no values for at least one of the eight partitions or all of them are missing; negative values are not considered correct. With a new consumer without saved offsets this warning is possible until the first commit. If the number of partitions changes, the threshold in the rule and in the tests has to be updated. Missing metrics do not mean a zero lag.
 
-При срабатывании сначала проверить `kubectl -n highload get pods -l app.kubernetes.io/name=ledger-service`, затем логи Ledger, PostgreSQL, Kafka и экспортёра (`kubectl -n highload logs deployment/kafka-kafka-exporter`). Смещения Kafka хранятся ограниченное время, а топик на стенде — до часа и 64 МиБ на партицию: отставание может стать потерей событий до срабатывания числового порога при высокой скорости. В таком случае не сбрасывать смещения без выяснения последствий для журнала.
+When an alert fires, first check `kubectl -n highload get pods -l app.kubernetes.io/name=ledger-service`, then the logs of the Ledger, PostgreSQL, Kafka and the exporter (`kubectl -n highload logs deployment/kafka-kafka-exporter`). Kafka offsets are kept for a limited time, and the topic on the stand for up to an hour and 64 MiB per partition: at a high rate a lag may become a loss of events before the numeric threshold fires. In that case do not reset the offsets without working out the consequences for the journal.
 
-В локальном учении 7 декабря 2026 года временно включённый экспортёр показал восемь партиций с нулевым отставанием. Во время остановки всех реплик Ledger тестовый платёж был проведён, и сумма отставания выросла до 1; после восстановления двух реплик она вернулась к 0. В базе Ledger у этого платежа обнаружены три проводки и одна запись в `processed_payments`. 8 декабря после выкатки отдельно проверили, что `LedgerUnavailable` сработал при остановке Ledger и погас после восстановления.
+In a local drill on 7 December 2026 a temporarily enabled exporter showed eight partitions with a zero lag. While all Ledger replicas were stopped, a test payment was captured, and the total lag grew to 1; after two replicas were restored it returned to 0. In the Ledger database this payment had three postings and one record in `processed_payments`. On 8 December, after a rollout, it was checked separately that `LedgerUnavailable` fired when the Ledger was stopped and went out after it was restored.
 
-8 декабря автоматическое учение [LedgerDrill](../load/LedgerDrill/README.md) создало три партии тестовых платежей по 60 секунд при целевой скорости 20 запросов/с. Сумма lag после партий — 595, 856 и 1043 сообщения. `LedgerConsumerBacklog` сработал, затем Ledger восстановлен до двух реплик, Argo CD возобновил синхронизацию, lag снизился до нуля, алерт погас. У выборки из 20 проведённых тестовых платежей нашлись ровно три проводки и одна отметка обработки. Проверки отправленных HTTP-запросов прошли, однако k6 пропустил 10, 1 и 0 итераций; это проверка поведения алерта, не замер предельной производительности. Сырые отчёты сохранены локально в `load/reports/ledger-drill-20261208-192651-351462a625494ceb93420dd207498285/`, который исключён из Git. До этого первая попытка прервалась из-за превышения длины ключа идемпотентности; сценарий восстановил Ledger и Argo CD, а длина ключа исправлена.
+On 8 December an automatic [LedgerDrill](../load/LedgerDrill/README.md) created three batches of test payments of 60 seconds each at a target rate of 20 requests/s. The total lag after the batches was 595, 856 and 1043 messages. `LedgerConsumerBacklog` fired, then the Ledger was restored to two replicas, Argo CD resumed synchronization, the lag fell to zero, and the alert went out. A sample of 20 captured test payments had exactly three postings and one processing mark each. The checks of the HTTP requests sent passed, but k6 dropped 10, 1 and 0 iterations; this is a check of the alert's behavior, not a measurement of peak performance. The raw reports are saved locally in `load/reports/ledger-drill-20261208-192651-351462a625494ceb93420dd207498285/`, which is excluded from Git. Before that, the first attempt was cut short because the idempotency key exceeded the allowed length; the scenario restored the Ledger and Argo CD, and the key length was fixed.
 
-Случай группы, ещё не зафиксировавшей смещение, на стенде отдельно не проверялся; логика отсутствующих рядов проверена `promtool` на синтетических данных.
+The case of a group that has not committed an offset yet was not checked separately on the stand; the logic for missing series was checked with `promtool` on synthetic data.
 
-Повторное учение 8 декабря 2026 года выполнил пользователь: после четырёх партий lag вырос до 1695 сообщений, `LedgerConsumerBacklog` сработал и погас после восстановления Ledger. Очередь обработана, все восемь партиций доступны; у выборки из 20 проведённых тестовых платежей проверены три проводки и одна отметка обработки. Все отправленные запросы прошли проверки HTTP, k6 пропустил 16, 0, 2 и 0 итераций по партиям. Локальный отчёт — `load/reports/ledger-drill-20261208-193944-c2d9101564754a00a6e69d31ae90a787/report.md`; данные тестовых платежей оставлены на стенде.
+The user repeated the drill on 8 December 2026: after four batches the lag grew to 1695 messages, and `LedgerConsumerBacklog` fired and went out after the Ledger was restored. The queue was processed, and all eight partitions were available; for a sample of 20 captured test payments, three postings and one processing mark were verified. All the requests sent passed the HTTP checks; k6 dropped 16, 0, 2 and 0 iterations by batch. The local report is `load/reports/ledger-drill-20261208-193944-c2d9101564754a00a6e69d31ae90a787/report.md`; the data of the test payments was left on the stand.
 
-| Что | Почему |
+| What | Why |
 |---|---|
-| Метрики сервисов по OTLP через Collector, а не scrape `/metrics` | Сервисы уже отдают трейсы и логи по OTLP в Aspire dashboard; Collector раздаёт один поток в оба места |
-| `enableOTLPReceiver`, `outOfOrderTimeWindow: 5m` | Пакеты OTLP приходят с опозданием, и без окна Prometheus отбрасывает такие точки |
-| Хранение 12 ч, 1 ГБ, без диска | Хватает сравнить прогон с предыдущим. Цена: перезапуск пода Prometheus стирает историю |
-| Пароль Grafana — Secret `grafana-admin`, созданный руками | Чарт генерирует случайный пароль при каждом рендере, а Argo CD рендерит чарт на каждый коммит: пароль менялся бы с каждым push |
-| `REQ_BASIC_AUTH_ENCODING: utf-8` у sidecar'ов Grafana | По умолчанию sidecar кодирует пароль в Latin-1, а в пароле кириллица: запрос на перечитывание дашбордов падал, sidecar при старте тоже |
-| Prometheus, kube-state-metrics, Grafana, Collector — на server-0 | Опыты останавливают рабочие ноды. Наблюдатель на такой ноде ослепнет ровно в момент отказа |
-| Счётчики выставляются в 0 при старте, `service.instance.id` — имя пода | Иначе всплеск, попавший в первую точку новой серии, на графиках не виден |
-| Дашборды в git, а не в базе Grafana | У Grafana нет диска, база создаётся заново при каждом перезапуске. Дашборд из git переживает это и меняется через коммит |
+| The service metrics go over OTLP through the Collector, not through a scrape of `/metrics` | The services already send traces and logs over OTLP to the Aspire dashboard; the Collector hands one stream out to both places |
+| `enableOTLPReceiver`, `outOfOrderTimeWindow: 5m` | OTLP batches arrive late, and without a window Prometheus drops such points |
+| Retention 12 h, 1 GB, no disk | Enough to compare a run with the previous one. The price: a restart of the Prometheus pod erases the history |
+| The Grafana password is the Secret `grafana-admin`, created by hand | The chart generates a random password on every render, and Argo CD renders the chart on every commit: the password would change with every push |
+| `REQ_BASIC_AUTH_ENCODING: utf-8` for the Grafana sidecars | By default the sidecar encodes the password in Latin-1, and the password contains Cyrillic: the request to reload the dashboards failed, and so did the sidecar at startup |
+| Prometheus, kube-state-metrics, Grafana and the Collector are on server-0 | The experiments stop worker nodes. An observer on such a node goes blind exactly at the moment of the failure |
+| Counters are set to 0 at startup, and `service.instance.id` is the pod name | Otherwise a burst that falls into the first point of a new series is not visible on the charts |
+| The dashboards are in git, not in the Grafana database | Grafana has no disk, and its database is created anew on every restart. A dashboard from git survives this and is changed through a commit |
 
-## Метрики и отставание на локальном стенде
+## Metrics and lag on the local stand
 
-Что показывают метрики при локальном запуске ([docs/running.md](running.md), шаг 7: телеметрия на http://localhost:18888).
+What the metrics show in a local run ([docs/running.md](running.md), step 7: the telemetry is at http://localhost:18888).
 
-Отставание асинхронной части показывают три метрики: `payments.outbox.oldest_age` — сколько ждёт самая старая строка outbox, `ledger.consumer.lag` — сколько сообщений партиции ещё не в журнале, `ledger.payment.delay` — сколько платёж идёт от проведения в Payments.Api до записи в журнал. У `ledger.consumer.lag`, `ledger.payment.delay` и `ledger.batch.*` есть тег `partition`: перегрузка одной партиции видна только в разрезе по нему, в сумме она теряется. `payments.outbox.oldest_age` и `ledger.consumer.lag` — gauge, то есть снимки на момент экспорта, а метрики по умолчанию экспортируются раз в 60 секунд (`OTEL_METRIC_EXPORT_INTERVAL`): на графике у них одна точка в минуту.
+The lag of the asynchronous part is shown by three metrics: `payments.outbox.oldest_age` is how long the oldest outbox row has been waiting, `ledger.consumer.lag` is how many messages of a partition are not in the journal yet, and `ledger.payment.delay` is how long a payment takes from its capture in Payments.Api to the write to the journal. `ledger.consumer.lag`, `ledger.payment.delay` and `ledger.batch.*` have the tag `partition`: an overload of one partition is visible only when broken down by it and is lost in the sum. `payments.outbox.oldest_age` and `ledger.consumer.lag` are gauges, that is, snapshots at the moment of export, and by default metrics are exported once every 60 seconds (`OTEL_METRIC_EXPORT_INTERVAL`): on a chart they have one point per minute.
 
-Сагу показывают ещё пять метрик:
-- `payments.antifraud.decisions` — решения антифрода, тег `outcome`: `allow`, `deny` или `unknown`;
-- `payments.antifraud.fail_open` — платежи, проведённые без решения антифрода; бывает только в запросе;
-- `payments.voided` — отменённые платежи, тег `reason`: `antifraud_deny` — антифрод отказал и банк отменил авторизацию, `void_not_found` и `void_conflict` — void ответил 404 или 409, `bank_voided` — банк сам ответил, что авторизация уже отменена, `timeout_reversal` — банк о платеже не знал, и его отменило восстановление;
-- `payments.left_in_progress` — саги, оставившие платёж в работе, тег `waits_for`: `bank` или `antifraud`;
-- `payments.in_progress.oldest_age` — gauge: сколько ждёт самый старый платёж в `created` и в `authorized` (тег `status`). Его обновляет лидер восстановления после каждого прохода, остальные экземпляры показывают 0, поэтому по экземплярам берут максимум. Под нагрузкой он ходит пилой от 0 до 10 секунд — интервала восстановления.
+The saga is shown by five more metrics:
+- `payments.antifraud.decisions`: the antifraud's decisions, tag `outcome`: `allow`, `deny` or `unknown`;
+- `payments.antifraud.fail_open`: payments captured without an antifraud decision; happens only in the request;
+- `payments.voided`: voided payments, tag `reason`: `antifraud_deny` means the antifraud refused and the bank cancelled the authorization, `void_not_found` and `void_conflict` mean the void answered 404 or 409, `bank_voided` means the bank itself answered that the authorization had already been voided, and `timeout_reversal` means the bank did not know about the payment and recovery voided it;
+- `payments.left_in_progress`: sagas that left a payment in progress, tag `waits_for`: `bank` or `antifraud`;
+- `payments.in_progress.oldest_age`: a gauge of how long the oldest payment has been waiting in `created` and in `authorized` (tag `status`). The recovery leader updates it after every pass, and the other instances show 0, so the maximum across instances is taken. Under load it moves in a saw from 0 to 10 seconds, the recovery interval.
 
-У решений, отмен и оставленных в работе есть ещё тег `path`: сагу вёл запрос (`request`) или восстановление (`recovery`). Время ответа антифрода — стандартная метрика `http.client.request.duration`: локально банк и антифрод оба на `localhost`, и различает их `server.port` (5300 и 5400), в кластере — `server.address`. Панели и алерты саги в кластере — в [docs/observability.md](observability.md).
+Decisions, cancellations and payments left in progress also have the tag `path`: the saga was driven by the request (`request`) or by recovery (`recovery`). The antifraud's response time is the standard metric `http.client.request.duration`: locally the bank and the antifraud are both on `localhost`, and `server.port` tells them apart (5300 and 5400); in the cluster it is `server.address`. The saga panels and alerts in the cluster are in [docs/observability.md](observability.md).
 
-Групповую вставку платежей (этап 7) показывают шесть метрик; панелей в Grafana для них пока нет:
-- `payments.insert.batch.size` — сколько платежей в команде, которую база выполнила; неудачные команды сюда не входят;
-- `payments.insert.split` — пачки, которые база отвергла из-за одной строки: их платежи вставлены по одному;
-- `payments.insert.queue.depth` — gauge: сколько мест занято в очереди. Запросы, отменённые клиентом уже в очереди, тоже входят: место они держат до следующей пачки. Дошла до `InsertBatching:QueueCapacity` — новые получают 503;
-- `payments.insert.wait` — сколько платёж ждал своей команды: окно или предыдущая пачка. Если база отвергла пачку, время идёт до его отдельной вставки;
-- `payments.insert.overflow` — платежи, которым ответили 503: очередь полна, сервис останавливается или его писатель упал;
-- `payments.insert.outcome_unknown` — вставки, отправленные второй раз, потому что ответ базы не пришёл.
+The batched insert of payments (stage 7) is shown by six metrics; there are no Grafana panels for them yet:
+- `payments.insert.batch.size`: how many payments were in a command the database executed; failed commands are not included;
+- `payments.insert.split`: batches the database rejected because of one row; their payments were inserted one by one;
+- `payments.insert.queue.depth`: a gauge of how many places in the queue are taken. Requests cancelled by the client while already in the queue are included too: they hold their place until the next batch. When it reaches `InsertBatching:QueueCapacity`, new requests get 503;
+- `payments.insert.wait`: how long a payment waited for its command: the window or the previous batch. If the database rejected the batch, the time runs until its separate insert;
+- `payments.insert.overflow`: payments answered with 503: the queue is full, the service is stopping or its writer crashed;
+- `payments.insert.outcome_unknown`: inserts sent a second time because the database's response did not arrive.
 
-Запись переходов статусов пачкой (этап 7) показывают четыре метрики с тегом `status`: `authorized` или `captured`. Панелей для них тоже пока нет:
-- `payments.transition.batch.size` — сколько платежей в команде, которую база выполнила;
-- `payments.transition.wait` — сколько переход ждал своей команды, то есть конца предыдущей;
-- `payments.transition.alone` — переходы, которые пачка не записала, и сага записала их сама: строку держала другая транзакция или база отвергла пачку. Платёж, который уже перевёл кто-то другой, сюда не входит;
-- `payments.transition.outcome_unknown` — пачки, отправленные второй раз, потому что ответ базы не пришёл.
+Writing status transitions in batches (stage 7) is shown by four metrics with the tag `status`: `authorized` or `captured`. There are no panels for them yet either:
+- `payments.transition.batch.size`: how many payments were in a command the database executed;
+- `payments.transition.wait`: how long a transition waited for its command, that is, for the end of the previous one;
+- `payments.transition.alone`: transitions that the batch did not write and the saga wrote itself: another transaction held the row, or the database rejected the batch. A payment already moved by someone else is not included;
+- `payments.transition.outcome_unknown`: batches sent a second time because the database's response did not arrive.
 
-Параллельные писатели Ledger (этап 7) добавили gauge `ledger.consumer.unwritten` с тегом `partition`: сколько сообщений партиции прочитано из Kafka и ещё не записано. Пока писатель успевает, это единицы или десятки. Если цифра дошла до предела, писатель партиции не успевает и её чтение стоит на паузе: предел — `Consumer:MaxUnwrittenPerPartition` или доля партиции в `Consumer:MaxUnwritten`, что меньше. `ledger.consumer.lag` у такой партиции растёт дальше: пока она на паузе, конец партиции сервис спрашивает у брокера отдельно. `ledger.batch.duration` с этого этапа — только запись в базу, без коммита смещений: он теперь один на все партиции. Панелей для них пока нет.
+The parallel Ledger writers (stage 7) added the gauge `ledger.consumer.unwritten` with the tag `partition`: how many messages of a partition have been read from Kafka and not written yet. While the writer keeps up, this is units or dozens. If the number has reached the limit, the partition's writer cannot keep up and its reading is paused: the limit is `Consumer:MaxUnwrittenPerPartition` or the partition's share of `Consumer:MaxUnwritten`, whichever is smaller. `ledger.consumer.lag` of such a partition keeps growing: while it is paused, the service asks the broker for the partition's end separately. Since this stage `ledger.batch.duration` covers only the write to the database, without the offset commit, which is now one for all partitions. There are no panels for them yet.
 
-Отставание Ledger глазами брокера, по закоммиченным смещениям:
+The Ledger lag as the broker sees it, by committed offsets:
 ```powershell
 docker exec payments-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group ledger
 ```
-Колонка `LAG` — сообщения партиции после последнего коммита Ledger. Так же отставание считает `LedgerLagAsync` в сквозных тестах. Команда работает и тогда, когда Ledger лежит: метрику `ledger.consumer.lag` в это время отправлять некому.
+The `LAG` column is the partition's messages after the Ledger's last commit. `LedgerLagAsync` in the end-to-end tests calculates the lag in the same way. The command works even when the Ledger is down: at that time there is nobody to send the metric `ledger.consumer.lag`.
 
-## Опыты: отказ ноды под нагрузкой
+## Experiments: a node failure under load
 
-[load/node-failure.ps1](../load/node-failure.ps1): переносит одну реплику Payments.Api на выбранную ноду, даёт 200 платежей в секунду на 150 секунд, через 30 секунд останавливает контейнер ноды (как будто машина умерла) и через 90 секунд запускает снова. Перед опытами единственные экземпляры — Traefik, bank-emulator, Redis, metrics-server и одна из двух реплик CoreDNS — перенесены на server-0: иначе отказ ноды смешивается с отказом единственной копии важного сервиса. Kafka переносу не поддаётся: её том (local-path) лежит на agent-1.
+[load/node-failure.ps1](../load/node-failure.ps1) moves one Payments.Api replica to the chosen node, gives 200 payments per second for 150 seconds, stops the node's container after 30 seconds (as if the machine had died) and starts it again after 90 seconds. Before the experiments the single instances (Traefik, bank-emulator, Redis, metrics-server and one of the two CoreDNS replicas) were moved to server-0: otherwise the node failure mixes with the failure of the only copy of an important service. Kafka cannot be moved: its volume (local-path) is on agent-1.
 
-### Нода с репликой Payments.Api (agent-0)
+### The node with a Payments.Api replica (agent-0)
 
-![Traefik и ноды при отказе agent-0](img/obs-agent0-down-traefik-nodes.png)
+![Traefik and the nodes during the failure of agent-0](img/obs-agent0-down-traefik-nodes.png)
 
-- **Повторы Traefik спрятали почти всё.** 9 667 попыток получили 504: под на остановленной ноде не принял соединение за 1 с. Пик — около 180 неудачных попыток в секунду против единиц ответов 5xx клиенту.
-- **Kubernetes заметил отказ через 49 секунд**: стоп в 06:15:02, NotReady в 06:15:51. Всё это время под оставался в балансировке. Ещё через 37 секунд (`tolerationSeconds: 30`) под удалили, замена была готова в 06:16:41.
-- **Одна реплика держала всё.** Первые ~55 секунд весь поток шёл в реплику на server-0: CPU 600 % от requests, пул 16 из 16, p99 до 3 с, 2 636 ответов 202. Потом восстановление отклонило эти платежи: банк по ним не принял решения.
-- **Клиент**: 419 ошибок из 28 635 (1,46 %), 1 366 пропущенных итераций, p99 6,45 с. Ответов 5xx — около сотни, остальное — 60-секундные ожидания запросов, отправленных в момент остановки. На графиках Traefik их нет: они застряли ниже, в балансировщике k3d, который отправляет соединения на все три ноды.
+- **Traefik's retries hid almost everything.** 9,667 attempts got 504: the pod on the stopped node did not accept a connection within 1 s. The peak was about 180 failed attempts per second against a few 5xx responses to the client.
+- **Kubernetes noticed the failure after 49 seconds**: stop at 06:15:02, NotReady at 06:15:51. All that time the pod stayed in the load balancing. After another 37 seconds (`tolerationSeconds: 30`) the pod was deleted, and the replacement was ready at 06:16:41.
+- **One replica held everything.** For the first ~55 seconds the whole flow went to the replica on server-0: CPU 600% of requests, the pool 16 of 16, p99 up to 3 s, 2,636 responses with 202. Then recovery declined these payments: the bank had made no decision on them.
+- **The client**: 419 errors out of 28,635 (1.46%), 1,366 dropped iterations, p99 6.45 s. There were about a hundred 5xx responses; the rest are 60-second waits of requests sent at the moment of the stop. They are not on the Traefik charts: they got stuck lower, in the k3d load balancer, which sends connections to all three nodes.
 
-![Платежи при отказе agent-0](img/obs-agent0-down-payments.png)
+![Payments during the failure of agent-0](img/obs-agent0-down-payments.png)
 
-### Нода с Kafka и Ledger (agent-1): до и после
+### The node with Kafka and the Ledger (agent-1): before and after
 
-Первый прогон показал, что outbox работает, но новые реплики не стартуют. После правки — второй прогон.
+The first run showed that the outbox works but new replicas do not start. After the fix there was a second run.
 
-| | До | После |
+| | Before | After |
 |---|---|---|
-| Рестарты новых реплик Payments.Api | 2–4 у каждой | 0 |
-| Реплик готово, пока Kafka лежит | 1 | 4 |
-| Пик загрузки CPU реплики | 800 % | ~540 % |
-| Попытки Traefik с 504 | 10 064 | 4 480 |
-| Ошибки у клиента | 446 (1,50 %) | 133 (0,46 %) |
-| Самый долгий запрос | 60 с (таймаут k6) | 14 с |
+| Restarts of new Payments.Api replicas | 2–4 each | 0 |
+| Replicas ready while Kafka is down | 1 | 4 |
+| Peak CPU load of a replica | 800% | ~540% |
+| Traefik attempts with 504 | 10,064 | 4,480 |
+| Client errors | 446 (1.50%) | 133 (0.46%) |
+| The longest request | 60 s (the k6 timeout) | 14 s |
 
-До правки:
+Before the fix:
 
-![Реплики и HPA до правки](img/obs-agent1-kafka-down-replicas-hpa.png)
+![Replicas and HPA before the fix](img/obs-agent1-kafka-down-replicas-hpa.png)
 
-После:
+After:
 
-![Реплики и HPA после правки](img/obs-agent1-kafka-down-v2-replicas-hpa.png)
+![Replicas and HPA after the fix](img/obs-agent1-kafka-down-v2-replicas-hpa.png)
 
-- **Outbox сработал в обоих прогонах.** Приём шёл около 200 платежей в секунду; возраст outbox рос до ~2,5 минуты; когда Kafka вернулась, relay отправлял накопленное со скоростью ~460–510 сообщений в секунду, Ledger записывал ~450–500 в секунду.
-- **Почему не стартовали реплики.** Payments.Api при старте создавал топик в Kafka и без неё падал. Принимать платежи без Kafka сервис умеет, но запуститься без неё не мог: в отказ Kafka весь поток держала одна реплика. Теперь топик создаёт outbox-relay перед первым сообщением, а старт от Kafka не зависит.
-- **Пропущенные итерации: догон ни при чём.** Во втором прогоне k6 пропустил 1 340 итераций. Первое объяснение: отправка накопленного и запись в журнал отбирают Postgres и ядра у приёма новых платежей. Проверка — прогон с паузой relay в 1 с после каждой пачки (`Outbox:BusyDelayMs`, около 250 сообщений в секунду вместо ~500). Пропусков столько же: 1 516. И по времени не сходится: 500 виртуальных пользователей у k6 закончились, пока Kafka ещё лежала и relay ничего не отправлял, а во время догона поток ответов 201 был полным. Настройка паузы осталась в коде выключенной. Откуда пропуски на самом деле — в следующем разделе.
+- **The outbox worked in both runs.** Intake went at about 200 payments per second; the outbox age grew to ~2.5 minutes; when Kafka came back, the relay sent the backlog at ~460–510 messages per second, and the Ledger wrote ~450–500 per second.
+- **Why the replicas did not start.** At startup Payments.Api created the topic in Kafka and crashed without it. The service could accept payments without Kafka but could not start without it: during the Kafka failure one replica held the whole flow. Now the outbox relay creates the topic before the first message, and the start does not depend on Kafka.
+- **The dropped iterations: catching up has nothing to do with them.** In the second run k6 dropped 1,340 iterations. The first explanation: sending the backlog and writing it to the journal take Postgres and cores away from the intake of new payments. The check was a run with a relay pause of 1 s after each batch (`Outbox:BusyDelayMs`, about 250 messages per second instead of ~500). There were just as many drops: 1,516. The timing does not fit either: k6 ran out of its 500 virtual users while Kafka was still down and the relay was sending nothing, and during the catch-up the flow of 201 responses was full. The pause setting stayed in the code, turned off. Where the drops really came from is in the next section.
 
-![Асинхронная часть после правки](img/obs-agent1-kafka-down-v2-async.png)
+![The asynchronous part after the fix](img/obs-agent1-kafka-down-v2-async.png)
 
-### Время обнаружения отказа: 50 с → 20 с
+### Failure detection time: 50 s → 20 s
 
-Пока Kubernetes не объявил ноду NotReady, под на ней остаётся в балансировке: Traefik шлёт ему свою долю запросов, каждая такая попытка секунду ждёт соединения (`dialTimeout`) и уходит на повтор. Срок задаёт `node-monitor-grace-period` у kube-controller-manager, по умолчанию 50 с. Health check Traefik здесь не поможет: и активная, и пассивная проверка в его CRD есть только для сервисов типа ExternalName, для обычных Service он полагается на Kubernetes. Срок сокращён до 20 с — два пропущенных heartbeat (kubelet обновляет Lease раз в 10 с); как задать — в [deploy/k8s/README.md](../deploy/k8s/README.md).
+Until Kubernetes declares a node NotReady, the pod on it stays in the load balancing: Traefik sends it its share of requests, and each such attempt waits a second for a connection (`dialTimeout`) and goes to a retry. The time is set by `node-monitor-grace-period` of kube-controller-manager, 50 s by default. A Traefik health check will not help here: both the active and the passive check exist in its CRD only for services of the ExternalName type, and for ordinary Services it relies on Kubernetes. The time was reduced to 20 s, two missed heartbeats (the kubelet updates its Lease once every 10 s); how to set it is in [deploy/k8s/README.md](../deploy/k8s/README.md).
 
-Отказ agent-1 с Kafka; время по журналу скрипта, он снимает состояние раз в ~6 с:
+The failure of agent-1 with Kafka; the times are from the script's log, which records the state every ~6 s:
 
-| | 50 с, 200/с | 20 с, 200/с | 20 с, 100/с |
+| | 50 s, 200/s | 20 s, 200/s | 20 s, 100/s |
 |---|---|---|---|
-| От остановки до NotReady | 49 с | 13 с | 15 с |
-| От остановки до готовых замен | 86 с | 60 с | 55 с |
-| Попытки Traefik с 504 | 5 744 | 2 402 | 941 |
-| Ошибки у клиента | 120 (0,42 %) | 287 (1,00 %) | 28 (0,18 %) |
-| Пропущенные итерации | 1 516 | 1 577 | 37 |
+| From the stop to NotReady | 49 s | 13 s | 15 s |
+| From the stop to ready replacements | 86 s | 60 s | 55 s |
+| Traefik attempts with 504 | 5,744 | 2,402 | 941 |
+| Client errors | 120 (0.42%) | 287 (1.00%) | 28 (0.18%) |
+| Dropped iterations | 1,516 | 1,577 | 37 |
 
-- **Обнаружение ускорилось в 3–4 раза**, попыток в мёртвый под стало в 2,4 раза меньше при той же нагрузке.
-- **Пропуски на 200/с — не отказ, а предел стенда.** В прогоне «20 с, 200/с» VU у k6 закончились за 10 секунд до остановки ноды, на двух здоровых репликах. Контрольный прогон без отказа сразу после него: 823 пропуска за минуту; ещё через несколько минут, на прогретом стенде, — 152 за две минуты и ни одной ошибки, и все пропуски — в первые секунды, пока HPA не добавил реплики. Три ноды k3d вместе занимают около 600 % CPU из 800 % ноутбука ещё без k6: запаса на потерю трети мощности при 200/с нет.
-- **На 100/с отказ ноды почти не виден клиенту:** 37 пропусков, 28 ошибок из 14 963, p99 2,3 с.
-- **Цена короткого срока.** Нода, которая молчит дольше 20 с, считается мёртвой. Перезапуск контейнера server-0 это показал: пока он поднимался, Traefik, Redis, bank-emulator и CoreDNS выселили на agent-1. В продакшене та же цена — ложные отказы при перегрузке ноды или коротком сбое сети, поэтому срок подбирают под сеть, а не ставят минимальный.
+- **Detection became 3–4 times faster**, and there were 2.4 times fewer attempts to the dead pod at the same load.
+- **The drops at 200/s are not the failure but the limit of the stand.** In the "20 s, 200/s" run k6 ran out of VUs 10 seconds before the node was stopped, with two healthy replicas. A control run without a failure right after it: 823 drops in a minute; a few minutes later, on a warmed-up stand, 152 in two minutes and not a single error, with all the drops in the first seconds, until HPA added replicas. The three k3d nodes together take about 600% CPU out of the laptop's 800% even without k6: at 200/s there is no reserve for losing a third of the capacity.
+- **At 100/s the client hardly sees the node failure:** 37 drops, 28 errors out of 14,963, p99 2.3 s.
+- **The price of a short time.** A node that is silent for longer than 20 s is considered dead. A restart of the server-0 container showed this: while it was coming up, Traefik, Redis, bank-emulator and CoreDNS were evicted to agent-1. In production the price is the same: false failures when a node is overloaded or the network has a short outage, so the time is chosen to suit the network rather than set to the minimum.
 
-### Алерты в том же опыте
+### Alerts in the same experiment
 
-Пять правил, каждое отвечает на вопрос «кто-то уже пострадал или вот-вот пострадает», а не «что-то необычно»:
+Five rules, each answering the question "has someone already been hurt or is about to be", not "is something unusual":
 
-| Алерт | Условие | Важность |
+| Alert | Condition | Severity |
 |---|---|---|
-| `PaymentsApiAttemptsFailing` | попытки Traefik к Payments.Api с 502/504 чаще 1/с, 15 с | warning |
-| `ClientErrorsHigh` | больше 1 % ответов клиентам — 5xx, 1 мин | critical |
-| `OutboxBacklog` | самое старое сообщение в outbox ждёт больше 60 с, 30 с | critical |
-| `NodeNotReady` | нода не Ready, 30 с | critical |
-| `PodCrashLooping` | контейнер в `CrashLoopBackOff`, 1 мин | warning |
+| `PaymentsApiAttemptsFailing` | Traefik attempts to Payments.Api with 502/504 more often than 1/s, for 15 s | warning |
+| `ClientErrorsHigh` | more than 1% of responses to clients are 5xx, for 1 min | critical |
+| `OutboxBacklog` | the oldest message in the outbox has been waiting for more than 60 s, for 30 s | critical |
+| `NodeNotReady` | a node is not Ready, for 30 s | critical |
+| `PodCrashLooping` | a container is in `CrashLoopBackOff`, for 1 min | warning |
 
-Отказ agent-1 с Kafka, 200 платежей в секунду, срок обнаружения 20 с. Нода остановлена в 16:26:58, запущена в 16:28:29. Время — по `ALERTS_FOR_STATE` (переход в pending) и `ALERTS{alertstate="firing"}`; правила вычисляются раз в 30 с, отсюда шаг:
+The failure of agent-1 with Kafka, 200 payments per second, detection time 20 s. The node was stopped at 16:26:58 and started at 16:28:29. The times are from `ALERTS_FOR_STATE` (the transition to pending) and `ALERTS{alertstate="firing"}`; the rules are evaluated once every 30 s, hence the step:
 
-| Алерт | Pending | Firing | Погас |
+| Alert | Pending | Firing | Went out |
 |---|---|---|---|
-| `PaymentsApiAttemptsFailing` | +23 с | +53 с | +83 с |
-| `NodeNotReady` | +24 с | +55 с | +115 с |
-| `OutboxBacklog` | +85 с | +115 с | +175 с |
-| `ClientErrorsHigh` | +23 с | — | — |
+| `PaymentsApiAttemptsFailing` | +23 s | +53 s | +83 s |
+| `NodeNotReady` | +24 s | +55 s | +115 s |
+| `OutboxBacklog` | +85 s | +115 s | +175 s |
+| `ClientErrorsHigh` | +23 s | — | — |
 | `PodCrashLooping` | — | — | — |
 
-- **Ранний сигнал перестал быть ранним.** `PaymentsApiAttemptsFailing` задумывался как алерт, который опережает Kubernetes: попытки к мёртвому поду падают сразу, а NotReady приходил через 49 с. С 20-секундным сроком нода стала NotReady через ~21 с, и оба алерта сработали с разницей в две секунды. Погас он раньше всех: через 30 с после NotReady под выселили, и попытки к нему кончились.
-- **Задержку алерта задают `for` и шаг вычисления, а не метрика.** Условие выполнилось через 23 с, алерт сработал через 53: 15–30 с ожидания `for` и до 30 с до следующего вычисления. Быстрее — `evaluationInterval: 15s` и короче `for`, ценой ложных срабатываний.
-- **`ClientErrorsHigh` не сработал — и это верно.** 5xx клиентам на мгновение превысили 1 %, но не держались минуту: повторы Traefik прятали почти всё, за прогон клиент получил 0,43 % ошибок. Алерт, который сработал бы на этот всплеск, будил бы дежурного при каждом выкате.
-- **`OutboxBacklog` погас примерно через полторы минуты после возврата ноды:** пока Kafka поднималась и relay разбирал очередь.
-- **`PodCrashLooping` молчал:** после исправлений реплики при отказе не падают.
+- **The early signal is no longer early.** `PaymentsApiAttemptsFailing` was conceived as an alert that gets ahead of Kubernetes: attempts to a dead pod fail at once, while NotReady came after 49 s. With the 20-second time the node became NotReady after ~21 s, and both alerts fired two seconds apart. It went out before all the others: 30 s after NotReady the pod was evicted, and the attempts to it ended.
+- **The delay of an alert is set by `for` and the evaluation step, not by the metric.** The condition was met after 23 s and the alert fired after 53: 15–30 s of waiting for `for` and up to 30 s until the next evaluation. Faster would be `evaluationInterval: 15s` and a shorter `for`, at the price of false alarms.
+- **`ClientErrorsHigh` did not fire, and that is right.** 5xx responses to clients exceeded 1% for a moment but did not stay there for a minute: Traefik's retries hid almost everything, and over the run the client got 0.43% errors. An alert that fired on this spike would wake the on-call engineer on every rollout.
+- **`OutboxBacklog` went out about a minute and a half after the node came back:** while Kafka was coming up and the relay was working through the queue.
+- **`PodCrashLooping` stayed silent:** after the fixes the replicas do not crash during a failure.
 
-## Чему научил мониторинг
+## What the monitoring taught us
 
-1. **Наблюдатель падает вместе с наблюдаемым.** В первом опыте kube-state-metrics был на остановленной ноде: панели нод, реплик и HPA оборвались ровно в момент отказа, нода так и не покраснела. Мониторинг закреплён за server-0; в продакшене — отдельные ноды или Prometheus в HA.
+1. **The observer goes down together with the observed.** In the first experiment kube-state-metrics was on the stopped node: the panels of nodes, replicas and HPA broke off exactly at the moment of the failure, and the node never turned red. The monitoring is pinned to server-0; in production that would be separate nodes or Prometheus in HA.
 
-   ![Дыра в панели нод](img/obs-agent1-down-traefik-nodes.png)
+   ![A gap in the node panel](img/obs-agent1-down-traefik-nodes.png)
 
-2. **Метрики, которой нет.** Панель «повторы на другом поде» строилась по `traefik_service_retries_total`, а middleware retry этот счётчик не пишет вовсе: в коде Traefik она создаётся без слушателей, с комментарием `TODO missing metrics`. Заменена на сравнение попыток 5xx с ответами 5xx клиенту.
-3. **«0» вместо «No data» прячет поломку.** Это и скрыло предыдущий пункт. `noValue: "0"` оставлен только там, где метрика точно существует.
-4. **Стопка прячет маленькую серию.** Со стекингом линия 202 лежала прямо на линии 201 и закрашивала её: казалось, что почти все ответы — 202. Коды ответа теперь без стека.
-5. **Первая точка серии не считается.** `rate()` — разница между точками. Новый лидер outbox до отказа Kafka ничего не отправлял, и весь накопленный хвост попал в первую точку его счётчика: догоняющей волны на графике не было. Теперь все счётчики выставляются в 0 при старте, а `service.instance.id` — имя пода, чтобы перезапуск контейнера продолжал серию. У гистограммы так нельзя: задержку первой пачки после долгого простоя Ledger график по-прежнему не покажет.
-6. **Ноль до старта уходит в никуда.** Первая версия выставляла нули до `app.Run()`, а OpenTelemetry SDK начинает слушать счётчики только со стартом хоста. Теперь — по `ApplicationStarted`.
-7. **Последнее значение держится 5 минут.** У серий из OTLP нет маркеров устаревания: после смерти пода Prometheus ещё 5 минут показывает его последнее значение. Застывшие на 5 минут линии lag — это мёртвый Ledger, а не замерший.
-8. **Короткий прогон врёт о скорости.** Минутный прогон при окне `rate` в минуту даёт треугольник с вершиной ниже настоящей скорости, а не полку. Для скриншотов — прогоны по 5 минут.
-9. **DNS — тоже зависимость.** Вместе с нодой умерла одна из двух реплик CoreDNS, и пока её не убрали из Service (те же ~50 секунд), половина DNS-запросов висела. Новые реплики HPA падали при старте на разрешении адреса Postgres. Теперь подключение к Postgres при старте повторяется до 20 секунд; в продакшене ставят NodeLocal DNSCache.
-10. **Перегруженный стенд выдаёт себя за отказ.** Пропуски в опытах с отказом ноды сначала списывались на догон, потом на время обнаружения, а заметная их часть была просто пределом ноутбука на 200/с. Перед опытом с отказом нужен такой же прогон без отказа: что он покажет, то к отказу не относится. Там же панель пула: она берёт максимум по репликам, и застывшее значение мёртвого пода (пункт 7) 5 минут показывало 15 занятых соединений из 16 на стенде без нагрузки.
+2. **A metric that does not exist.** The panel "retries on another pod" was built on `traefik_service_retries_total`, but the retry middleware does not write this counter at all: in the Traefik code it is created without listeners, with the comment `TODO missing metrics`. It was replaced with a comparison of 5xx attempts with 5xx responses to the client.
+3. **"0" instead of "No data" hides a breakage.** This is what hid the previous item. `noValue: "0"` is left only where the metric certainly exists.
+4. **Stacking hides a small series.** With stacking, the 202 line lay right on top of the 201 line and painted over it: it looked as if almost all responses were 202. The response codes are now unstacked.
+5. **The first point of a series does not count.** `rate()` is the difference between points. The new outbox leader had sent nothing before the Kafka failure, and the whole accumulated tail fell into the first point of its counter: the chart had no catch-up wave. Now all counters are set to 0 at startup, and `service.instance.id` is the pod name, so that a container restart continues the series. This cannot be done with a histogram: the chart still will not show the delay of the first batch after a long idle period of the Ledger.
+6. **A zero set before the start goes nowhere.** The first version set the zeros before `app.Run()`, but the OpenTelemetry SDK starts listening to counters only when the host starts. Now it is done on `ApplicationStarted`.
+7. **The last value stays for 5 minutes.** Series from OTLP have no staleness markers: after a pod dies, Prometheus keeps showing its last value for another 5 minutes. Lag lines frozen for 5 minutes are a dead Ledger, not a still one.
+8. **A short run lies about the rate.** A one-minute run with a `rate` window of a minute gives a triangle with its top below the real rate, not a plateau. For screenshots, use runs of 5 minutes.
+9. **DNS is a dependency too.** One of the two CoreDNS replicas died together with the node, and until it was removed from the Service (the same ~50 seconds), half of the DNS queries hung. New HPA replicas crashed at startup on resolving the Postgres address. Now the connection to Postgres at startup is retried for up to 20 seconds; in production NodeLocal DNSCache is installed.
+10. **An overloaded stand passes itself off as a failure.** The drops in the node failure experiments were first blamed on the catch-up, then on the detection time, while a noticeable part of them was simply the laptop's limit at 200/s. Before an experiment with a failure you need the same run without one: whatever it shows does not belong to the failure. The same goes for the pool panel: it takes the maximum across replicas, and the frozen value of a dead pod (item 7) showed 15 used connections out of 16 for 5 minutes on a stand without load.
 
-11. **Обновление поменяло, где лежит телеметрия.** Dependabot поднял Aspire dashboard с 9.0 до 13.6, а с 13.6 дашборд хранит телеметрию не в памяти, а в SQLite. Запущенный отдельно, без AppHost, он держит её во временной базе во временной папке, то есть в `/tmp` пода. У `/tmp` был лимит 64 МБ: корневая файловая система у подов только для чтения, и `/tmp` — единственное место для записи. База переросла лимит, и kubelet выселял под — за 17 часов трижды, с сообщением «Usage of EmptyDir volume "tmp" exceeds the limit "64Mi"». Вместе с подом пропадала вся телеметрия, а заметно это стало, только когда из дашборда исчезли трейсы прогона. Лимит поднят до 1 ГБ (`deploy/k8s/dashboard.yaml`). Локальный стенд в `docker-compose.yml` это не задело: там дашборд 9.0, и лимита на `/tmp` нет.
+11. **An update changed where the telemetry is kept.** Dependabot raised the Aspire dashboard from 9.0 to 13.6, and since 13.6 the dashboard keeps telemetry in SQLite rather than in memory. Started on its own, without AppHost, it keeps it in a temporary database in a temporary folder, that is, in the pod's `/tmp`. `/tmp` had a limit of 64 MB: the pods' root file system is read-only, and `/tmp` is the only place for writing. The database outgrew the limit, and the kubelet evicted the pod three times in 17 hours, with the message "Usage of EmptyDir volume "tmp" exceeds the limit "64Mi"". All the telemetry disappeared together with the pod, and this became noticeable only when the traces of a run vanished from the dashboard. The limit was raised to 1 GB (`deploy/k8s/dashboard.yaml`). The local stand in `docker-compose.yml` was not affected: the dashboard there is 9.0, and `/tmp` has no limit.
 
-12. **Срок хранения задан, а держится другой.** В `deploy/monitoring/values.yaml` у Prometheus `retention: 12h` и `retentionSize: 1GB`. В лимит размера Prometheus засчитывает и WAL со свежими данными в памяти, а их на стенде было около полугигабайта. Каждый двухчасовой блок, отрезанный от свежих данных, сразу удалялся: `prometheus_tsdb_size_retentions_total` — 10, по времени — 0, на диске блоков 0 байт. Prometheus хранил от одного до трёх часов вместо двенадцати. Заметно это стало посреди разбора, когда история прогона двухчасовой давности пропала, а запросы за то время стали возвращать пустоту. Около половины из 152 000 серий отдавал API-сервер k3s: через него один процесс k3s отдаёт метрики всего control plane, `apiserver_*`, `etcd_request_*`, `scheduler_*`, `workqueue_*`. Дашборды и алерты стенда их не используют, и сбор отключён (`kubeApiServer: enabled: false`), как и у остальных компонентов control plane. Проверка, что хранение работает: `prometheus_tsdb_storage_blocks_bytes` больше нуля, а `prometheus_tsdb_lowest_timestamp_seconds` старше трёх часов.
+12. **One retention time is set, and another holds.** In `deploy/monitoring/values.yaml` Prometheus has `retention: 12h` and `retentionSize: 1GB`. Prometheus also counts the WAL with fresh in-memory data towards the size limit, and the stand had about half a gigabyte of it. Every two-hour block cut from the fresh data was deleted at once: `prometheus_tsdb_size_retentions_total` was 10, by time 0, and the blocks on disk took 0 bytes. Prometheus kept from one to three hours instead of twelve. This became noticeable in the middle of an investigation, when the history of a run two hours old disappeared and queries for that time began to return nothing. About half of the 152,000 series came from the k3s API server: through it the single k3s process serves the metrics of the whole control plane, `apiserver_*`, `etcd_request_*`, `scheduler_*`, `workqueue_*`. The stand's dashboards and alerts do not use them, and their collection is turned off (`kubeApiServer: enabled: false`), as for the other control plane components. To check that retention works: `prometheus_tsdb_storage_blocks_bytes` is above zero, and `prometheus_tsdb_lowest_timestamp_seconds` is older than three hours.
 
-## Что упрощено по сравнению с продакшеном
+## What is simplified compared with production
 
-- Один Prometheus без диска и без HA; в продакшене — постоянное хранилище, две реплики или Thanos/Mimir.
-- Алерты уходят в один чат Telegram, warning и critical отличаются только частотой повтора. В продакшене — дежурство с эскалацией, отдельные каналы для warning и critical, runbook в каждом алерте.
-- Мониторинг закреплён за control-plane, а не за отдельными нодами.
-- Логи и трейсы — во временной базе Aspire dashboard, которая пропадает вместе с его подом, а не в Loki и Tempo.
+- One Prometheus without a disk and without HA; in production, persistent storage and two replicas or Thanos/Mimir.
+- The alerts go to one Telegram chat, and warning and critical differ only in how often they are repeated. In production, on-call duty with escalation, separate channels for warning and critical, and a runbook in every alert.
+- The monitoring is pinned to the control plane, not to separate nodes.
+- Logs and traces are in the temporary database of the Aspire dashboard, which disappears together with its pod, not in Loki and Tempo.
 
-## Как повторить
+## How to repeat
 
 ```powershell
-# Grafana: логин admin, пароль из Secret grafana-admin
+# Grafana: login admin, password from the Secret grafana-admin
 while ($true) { kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80; Start-Sleep 2 }
 
-# Полка 200/с для дашборда «Платежи» и HPA
+# A plateau of 200/s for the "Payments" dashboard and HPA
 k6 run -e BASE_URL=http://localhost:8080 -e DURATION=5m load/payments.js
 
-# Отказ ноды: перед этим проверить, что на ней нет Traefik, bank-emulator и CoreDNS
-# Сначала тот же прогон без отказа: его пропуски к отказу не относятся
+# Node failure: first check that Traefik, bank-emulator and CoreDNS are not on the node
+# First the same run without a failure: its drops do not belong to the failure
 k6 run -e BASE_URL=http://localhost:8080 -e DURATION=2m load/payments.js
 kubectl get pods -A -o wide --field-selector spec.nodeName=k3d-highload-agent-0
 .\load\node-failure.ps1 -Node k3d-highload-agent-0 -Log node-failure-agent0.log
 .\load\node-failure.ps1 -Node k3d-highload-agent-1 -Log node-failure-agent1.log
-.\load\node-failure.ps1 -Rate 100 -Log node-failure-rate100.log      # половина нагрузки: отказ без нехватки CPU
-# Алерты: правила и их состояние на http://localhost:9090/alerts, время срабатывания — запросом
+.\load\node-failure.ps1 -Rate 100 -Log node-failure-rate100.log      # half the load: a failure without a CPU shortage
+# Alerts: the rules and their state at http://localhost:9090/alerts, the firing time by a query
 kubectl -n monitoring port-forward svc/monitoring-prometheus 9090:9090
 #   min_over_time(timestamp(ALERTS{alertstate="firing"})[30m:5s])
 ```
 
-Скриншоты для документации удобнее снимать в режиме киоска: `&kiosk` в конце адреса дашборда.
+It is easier to take screenshots for the documentation in kiosk mode: `&kiosk` at the end of the dashboard's address.

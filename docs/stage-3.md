@@ -1,14 +1,16 @@
-# Этап 3: горячий продавец
+# Stage 3: the hot merchant
 
-**Статус: готово.** [Все этапы](../README.md#этапы).
+**English** | [Русский](stage-3.ru.md)
 
-Хаос-тесты Ledger — перезапуск посреди нагрузки и потерянные коммиты смещений ([тесты](testing.md)), метрики отставания и перекоса по партициям ([метрики](observability.md#метрики-и-отставание-на-локальном-стенде)), «горячий продавец» сквозь всю систему: лимитер, переживающий сбой Redis, квоты продавцов, свой конвейер банка и солёный ключ у крупного продавца. Цифры «до» и «после» — в [отчёте](load-testing.md), раздел «Этап 3». Правило скорости в антифроде сделано в этапе 4.
+**Status: done.** [All stages](../README.md#stages).
 
-## Результаты замеров
+Ledger chaos tests: a restart in the middle of a load and lost offset commits ([tests](testing.md)); metrics of lag and skew per partition ([metrics](observability.md#metrics-and-lag-on-the-local-stand)); a "hot merchant" through the whole system: a limiter that survives a Redis failure, merchant quotas, and a dedicated bank pipeline and a salted key for a large merchant. The "before" and "after" numbers are in the [report](load-testing.md), section "Stage 3". The velocity rule in the antifraud was done at stage 4.
 
-Этап 3 в отчёте [load-testing.md](load-testing.md) — горячий продавец с 90 % платежей:
+## Measurement results
 
-- Лимитер защищает остальных: на 1500 в секунду их p99 = 126 мс против 758 без лимитера. После шага 4а сбой Redis лимит не снимает: сверх лимита — 0 во всех 15 повторах, до него — до 37 036.
-- Итог: с квотой 1000 в секунду горячий продавец получает 429 только сверх неё, а остальные его не замечают: p99 — 209 мс против 202 при равномерной нагрузке того же объёма, lag прочих партиций — 92 против 92, сверх лимита — 0.
-- Отказ банка одному продавцу с общим circuit breaker давал остальным 99,9 % ответов 202; со своим конвейером у крупного продавца — 0 %.
-- Второй экземпляр Ledger горячему продавцу не помогает: его партиция целиком у одного экземпляра. С солью ключа горячий продавец пишется так же быстро, как равномерная нагрузка: 627 платежей в секунду против 346 при медленном писателе.
+Stage 3 in the [load-testing.md](load-testing.md) report, a hot merchant with 90% of the payments:
+
+- The limiter protects the others: at 1500 per second their p99 = 126 ms against 758 without the limiter. After step 4a a Redis failure no longer lifts the limit: 0 above the limit in all 15 repeats; before it, up to 37,036.
+- The result: with a quota of 1000 per second the hot merchant gets a 429 only above the quota, and the others do not notice it: p99 is 209 ms against 202 under an even load of the same volume, the lag of the other partitions is 92 against 92, and 0 payments go above the limit.
+- With a shared circuit breaker, a bank failure for one merchant gave the others 99.9% of 202 responses; with a dedicated pipeline for the large merchant, 0%.
+- A second Ledger instance does not help a hot merchant: its partition belongs entirely to one instance. With the key salt, a hot merchant is written as fast as an even load: 627 payments per second against 346 with a slow writer.

@@ -1,50 +1,52 @@
-# Запуск стенда (Windows, PowerShell)
+# Running the stand (Windows, PowerShell)
 
-Полный порядок локального запуска. Короткая версия — в [README](../README.md#быстрый-старт).
+**English** | [Русский](running.ru.md)
 
-Нужны Docker Desktop, .NET 10 SDK, Go 1.25 для вебхук-сервиса (для эмулятора банка достаточно Go 1.24), Python 3.12 с [uv](https://docs.astral.sh/uv/) и PostgreSQL на порту 5433. Для нагрузки — k6: `winget install k6 --source winget`.
+The full local startup procedure. The short version is in the [README](../README.md#quick-start).
 
-1. **Kafka, Redis, MongoDB и дашборд:**
+You need Docker Desktop, the .NET 10 SDK, Go 1.25 for the webhook service (Go 1.24 is enough for the bank emulator), Python 3.12 with [uv](https://docs.astral.sh/uv/), and PostgreSQL on port 5433. For load runs you need k6: `winget install k6 --source winget`.
+
+1. **Kafka, Redis, MongoDB and the dashboard:**
    ```powershell
    docker compose up -d
    ```
-   MongoDB (`127.0.0.1:27017`, без пароля, как Kafka и Redis в compose) хранит историю платежей этапа 5: её пишет History.Service из событий Kafka и отдаёт по ней список платежей продавца. Кэш WiredTiger ограничен половиной гигабайта, чтобы MongoDB не забирала память виртуальной машины Docker у Kafka и остального стенда. Данные лежат в томе `mongo-data` и переживают `docker compose down`; удалить их — `docker compose down -v`.
-2. **Пароль Postgres** (один раз). В репозитории пароля нет: сервисы, как и `psql`, берут его из стандартного файла паролей PostgreSQL. Npgsql читает этот файл сам, если пароль не указан в строке подключения.
+   MongoDB (`127.0.0.1:27017`, without a password, like Kafka and Redis in compose) stores the payment history of stage 5: History.Service writes it from Kafka events and serves a merchant's payment list from it. The WiredTiger cache is limited to half a gigabyte so that MongoDB does not take the memory of the Docker virtual machine away from Kafka and the rest of the stand. The data is in the `mongo-data` volume and survives `docker compose down`; to delete it, run `docker compose down -v`.
+2. **The Postgres password** (once). There is no password in the repository: the services, like `psql`, take it from the standard PostgreSQL password file. Npgsql reads this file by itself if the connection string has no password.
    ```powershell
    New-Item -ItemType Directory -Force "$env:APPDATA\postgresql" | Out-Null
    notepad "$env:APPDATA\postgresql\pgpass.conf"
    ```
-   В файле одна строка — хост, порт, база (`*` — любая), пользователь и пароль: `localhost:5433:*:postgres:твой_пароль`. Двоеточие и `\` внутри пароля экранируются обратным слешем.
-3. **Базы данных** (один раз):
+   The file has one line with the host, port, database (`*` means any), user and password: `localhost:5433:*:postgres:your_password`. A colon and `\` inside the password are escaped with a backslash.
+3. **Databases** (once):
    ```powershell
    $env:PGPORT = "5433"
    psql -U postgres -f db\create-databases.sql
    ```
-4. **Эмулятор банка и антифрод** — каждый в отдельном окне:
+4. **The bank emulator and the antifraud**, each in a separate window:
    ```powershell
    cd src\bank-emulator
    go run .
    ```
-   Payments.Api ходит в него по HTTP на порт 5300. Без эмулятора платежи не проводятся: банк не отвечает, и каждый платёж получает ответ 202 и остаётся в `created` (шаг 6). После запуска эмулятора восстановление спросит у него исход и отменит эти платежи (`voided`): банк о них не знает. Заглушка банка внутри процесса, как на этапе 1, включается переменной `$env:Acquirer__Mode = "Fake"` перед запуском Payments.Api. Заглушка не хранит решений, поэтому в этом режиме восстановление отменяет зависшие платежи. Задержка и отказы банка настраиваются переменными `BANK_*`, см. [README эмулятора](../src/bank-emulator/README.md).
+   Payments.Api calls it over HTTP on port 5300. Without the emulator payments are not captured: the bank does not answer, and every payment gets a 202 response and stays in `created` (step 6). Once the emulator is started, recovery will ask it for the outcome and cancel these payments (`voided`): the bank does not know about them. An in-process bank stub, as at stage 1, is enabled with the variable `$env:Acquirer__Mode = "Fake"` before starting Payments.Api. The stub does not store decisions, so in this mode recovery cancels stuck payments. The bank's delay and failures are configured with the `BANK_*` variables, see the [emulator's README](../src/bank-emulator/README.md).
    ```powershell
    cd src\antifraud-service
    uv sync
    uv run uvicorn antifraud.main:app --host 127.0.0.1 --port 5400 --workers 1
    ```
-   По умолчанию Payments.Api вызывает антифрод по HTTP/JSON. Для проверки gRPC на тех же правилах и Redis см. [запуск обоих транспортов](../src/antifraud-service/README.md#проверка-по-grpc).
+   By default Payments.Api calls the antifraud over HTTP/JSON. To check gRPC with the same rules and Redis, see [running both transports](../src/antifraud-service/README.md#checking-over-grpc).
 
-   Антифрод слушает порт 5400, счётчики и решения держит в Redis из `docker compose`. Одного процесса для стенда хватает, а с несколькими (`--workers`) на Windows uvicorn перезапускает их с WinError 10022. Без антифрода сага не получает решения: платёж меньше 500 ₽ проводится без проверки (fail open), а платёж от 500 ₽ получает 202, ждёт в `authorized`, и восстановление ждёт антифрод — в его логе `Antifraud unavailable`. Заглушка антифрода внутри процесса включается переменной `$env:Antifraud__Mode = "Fake"` перед запуском Payments.Api: она разрешает все платежи, а с `$env:Antifraud__DenyRatePercent = "10"` отклоняет 10 %. У отклонённых сага отменяет авторизацию в банке, и платёж получает статус `voided`.
-5. **Сервисы** — в трёх окнах:
+   The antifraud listens on port 5400 and keeps its counters and decisions in the Redis from `docker compose`. One process is enough for the stand, and with several (`--workers`) uvicorn on Windows keeps restarting them with WinError 10022. Without the antifraud the saga gets no decision: a payment under 500 ₽ is captured without a check (fail open), while a payment of 500 ₽ or more gets a 202 and waits in `authorized`, and recovery waits for the antifraud, with `Antifraud unavailable` in its log. An in-process antifraud stub is enabled with the variable `$env:Antifraud__Mode = "Fake"` before starting Payments.Api: it allows all payments, and with `$env:Antifraud__DenyRatePercent = "10"` it refuses 10%. For the refused ones the saga cancels the authorization at the bank, and the payment gets the status `voided`.
+5. **The services**, in three windows:
    ```powershell
    dotnet run --project src\Ledger.Service
    dotnet run --project src\Payments.Api
    dotnet run --project src\History.Service
    ```
-   Таблицы, индексы и топики Kafka сервисы создают сами при старте. History.Service (порт 5500, этап 5) читает `payments.captured` и `payments.finalized` своей группой `history` и пишет историю платежей в MongoDB из `docker compose`; его готовность — `/health/ready`, она проверяет MongoDB. Без него платежи и журнал работают как прежде: история просто отстаёт, а после его старта догоняет из Kafka.
+   The services create the tables, indexes and Kafka topics themselves at startup. History.Service (port 5500, stage 5) reads `payments.captured` and `payments.finalized` in its own `history` group and writes the payment history to the MongoDB from `docker compose`; its readiness endpoint is `/health/ready`, which checks MongoDB. Without it, payments and the journal work as before: the history simply falls behind and catches up from Kafka once the service is started.
 
-   История платежей продавца, восстановление (`--backfill`) и сверка (`--verify`) — в [docs/history-service.md](history-service.md).
+   A merchant's payment history, restore (`--backfill`) and reconciliation (`--verify`) are described in [docs/history-service.md](history-service.md).
 
-6. **Платёж:**
+6. **A payment:**
    ```powershell
    $body = '{"merchantId": 42, "amount": 150000, "currency": "RUB"}'
    $headers = @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }
@@ -52,45 +54,45 @@
    Invoke-RestMethod http://localhost:5200/balances/merchants/42
    Invoke-RestMethod http://localhost:5200/invariants
    ```
-   Повтори POST с теми же `$headers` — вернётся тот же платёж, второго списания не будет. С тем же ключом и другой суммой — ответ 422.
+   Repeat the POST with the same `$headers`: the same payment comes back and there is no second charge. With the same key and a different amount the response is 422.
 
-   Если банк не ответил вовремя, ответ — `202 Accepted` со статусом `created` и заголовком `Location`: решения пока нет. Повтор с тем же ключом, пока решения нет, тоже получает 202, а итоговый статус показывает `GET /payments/{id}`. Через 30–40 секунд фоновое восстановление спросит у банка исход и проведёт или отклонит платёж (секция `Recovery` в `appsettings.json`). Если банк одобрил, а антифрод не ответил, платёж от 500 ₽ тоже получает 202, но со статусом `authorized`: восстановление спросит антифрод ещё раз и проведёт платёж или отменит авторизацию.
-7. **Телеметрия:** http://localhost:18888 — трейсы запросов вместе с SQL-командами, метрики `payments.*` и `ledger.*`, логи.
+   If the bank did not answer in time, the response is `202 Accepted` with the status `created` and a `Location` header: there is no decision yet. A retry with the same key while there is no decision also gets a 202, and the final status is shown by `GET /payments/{id}`. In 30–40 seconds background recovery will ask the bank for the outcome and capture or decline the payment (the `Recovery` section in `appsettings.json`). If the bank approved but the antifraud did not answer, a payment of 500 ₽ or more also gets a 202, but with the status `authorized`: recovery will ask the antifraud again and capture the payment or cancel the authorization.
+7. **Telemetry:** http://localhost:18888 shows request traces together with the SQL commands, the `payments.*` and `ledger.*` metrics, and the logs.
 
-   Метрики отставания Ledger и саги и команда проверки lag по брокеру — в [docs/observability.md](observability.md#метрики-и-отставание-на-локальном-стенде).
-8. **Нагрузка.** Для замеров запускай оба сервиса в Release и с выборкой трейсов 1% — в каждом окне:
+   The Ledger lag and saga metrics, and the command for checking the lag at the broker, are in [docs/observability.md](observability.md#metrics-and-lag-on-the-local-stand).
+8. **Load.** For measurements, run both services in Release and with 1% trace sampling, in each window:
    ```powershell
    $env:OTEL_TRACES_SAMPLER = "parentbased_traceidratio"
    $env:OTEL_TRACES_SAMPLER_ARG = "0.01"
    dotnet run -c Release --project src\Payments.Api
    ```
-   Трейс на каждый запрос — это тысячи спанов в секунду, и дашборд принимает их на том же ноутбуке, отнимая процессор у сервисов. Метрики выборка не затрагивает: в них по-прежнему все запросы. Затем прогон:
+   A trace for every request means thousands of spans per second, and the dashboard receives them on the same laptop, taking processor time away from the services. Sampling does not affect the metrics: they still include all requests. Then the run:
    ```powershell
    mkdir load\reports -Force | Out-Null
-   $env:K6_WEB_DASHBOARD = "true"                              # графики по ходу прогона: http://localhost:5665 (пока вкладка открыта, k6 не завершится)
-   $env:K6_WEB_DASHBOARD_EXPORT = "load\reports\rate-200.html" # они же в HTML-файле после прогона
+   $env:K6_WEB_DASHBOARD = "true"                              # charts during the run: http://localhost:5665 (k6 will not exit while the tab is open)
+   $env:K6_WEB_DASHBOARD_EXPORT = "load\reports\rate-200.html" # the same charts in an HTML file after the run
    k6 run -e RATE=200 -e DURATION=60s load\payments.js
    ```
-   Ступени подряд, с проверкой инвариантов и lag группы `ledger` после каждой: `powershell -ExecutionPolicy Bypass -File load\ladder.ps1` (свои ступени — `-Rates "2000,2500,3000"`).
+   To run the steps one after another, checking the invariants and the lag of the `ledger` group after each: `powershell -ExecutionPolicy Bypass -File load\ladder.ps1` (for your own steps, `-Rates "2000,2500,3000"`).
 
-   Горячий продавец (этап 3): `k6 run -e RATE=1000 -e HOT_SHARE=0.5 -e MERCHANTS=50 load\payments.js` — половина платежей идёт продавцу 1 (`HOT_MERCHANT`), вторую половину поровну делят остальные 49; в `ladder.ps1` то же самое — `-HotShare 0.5 -Merchants 50`. Запросы помечены `merchant:hot` и `merchant:other`, и пороги стоят на `other`: прогон проверяет, не мешает ли горячий продавец остальным. Ответ 429 от лимитера в любом прогоне — ожидаемый, а не сбой: `http_req_failed` его не считает, а считает отдельный счётчик `rate_limited`.
+   A hot merchant (stage 3): `k6 run -e RATE=1000 -e HOT_SHARE=0.5 -e MERCHANTS=50 load\payments.js` sends half of the payments to merchant 1 (`HOT_MERCHANT`), while the other 49 share the second half equally; in `ladder.ps1` the same is `-HotShare 0.5 -Merchants 50`. Requests are tagged `merchant:hot` and `merchant:other`, and the thresholds are set on `other`: the run checks whether the hot merchant disturbs the rest. A 429 from the limiter is an expected response in any run, not a failure: `http_req_failed` does not count it, and a separate `rate_limited` counter does.
 
-   Матрица этапа 3 — шесть прогонов с горячим продавцом и без, каждый дважды по 120 секунд, — одной командой:
+   The stage 3 matrix, six runs with and without a hot merchant, each twice for 120 seconds, with one command:
    ```powershell
    dotnet run --project load\Matrix -c Release
    ```
-   Заранее нужны только Postgres и контейнеры `docker compose up -d` — Kafka, Redis, дашборд. Эмулятор банка и оба сервиса матрица запускает сама — в Release, с выборкой трейсов 1 % и метриками раз в секунду, — а перед прогоном без лимитера перезапускает Payments.Api. Антифрод в матрице — заглушка внутри процесса (`Antifraud__Mode=Fake`, разрешает все платежи): матрица меряет путь платежа и остаётся сравнимой с матрицами до саги, а сервис антифрода меряет свой стенд, `load\AntifraudBench` ([отчёт](load-testing.md)). Переменные стенда из окна (`Acquirer__Mode` и другие `Секция__Ключ`, `BANK_*`, `OTEL_*`, `K6_*`) процессы стенда не получают: эксперимент, забытый в окне, не попадёт в замер. Каждый прогон начинается, когда outbox пуст и lag всех партиций равен 0; во время прогона матрица раз в секунду замеряет возраст outbox и lag по партициям, после — проверяет `/invariants`. Итог — `load\reports\matrix-<время>\table.md`: медиана повторов, каждый повтор и время повторов для дашборда, а рядом итоги k6, HTML-отчёты, замеры по секундам и логи сервисов. Всё вместе — около 50 минут; отдельные прогоны — `-- --runs 3,6 --repeats 1`, остальные параметры — `-- --help`. С `-- --fresh` матрица перед стартом очищает базы payments и ledger и удаляет топик `payments.captured` с группой Ledger: проверка `/invariants` и поиск зависших платежей в `PaymentRecovery` замедляются с ростом таблиц, поэтому сравнимы только матрицы с одинаковой стартовой точки. С `-- --instances 2` матрица запускает два экземпляра Payments.Api, на портах 5100 и 5101, и k6 шлёт им запросы по очереди; с `-- --redis-pause 10` в середине каждого повтора все команды к Redis 10 секунд ждут (`CLIENT PAUSE`), как у зависшего Redis; с `-- --bank-fails-hot` эмулятор отвечает 500 на каждую авторизацию горячего продавца, а остальных обслуживает как обычно (`BANK_ERROR_MERCHANT`); с `-- --ledgers 2` запускает второй экземпляр Ledger на порту 5201, и Kafka делит партиции между ними; с `-- --ledger-batch 1` Ledger пишет каждый платёж отдельной SQL-командой (`Consumer:BatchSize`). Приоритет процесса Docker (следующий абзац) матрица проверяет сама.
+   Only Postgres and the `docker compose up -d` containers (Kafka, Redis, the dashboard) are needed in advance. The matrix starts the bank emulator and both services itself, in Release, with 1% trace sampling and metrics once a second, and restarts Payments.Api before the run without the limiter. The antifraud in the matrix is an in-process stub (`Antifraud__Mode=Fake`, which allows all payments): the matrix measures the payment path and stays comparable with the matrices made before the saga, while the antifraud service is measured by its own stand, `load\AntifraudBench` ([report](load-testing.md)). The processes of the stand do not receive the stand variables of the window (`Acquirer__Mode` and other `Section__Key` variables, `BANK_*`, `OTEL_*`, `K6_*`): an experiment forgotten in the window will not get into the measurement. Each run starts when the outbox is empty and the lag of all partitions is 0; during the run the matrix samples the outbox age and the lag per partition once a second, and after it checks `/invariants`. The result is `load\reports\matrix-<time>\table.md`: the median of the repeats, every repeat, and the time of the repeats for the dashboard, together with the k6 results, HTML reports, per-second samples and service logs. Everything together takes about 50 minutes; individual runs are `-- --runs 3,6 --repeats 1`, and the other parameters are in `-- --help`. With `-- --fresh` the matrix clears the payments and ledger databases before starting and deletes the `payments.captured` topic together with the Ledger group: the `/invariants` check and the search for stuck payments in `PaymentRecovery` slow down as the tables grow, so only matrices with the same starting point are comparable. With `-- --instances 2` the matrix starts two Payments.Api instances, on ports 5100 and 5101, and k6 sends them requests in turn; with `-- --redis-pause 10`, in the middle of each repeat all Redis commands wait for 10 seconds (`CLIENT PAUSE`), as with a hung Redis; with `-- --bank-fails-hot` the emulator answers 500 to every authorization of the hot merchant and serves the others as usual (`BANK_ERROR_MERCHANT`); with `-- --ledgers 2` it starts a second Ledger instance on port 5201, and Kafka splits the partitions between them; with `-- --ledger-batch 1` the Ledger writes every payment with a separate SQL command (`Consumer:BatchSize`). The matrix itself checks the priority of the Docker process (next paragraph).
 
-   Перед прогоном проверь приоритет процесса Docker, через который идёт трафик Kafka, — должен быть `Normal`. В режиме эффективности Windows ставит ему `Idle`, и под нагрузкой relay почти останавливается ([отчёт](load-testing.md#асинхронная-часть-почему-отстаёт-журнал)):
+   Before a run, check the priority of the Docker process that carries the Kafka traffic: it must be `Normal`. In efficiency mode Windows sets it to `Idle`, and under load the relay nearly stops ([report](load-testing.md#the-asynchronous-part-why-the-journal-lags)):
    ```powershell
    Get-Process -Id (Get-NetTCPConnection -LocalPort 9092 -State Listen).OwningProcess | Select-Object Id, ProcessName, PriorityClass
    ```
 
-   Поднимай `RATE`, пока не вырастут p95/p99, ошибки или `dropped_iterations`, — это «колено» стенда. `dropped_iterations` — платежи, которые k6 не отправил, потому что все его виртуальные пользователи ждали ответа: больше 1% — прогон не засчитывается. После прогона `/invariants` должен вернуть `"ok": true`.
-9. **Второй экземпляр Ledger:**
+   Raise `RATE` until p95/p99, errors or `dropped_iterations` grow: that is the "knee" of the stand. `dropped_iterations` are payments that k6 did not send because all of its virtual users were waiting for a response: above 1% the run does not count. After the run `/invariants` must return `"ok": true`.
+9. **A second Ledger instance:**
    ```powershell
    dotnet run --project src\Ledger.Service -- --urls http://localhost:5201
    ```
-   Kafka разделит 8 партиций между экземплярами — это видно в логах по строкам `Assigned partitions` и в колонке `CONSUMER-ID` команды из [observability.md](observability.md#метрики-и-отставание-на-локальном-стенде).
+   Kafka will split the 8 partitions between the instances; this is visible in the `Assigned partitions` log lines and in the `CONSUMER-ID` column of the command from [observability.md](observability.md#metrics-and-lag-on-the-local-stand).
 
-Остановка: Ctrl+C в окнах сервисов и эмулятора, затем `docker compose down`. Данные Kafka при этом удаляются — для стенда это нормально; история в MongoDB остаётся в томе `mongo-data`.
+To stop: Ctrl+C in the windows of the services and the emulator, then `docker compose down`. This deletes the Kafka data, which is fine for the stand; the MongoDB history stays in the `mongo-data` volume.

@@ -1,217 +1,219 @@
-# Matrix — нагрузочная матрица платежей
+# Matrix: the payment load matrix
 
-Matrix запускает шесть сценариев нагрузки на платёжную платформу и собирает результаты в один отчёт. Сценарии сравнивают равномерный поток и нагрузку с «горячим» продавцом, в том числе с ограничителем запросов и без него. Инструмент также измеряет отставание outbox и Ledger и проверяет инварианты журнала.
+**English** | [Русский](README.ru.md)
 
-Это сценарий для **локального стенда**: Kafka и Redis работают в Docker Compose, PostgreSQL — локально, а Matrix сама запускает эмулятор банка, Payments.Api и Ledger.Service. Существующий Kubernetes-стенд через Traefik она не тестирует. Результаты предыдущих экспериментов и их ограничения описаны в [отчёте о нагрузке](../../docs/load-testing.md).
+Matrix runs six load scenarios against the payment platform and collects the results in one report. The scenarios compare an even flow with a load that has a "hot" merchant, with and without the rate limiter. The tool also measures the outbox and Ledger lag and checks the invariants of the journal.
 
-Инструмент рассчитан на **Windows и PowerShell**: команды ниже, подсказка по установке k6 и проверка приоритета Docker ориентированы на них. Работа на Linux и macOS здесь не описана и не проверялась.
+This is a scenario for a **local stand**: Kafka and Redis run in Docker Compose, PostgreSQL runs locally, and Matrix itself starts the bank emulator, Payments.Api and Ledger.Service. It does not test the existing Kubernetes stand through Traefik. The results of earlier experiments and their limitations are described in the [load report](../../docs/load-testing.md).
 
-## Что нужно перед запуском
+The tool is designed for **Windows and PowerShell**: the commands below, the hint on installing k6 and the check of the Docker priority are all oriented to them. Running on Linux and macOS is not described here and has not been tested.
 
-- Docker Desktop и запущенные контейнеры проекта из `docker compose`.
-- .NET 10 SDK, Go и k6, доступные из PowerShell. Git нужен, чтобы в отчёт попали коммит и признак незакоммиченных изменений.
-- PostgreSQL с базами `payments` и `ledger`, по умолчанию на `localhost:5433`, и настроенный пароль для подключения. Kafka ожидается на `127.0.0.1:9092`, Redis — на `127.0.0.1:6379`. Адреса читаются из `appsettings.json` сервисов; порядок настройки баз и пароля приведён в [общем README](../../docs/running.md#запуск-стенда-windows-powershell).
-- Свободные порты `5100`, `5200` и `5300`: Matrix запустит на них Payments.Api, Ledger.Service и эмулятор банка. При нескольких экземплярах дополнительно используются следующие порты, например `5101` и `5201`. С `--antifraud` нужен ещё порт `5400` (HTTP антифрода), а для gRPC — `5401`. Если порт занят, Matrix не запустится и остановится с ошибкой: она стартует собственные сервисы и не подключается к чужим, поэтому остановите то, что работает на этих портах, например сервис или контейнер, оставшийся от ручного запуска.
-- Свободное место под данные и отчёты; нагрузка создаёт платежи и проводки. Запускайте на отдельном учебном наборе данных и не совмещайте с другими нагрузочными экспериментами.
+## What you need before running
 
-Все команды ниже выполняются из корня репозитория — каталога, в котором лежат `src` и `load`. Запустить Docker Compose:
+- Docker Desktop and the running containers of the project from `docker compose`.
+- The .NET 10 SDK, Go and k6, available from PowerShell. Git is needed so that the report includes the commit and a mark of uncommitted changes.
+- PostgreSQL with the databases `payments` and `ledger`, at `localhost:5433` by default, and a configured password for the connection. Kafka is expected at `127.0.0.1:9092` and Redis at `127.0.0.1:6379`. The addresses are read from the `appsettings.json` of the services; how to set up the databases and the password is described in the [main README](../../docs/running.md#running-the-stand-windows-powershell).
+- Free ports `5100`, `5200` and `5300`: Matrix starts Payments.Api, Ledger.Service and the bank emulator on them. With several instances the following ports are used as well, for example `5101` and `5201`. With `--antifraud` port `5400` (the antifraud's HTTP) is also needed, and for gRPC `5401`. If a port is taken, Matrix does not start and stops with an error: it starts its own services and does not connect to others, so stop whatever is running on these ports, for example a service or a container left over from a manual run.
+- Free space for data and reports; the load creates payments and postings. Run it on a separate learning data set and do not combine it with other load experiments.
+
+All the commands below are run from the repository root, the directory that contains `src` and `load`. Start Docker Compose:
 
 ```powershell
-cd <корень репозитория>
+cd <repository root>
 docker compose up -d
 ```
 
-Убедитесь, что локальный PostgreSQL уже запущен. Перед серией Matrix проверяет доступность зависимостей и портов. При отсутствии дашборда на порту `4317` она предупреждает, что часть телеметрии будет потеряна.
+Make sure that the local PostgreSQL is already running. Before a series Matrix checks that the dependencies and ports are available. If there is no dashboard on port `4317`, it warns that part of the telemetry will be lost.
 
-На Windows Matrix также проверяет приоритет процесса, обслуживающего порт Kafka. Если приоритет не `Normal` (например, Docker работает в режиме эффективности), **запуск прерывается с ошибкой**: под нагрузкой передача данных через этот порт почти останавливается. Отключите режим эффективности для этого процесса в Диспетчере задач и запустите Matrix снова. Если Windows не показывает приоритет процесса, Matrix только предупреждает об этом.
+On Windows Matrix also checks the priority of the process that serves the Kafka port. If the priority is not `Normal` (for example, Docker runs in efficiency mode), **the run is aborted with an error**: under load, data transfer through this port almost stops. Turn off efficiency mode for this process in Task Manager and start Matrix again. If Windows does not show the priority of the process, Matrix only warns about it.
 
-## Запуск
+## Running
 
-Справка со всеми доступными параметрами:
+Help with all the available parameters:
 
 ```powershell
-cd <корень репозитория>
+cd <repository root>
 dotnet run --project load\Matrix -c Release -- --help
 ```
 
-По умолчанию запускаются все шесть сценариев, каждый дважды по 120 секунд, с прогревом по 60 секунд после запуска Payments.Api:
+By default all six scenarios run, each twice for 120 seconds, with a 60-second warm-up after starting Payments.Api:
 
 ```powershell
 dotnet run --project load\Matrix -c Release
 ```
 
-Для более короткой проверки можно выбрать отдельные сценарии и один повтор:
+For a shorter check you can choose individual scenarios and one repeat:
 
 ```powershell
 dotnet run --project load\Matrix -c Release -- --runs 3,6 --repeats 1 --duration 60
 ```
 
-Ступени без горячего продавца с заданным темпом (этап 7) — вместо сценариев матрицы:
+Steps without a hot merchant at a given rate (stage 7), instead of the matrix scenarios:
 
 ```powershell
 dotnet run --project load\Matrix -c Release -- --fresh --rates 1000,1250,1500,1750,2000 --repeats 3
 ```
 
-Цена платежа отдельно по исходам:
+The price of a payment separately by outcome:
 
 ```powershell
 dotnet run --project load\Matrix -c Release -- --fresh --rates 1000 --outcomes mix,captured,declined,voided --repeats 3
 ```
 
-### Сколько это занимает
+### How long it takes
 
-Полная матрица по умолчанию (шесть сценариев по два повтора, 120 секунд нагрузки) занимает **около 49 минут**. На каждый повтор уходит время нагрузки, 30 секунд замера фона, три паузы по 12 секунд (PostgreSQL отдаёт счётчики коммитов с задержкой до 10 секунд) и ещё около 40 секунд на запуск и остановку k6, ожидание, пока стенд разберёт накопленное, и проверку `/invariants`; к этому добавляются прогрев и запуск сервисов в каждой из двух групп сценариев. Matrix выводит оценку в начале работы. В неё не входят сборка, очистка `--fresh` и ожидание очереди восстановления: платёж без ответа банка восстановление берёт не раньше чем через 30 секунд.
+The full default matrix (six scenarios with two repeats each, 120 seconds of load) takes **about 49 minutes**. Each repeat takes the load time, 30 seconds of background measurement, three pauses of 12 seconds (PostgreSQL reports its commit counters with a delay of up to 10 seconds) and about 40 seconds more for starting and stopping k6, waiting until the stand works through the backlog, and checking `/invariants`; the warm-up and the start of the services in each of the two scenario groups come on top. Matrix prints an estimate at the beginning. It does not include the build, the `--fresh` cleanup and waiting for the recovery queue: recovery picks up a payment without a bank answer no sooner than after 30 seconds.
 
-При первом запуске Matrix сама собирает Payments.Api и Ledger.Service в режиме Release, а с `--antifraud` ещё и Docker-образ антифрода, поэтому старт может занять заметно дольше.
+On the first run Matrix itself builds Payments.Api and Ledger.Service in the Release configuration, and with `--antifraud` also the Docker image of the antifraud, so the start may take noticeably longer.
 
-### Порядок выполнения
+### Order of execution
 
-Сначала идут сценарии с лимитером, затем Payments.Api перезапускается без лимитера и выполняются сценарии без него (сейчас это сценарий 6). С `--outcomes` своя группа у каждого исхода: эмулятор банка и Payments.Api перезапускаются с другими настройками и прогреваются заново. Внутри группы повторы обходят сценарии по кругу (1a, 2a, …, 1b, 2b, …), чтобы медленная минута ноутбука распределялась по сценариям, а не попадала в один из них.
+The scenarios with the limiter go first, then Payments.Api is restarted without the limiter and the scenarios without it run (currently this is scenario 6). With `--outcomes` each outcome has its own group: the bank emulator and Payments.Api are restarted with different settings and warmed up again. Within a group the repeats go around the scenarios in a circle (1a, 2a, …, 1b, 2b, …), so that a slow minute of the laptop is spread across the scenarios instead of falling on one of them.
 
-Перед каждым замером фона, в том числе после прогрева, и перед перезапуском стенда Matrix ждёт, пока опустеют очередь восстановления `pending_payments`, outbox и отставание Ledger: иначе восстановление платежей прошлой нагрузки попало бы в цену следующей.
+Before every background measurement, including the one after the warm-up, and before restarting the stand, Matrix waits until the recovery queue `pending_payments`, the outbox and the Ledger lag are empty: otherwise the recovery of the previous load's payments would end up in the price of the next one.
 
-Во время серии не пользуйтесь ноутбуком и закройте браузер, чаты и Диспетчер задач: генератор, база и сервисы делят с ними один процессор.
+During a series do not use the laptop, and close the browser, chats and Task Manager: the generator, the database and the services share one processor with them.
 
-### Недействительные повторы
+### Invalid repeats
 
-Повтор недействителен, если:
+A repeat is invalid if:
 
-- очередь `pending_payments` не опустела за 5 минут после нагрузки;
-- в прогоне одного исхода (`--outcomes captured`, `declined` или `voided`) нужным исходом закончилось меньше 99 % **созданных** платежей или хотя бы один остался без итогового статуса;
-- посторонние процессы (всё, что не относится к стенду: браузер, антивирус, сама Windows) заняли за окно нагрузки в среднем больше порога: 0,7 логического процессора или значение `--max-foreign-cores`. Порог подобран на ноутбуке с 8 логическими процессорами, где в спокойных сериях они занимали 0,2–0,6; для другой машины его нужно подобрать заново. Порог серии записан в отчёте, а причина называет три самых прожорливых процесса.
+- the `pending_payments` queue did not empty within 5 minutes after the load;
+- in a run of a single outcome (`--outcomes captured`, `declined` or `voided`) less than 99% of the payments **created** ended with the required outcome, or at least one was left without a final status;
+- foreign processes (everything that does not belong to the stand: the browser, the antivirus, Windows itself) took on average more than the threshold over the load window: 0.7 of a logical processor or the value of `--max-foreign-cores`. The threshold was chosen on a laptop with 8 logical processors, where they took 0.2–0.6 in calm series; for another machine it has to be chosen again. The threshold of the series is written in the report, and the reason names the three greediest processes.
 
-Такой повтор остаётся в отчёте с причиной и своими цифрами, но не входит ни в медианы, ни в проверку цены исходов; рядом с названием прогона видно, сколько повторов в медиане. Серия продолжается, когда очередь опустеет: Matrix ждёт её ещё до 15 минут, а потом **останавливает серию** с ошибкой и кодом `1`. Готовые повторы остаются в отчёте. Если в очереди только платежи на ручном разборе (`manual_review`), серия останавливается сразу: восстановление их больше не берёт, и ждать нечего.
+Such a repeat stays in the report with its reason and its numbers, but is not included in the medians or in the check of the outcome prices; next to the name of the run you can see how many repeats are in the median. The series continues when the queue empties: Matrix waits for it for up to 15 more minutes and then **stops the series** with an error and the code `1`. The finished repeats stay in the report. If only payments in manual review (`manual_review`) are left in the queue, the series stops at once: recovery no longer picks them up, and there is nothing to wait for.
 
-### Остановка и коды возврата
+### Stopping and exit codes
 
-Первое нажатие Ctrl+C останавливает работу и запускает штатное завершение процессов стенда; повторное может прервать его. Выполненные повторы остаются в отчёте.
+The first Ctrl+C stops the work and starts a regular shutdown of the stand's processes; a second one may interrupt it. The completed repeats stay in the report.
 
-| Код | Значение |
+| Code | Value |
 |---|---|
-| `0` | серия выполнена |
-| `1` | ошибка: неверные параметры, не пройдена предварительная проверка, сбой стенда, очередь восстановления не опустела |
-| `130` | остановка по Ctrl+C |
+| `0` | the series was completed |
+| `1` | error: wrong parameters, the preflight check failed, the stand crashed, or the recovery queue did not empty |
+| `130` | stopped with Ctrl+C |
 
-## Сценарии матрицы
+## Matrix scenarios
 
-| № | Целевая нагрузка | Доля горячего продавца | Лимитер |
+| No. | Target load | Share of the hot merchant | Limiter |
 |---|---:|---:|---|
-| 1 | 1000 запросов/с | 0 % | включён |
-| 2 | 1000 запросов/с | 50 % | включён |
-| 3 | 1000 запросов/с | 90 % | включён |
-| 4 | 1500 запросов/с | 0 % | включён |
-| 5 | 1500 запросов/с | 90 % | включён |
-| 6 | 1500 запросов/с | 90 % | выключен |
+| 1 | 1000 requests/s | 0% | on |
+| 2 | 1000 requests/s | 50% | on |
+| 3 | 1000 requests/s | 90% | on |
+| 4 | 1500 requests/s | 0% | on |
+| 5 | 1500 requests/s | 90% | on |
+| 6 | 1500 requests/s | 90% | off |
 
-Это **заданная**, а не обязательно достигнутая скорость. k6 может пропускать итерации, если стенду или генератору не хватает ресурсов; проверяйте `dropped_iterations`, ошибки и фактические результаты. Повторы внутри группы обходят сценарии по кругу, чтобы влияние временной нагрузки на ноутбук распределялось между ними.
+This is the **requested** rate, not necessarily the achieved one. k6 may drop iterations if the stand or the generator lacks resources; check `dropped_iterations`, the errors and the actual results. The repeats within a group go around the scenarios in a circle, so that the influence of a temporary load on the laptop is spread between them.
 
-## Основные параметры
+## Main parameters
 
-| Параметр | Назначение |
+| Parameter | Purpose |
 |---|---|
-| `--runs 3,6` | Выбрать сценарии по номерам; без параметра выполняются все шесть. |
-| `--repeats N` | Количество повторов каждого сценария; по умолчанию `2`. |
-| `--duration S` | Длительность нагрузки в секундах; по умолчанию `120`, минимум `10`. |
-| `--warmup S` | Длительность прогрева после старта; по умолчанию `60`, `0` отключает прогрев. |
-| `--rates 1000,1250` | Ступени без горячего продавца с лимитером, с заданным темпом (от `10`), вместо сценариев; не сочетается с `--runs` и `--rate`. |
-| `--outcomes mix,captured,declined,voided` | Чем заканчиваются платежи прогона: `mix` — как на обычном стенде (по умолчанию), остальные — все платежи одним исходом. Каждый прогон повторяется для каждого исхода. `captured`, `declined` и `voided` не сочетаются с `--antifraud` и `--bank-fails-hot`. |
-| `--background S` | Сколько секунд перед каждым повтором снимается фон; по умолчанию `30`, минимум `10`. |
-| `--rate N` | Задать другую скорость для сценария 3; требует `--runs 3`. Прогрев при этом идёт со скоростью не выше 1000 запросов/с. |
-| `--instances N` | Количество экземпляров Payments.Api; по умолчанию `1`. |
-| `--ledgers N` | Количество экземпляров Ledger.Service; по умолчанию `1`. |
-| `--ledger-batch N` | Максимальный размер пачки Ledger; `1` записывает платежи по одному. Без параметра используется настройка сервиса. |
-| `--max-foreign-cores C` | Сколько логических процессоров могут занять посторонние процессы, прежде чем повтор станет недействительным; число больше нуля с точкой, по умолчанию `0.7`. Меняйте порог до серии, а не по её результату. |
-| `--reset-on-close on\|off` | `on` — Npgsql сбрасывает соединение командой `DISCARD ALL`, когда его снова берут из пула; `off` — не сбрасывает (`No Reset On Close=true`). Без параметра — как в `appsettings.json`. Нужен, чтобы повторить опыт этапа 7. |
-| `--insert-batching on\|off` | `on` — Payments.Api пишет платежи, пришедшие за окно в 2 мс, одним `INSERT`; `off` — каждый своим. Без параметра — как в `appsettings.json`. |
-| `--transition-batching on\|off` | `on` — Payments.Api пишет переходы в `authorized` и в `captured` пачками, одна команда на пачку; `off` — каждый переход своей. Без параметра — как в `appsettings.json`. |
-| `--async-authorized on\|off` | `on` — переход в `authorized` не ждёт записи на диск (`synchronous_commit = off` на одну команду); `off` — ждёт, как остальные. Без параметра — как в `appsettings.json`. |
-| `--relay-pause MS` | Сколько миллисекунд relay ждёт после каждой отправленной пачки (`Outbox:BusyDelayMs`): пачки для Kafka крупнее, а платежи попадают в журнал позже, самое большее на паузу. `0` — без пауз. Без параметра — как в `appsettings.json`. |
-| `--redis-pause S` | Приостановить команды Redis на заданное число секунд в середине каждого повтора; пауза должна быть короче нагрузки. Подробности — в разделе об очистке. |
-| `--hot-quota N` | Установить горячему продавцу отдельную квоту в запросах в секунду; всплеск — `2N`. |
-| `--bank-fails-hot` | Эмулятор банка отвечает ошибкой на авторизацию горячего продавца. |
-| `--antifraud` | Подключить настоящий сервис антифрода в контейнере. Без параметра используется заглушка, разрешающая платежи. |
-| `--antifraud-workers N` | Количество процессов антифрода; по умолчанию `4`, требует `--antifraud`. |
-| `--antifraud-velocity N` | Лимит проверок на продавца в минуту; по умолчанию `300`, требует антифрод. **Подходит не для всех сценариев**, см. ниже. |
-| `--antifraud-grpc` | Включить антифрод и обращаться к нему по gRPC вместо HTTP. |
-| `--grpc-channels N` | Количество gRPC-каналов от `1` до `32`; значение больше одного требует `--antifraud-grpc`. |
-| `--grpc-trace` | Включить трассировку gRPC; требует `--antifraud-grpc`. |
-| `--stale-index on\|off` | Создать или удалить экспериментальный частичный индекс поиска зависших платежей. Меняет схему локальной базы. |
+| `--runs 3,6` | Choose scenarios by number; without the parameter all six run. |
+| `--repeats N` | The number of repeats of each scenario; `2` by default. |
+| `--duration S` | The duration of the load in seconds; `120` by default, at least `10`. |
+| `--warmup S` | The duration of the warm-up after the start; `60` by default, `0` turns the warm-up off. |
+| `--rates 1000,1250` | Steps without a hot merchant, with the limiter, at the given rate (from `10`), instead of the scenarios; cannot be combined with `--runs` and `--rate`. |
+| `--outcomes mix,captured,declined,voided` | How the payments of the run end: `mix` as on the ordinary stand (the default), the others mean all payments with a single outcome. Each run is repeated for each outcome. `captured`, `declined` and `voided` cannot be combined with `--antifraud` and `--bank-fails-hot`. |
+| `--background S` | How many seconds of background are recorded before each repeat; `30` by default, at least `10`. |
+| `--rate N` | Set another rate for scenario 3; requires `--runs 3`. The warm-up then runs at no more than 1000 requests/s. |
+| `--instances N` | The number of Payments.Api instances; `1` by default. |
+| `--ledgers N` | The number of Ledger.Service instances; `1` by default. |
+| `--ledger-batch N` | The maximum size of a Ledger batch; `1` writes payments one by one. Without the parameter the service's setting is used. |
+| `--max-foreign-cores C` | How many logical processors foreign processes may take before a repeat becomes invalid; a number above zero with a decimal point, `0.7` by default. Change the threshold before a series, not according to its result. |
+| `--reset-on-close on\|off` | `on`: Npgsql resets the connection with `DISCARD ALL` when it is taken from the pool again; `off`: it does not (`No Reset On Close=true`). Without the parameter, as in `appsettings.json`. Needed to repeat the stage 7 experiment. |
+| `--insert-batching on\|off` | `on`: Payments.Api writes the payments that arrived within a 2 ms window with one `INSERT`; `off`: each with its own. Without the parameter, as in `appsettings.json`. |
+| `--transition-batching on\|off` | `on`: Payments.Api writes the transitions to `authorized` and to `captured` in batches, one command per batch; `off`: each transition with its own. Without the parameter, as in `appsettings.json`. |
+| `--async-authorized on\|off` | `on`: the transition to `authorized` does not wait for the write to disk (`synchronous_commit = off` for one command); `off`: it waits like the others. Without the parameter, as in `appsettings.json`. |
+| `--relay-pause MS` | How many milliseconds the relay waits after each batch it has sent (`Outbox:BusyDelayMs`): the batches for Kafka are larger, and payments reach the journal later, by the length of the pause at most. `0` means no pauses. Without the parameter, as in `appsettings.json`. |
+| `--redis-pause S` | Pause Redis commands for the given number of seconds in the middle of each repeat; the pause must be shorter than the load. The details are in the section on cleanup. |
+| `--hot-quota N` | Give the hot merchant a separate quota in requests per second; the burst is `2N`. |
+| `--bank-fails-hot` | The bank emulator answers authorizations of the hot merchant with an error. |
+| `--antifraud` | Connect the real antifraud service in a container. Without the parameter a stub that allows payments is used. |
+| `--antifraud-workers N` | The number of antifraud processes; `4` by default, requires `--antifraud`. |
+| `--antifraud-velocity N` | The limit of checks per merchant per minute; `300` by default, requires the antifraud. **Not suitable for every scenario**, see below. |
+| `--antifraud-grpc` | Turn the antifraud on and call it over gRPC instead of HTTP. |
+| `--grpc-channels N` | The number of gRPC channels from `1` to `32`; a value above one requires `--antifraud-grpc`. |
+| `--grpc-trace` | Turn on gRPC tracing; requires `--antifraud-grpc`. |
+| `--stale-index on\|off` | Create or drop the experimental partial index for finding stuck payments. Changes the schema of the local database. |
 
-### Лимит антифрода и выбор сценариев
+### The antifraud limit and the choice of scenarios
 
-Антифрод ограничивает число проверок на продавца в минуту. Matrix заранее отклоняет запуск, если лимит не выше нагрузки на одного из остальных (не горячих) продавцов: иначе антифрод отклонял бы большинство их платежей, и серия измеряла бы отмены, а не саму проверку. Нагрузка на одного обычного продавца при 50 продавцах (49 обычных и один горячий):
+The antifraud limits the number of checks per merchant per minute. Matrix rejects a run in advance if the limit is not above the load on one of the other (not hot) merchants: otherwise the antifraud would refuse most of their payments, and the series would measure cancellations rather than the check itself. The load on one ordinary merchant with 50 merchants (49 ordinary and one hot):
 
-| Сценарий | Платежей в минуту на продавца | Подходит ли `300` по умолчанию |
+| Scenario | Payments per minute per merchant | Is the default `300` suitable |
 |---|---:|---|
-| 1 | ≈ 1224 | нет, запуск завершится ошибкой |
-| 2 | ≈ 612 | нет, запуск завершится ошибкой |
-| 3 | ≈ 122 | да |
-| 4 | ≈ 1837 | нет, запуск завершится ошибкой |
-| 5 | ≈ 184 | да |
-| 6 | ≈ 184 | да |
+| 1 | ≈ 1224 | no, the run ends with an error |
+| 2 | ≈ 612 | no, the run ends with an error |
+| 3 | ≈ 122 | yes |
+| 4 | ≈ 1837 | no, the run ends with an error |
+| 5 | ≈ 184 | yes |
+| 6 | ≈ 184 | yes |
 
-Поэтому с `--antifraud` для сценариев 1, 2 и 4 нужно передать `--antifraud-velocity` со значением выше указанного; например, для сценариев 1 и 4 в справке используется `1000000`. Если вы меняете скорость через `--rate`, нагрузка пересчитывается: `rate × (1 − доля горячего продавца) / 49 × 60`. Горячий продавец без своей квоты подчиняется тому же лимиту: платежи сверх него антифрод отклоняет, и они отменяются.
+So with `--antifraud`, scenarios 1, 2 and 4 need `--antifraud-velocity` with a value above the one shown; for example, the help uses `1000000` for scenarios 1 and 4. If you change the rate with `--rate`, the load is recalculated: `rate × (1 − share of the hot merchant) / 49 × 60`. A hot merchant without its own quota is subject to the same limit: the antifraud refuses the payments above it, and they are cancelled.
 
-Пример для сценариев 1 и 4:
+An example for scenarios 1 and 4:
 
 ```powershell
 dotnet run --project load\Matrix -c Release -- --fresh --runs 1,4 --repeats 3 --antifraud --antifraud-velocity 1000000
 ```
 
-## Цена платежа
+## The price of a payment
 
-Для каждого повтора Matrix считает, сколько процессорного времени PostgreSQL, Payments.Api, Ledger, k6, Docker и всего стенда и сколько коммитов пришлось на один платёж, дошедший до итогового статуса (`captured`, `declined`, `voided`) по базе `payments`. Ответ 202 итогом не считается.
+For every repeat Matrix calculates how much processor time of PostgreSQL, Payments.Api, the Ledger, k6, Docker and the whole stand, and how many commits, went into one payment that reached a final status (`captured`, `declined`, `voided`) according to the `payments` database. A 202 response does not count as an outcome.
 
-- **Окно** — от старта k6 до момента, когда outbox, lag и очередь восстановления пусты: работа relay, Ledger и восстановления входит в цену.
-- **Фон** снимается перед каждым повтором на стенде без нагрузки, теми же замерами раз в секунду, и вычитается: расход за секунду, умноженный на длину окна. Фон каждого повтора есть в отчёте: всплеск (например, autovacuum после прошлого повтора) виден и искажает цену.
-- **Docker** — `vmmemWSL` и процессы Docker Desktop: Kafka, Redis и остальные контейнеры. Снаружи их не различить.
-- **Весь стенд** — все его процессы вместе: те же столбцы, эмулятор банка и сама матрица, без посторонних. По этой цифре видно, подешевел ли платёж: сэкономленное одним процессом может забрать другой. Так было с записью переходов пачками: PostgreSQL и Payments.Api стали тратить на 17 % меньше, а весь стенд — столько же.
-- **Коммиты** — рост `xact_commit`. Payments.Api работает с `No Reset On Close=true`, поэтому одна команда даёт один коммит: проведённый платёж — три, отклонённый — два, плюс доля relay. С групповой вставкой вместо целого коммита вставки у платежа доля в коммите пачки, с записью переходов пачками — и вместо коммитов переходов. С `--reset-on-close on`, как до 24.12.2026, коммитов вдвое больше: Npgsql при каждом взятии соединения из пула шлёт `DISCARD ALL`, и PostgreSQL считает его отдельной транзакцией.
-- **Записей WAL** — сколько раз PostgreSQL записал журнал на диск (`wal_write` в `pg_stat_wal`), на весь сервер. Коммит, который не ждёт диска, в «Коммитах» остаётся, а запись экономит. Счётчик сбросов `wal_sync` здесь не подошёл бы: на Windows PostgreSQL по умолчанию пишет журнал в режиме `open_datasync`, где диска ждёт сама запись, и `wal_sync` всегда ноль. С PostgreSQL 18 `wal_write` в `pg_stat_wal` нет, и в столбце прочерк.
-- **Платежей в одном INSERT** — сколько строк записала одна команда, среднее и p95. Считается по базе: `created_at` — начало транзакции, у платежей одной команды он одинаковый. Команды, не записавшие ни одной строки, не видны, а две команды, начатые в одну микросекунду, считаются одной (на 1000 в секунду — около 0,1 %). Без групповой вставки это 1,0.
-- **Платежей в одной записи captured** — то же для перехода в `captured`, среди платежей, созданных за повтор: у переведённых одной командой одинаковый `updated_at`. Для `authorized` такой цифры нет: следующий переход пишет своё время поверх. Без записи переходов пачками это 1,0.
-- **Задержка журнала** (в медианах и в таблице повторов) — время от перехода платежа в `captured` до его проводок, p50 и p99: outbox, relay с его паузой, Kafka и пачка Ledger. Считается по `payments.updated_at` и `postings.created_at`: обе базы на одном сервере, и часы у них одни. Платежи, которых в журнале нет, в расчёт не входят, их видно по lag.
-- **По исходам** цена измеряется отдельными прогонами (`--outcomes`). В смешанном прогоне процессорное время принадлежит процессам, а не платежам, и разделить его между `captured` и `declined` нельзя. `captured` — банк ничего не отклоняет, `declined` — отклоняет всё, `voided` — одобряет всё, а `FakeAntifraud` всё запрещает. Если в серии есть и `mix`, отчёт сверяет: цена смеси по долям исходов против измеренной.
-- **Ограничение:** группы исходов идут одна за другой, а не по кругу, поэтому медленные минуты ноутбука могут достаться одному исходу. Разницу меньше разброса повторов выводом не считать.
-- Процессорное время читается только на Windows, права администратора не нужны. Процессы различаются только по имени, и у этого есть цена:
-  - все `postgres.exe` считаются базой стенда. Другой экземпляр PostgreSQL не попадёт в посторонние процессы, а его нагрузка, если она выросла после замера фона, завысит цену платежа;
-  - `vmmemWSL` — это вся виртуальная машина WSL. Приложения внутри неё и лишние контейнеры Docker считаются частью стенда, и порог посторонних процессов их не ловит.
+- **The window** runs from the start of k6 until the outbox, the lag and the recovery queue are empty: the work of the relay, the Ledger and recovery is part of the price.
+- **The background** is recorded before every repeat on a stand without load, with the same measurements once a second, and subtracted: the consumption per second multiplied by the length of the window. The background of every repeat is in the report: a spike (for example, autovacuum after the previous repeat) is visible and distorts the price.
+- **Docker** is `vmmemWSL` and the Docker Desktop processes: Kafka, Redis and the other containers. They cannot be told apart from outside.
+- **The whole stand** is all its processes together: the same columns, the bank emulator and Matrix itself, without foreign processes. This number shows whether a payment became cheaper: what one process saved may have been taken by another. That was the case with writing transitions in batches: PostgreSQL and Payments.Api began to spend 17% less, while the whole stand spent the same.
+- **Commits** are the growth of `xact_commit`. Payments.Api works with `No Reset On Close=true`, so one command gives one commit: a captured payment has three, a declined one two, plus a share of the relay. With the batched insert a payment has a share in the batch commit instead of a whole insert commit, and with transitions written in batches, also instead of the transition commits. With `--reset-on-close on`, as before 24 Dec 2026, there are twice as many commits: Npgsql sends `DISCARD ALL` every time a connection is taken from the pool, and PostgreSQL counts it as a separate transaction.
+- **WAL writes** show how many times PostgreSQL wrote the log to disk (`wal_write` in `pg_stat_wal`), for the whole server. A commit that does not wait for the disk stays in "Commits" but saves a write. The flush counter `wal_sync` would not do here: on Windows PostgreSQL writes the log in the `open_datasync` mode by default, where the write itself waits for the disk, and `wal_sync` is always zero. Since PostgreSQL 18 there is no `wal_write` in `pg_stat_wal`, and the column shows a dash.
+- **Payments per INSERT** shows how many rows one command wrote, the average and p95. It is calculated from the database: `created_at` is the start of the transaction, and it is the same for the payments of one command. Commands that wrote no rows are not visible, and two commands started in the same microsecond count as one (about 0.1% at 1000 per second). Without the batched insert this is 1.0.
+- **Payments per captured write** is the same for the transition to `captured`, among the payments created during the repeat: those moved by one command have the same `updated_at`. There is no such number for `authorized`: the next transition writes its own time over it. Without transitions written in batches this is 1.0.
+- **Journal delay** (in the medians and in the table of repeats) is the time from a payment's transition to `captured` until its postings, p50 and p99: the outbox, the relay with its pause, Kafka and the Ledger batch. It is calculated from `payments.updated_at` and `postings.created_at`: both databases are on one server and share one clock. Payments that are not in the journal are not included; they are visible in the lag.
+- **By outcome**, the price is measured in separate runs (`--outcomes`). In a mixed run the processor time belongs to processes, not to payments, and it cannot be divided between `captured` and `declined`. `captured` means the bank declines nothing, `declined` means it declines everything, and `voided` means it approves everything while `FakeAntifraud` refuses everything. If the series also has `mix`, the report compares the price of the mix calculated from the outcome shares with the measured one.
+- **Limitation:** the outcome groups go one after another, not in a circle, so slow minutes of the laptop may fall on one outcome. A difference smaller than the spread of the repeats should not be treated as a conclusion.
+- Processor time is read only on Windows; administrator rights are not needed. Processes are told apart only by name, and this has a cost:
+  - all `postgres.exe` processes are counted as the stand's database. Another PostgreSQL instance will not be counted as a foreign process, and its load, if it grew after the background measurement, will inflate the price of a payment;
+  - `vmmemWSL` is the whole WSL virtual machine. Applications inside it and extra Docker containers are counted as part of the stand, and the foreign process threshold does not catch them.
 
-  Перед серией остановите другой PostgreSQL, приложения в WSL и ненужные контейнеры. Список работавших контейнеров есть в отчёте.
+  Before a series, stop any other PostgreSQL, applications in WSL and unneeded containers. The list of running containers is in the report.
 
-## Очистка и предварительное заполнение
+## Cleanup and prefilling
 
-**`--fresh` удаляет данные.** Перед стартом Matrix удаляет группу потребителей Ledger и топики Kafka `payments.captured` и `payments.finalized`, затем очищает таблицы баз `payments` и `ledger`. Используйте параметр только на отдельном учебном стенде, данные которого можно удалить. Если очистка прервётся, её отдельные шаги могут уже успеть выполниться.
+**`--fresh` deletes data.** Before the start Matrix deletes the Ledger consumer group and the Kafka topics `payments.captured` and `payments.finalized`, and then clears the tables of the `payments` and `ledger` databases. Use the parameter only on a separate learning stand whose data may be deleted. If the cleanup is interrupted, some of its steps may already have been carried out.
 
-`--prefill N` предварительно создаёт `N` проведённых платежей суточной давности и требует `--fresh`. Большие значения занимают место и увеличивают время подготовки. Вместе с `--stale-index` этот режим предназначен для экспериментов с поиском зависших платежей на большой таблице; он меняет данные и схему локального стенда.
+`--prefill N` creates `N` captured payments one day old in advance and requires `--fresh`. Large values take up space and lengthen the preparation. Together with `--stale-index` this mode is intended for experiments with finding stuck payments in a large table; it changes the data and the schema of the local stand.
 
-При `--antifraud` Matrix перед повторами очищает базу Redis с номером `1`, используемую антифродом, и управляет контейнером с именем `highload-antifraud-matrix`, включая удаление оставшегося контейнера с таким именем.
+With `--antifraud`, before the repeats Matrix clears Redis database number `1`, which the antifraud uses, and manages the container named `highload-antifraud-matrix`, including deleting a leftover container with this name.
 
-`--redis-pause` выполняет `CLIENT PAUSE` на **общем** Redis из Docker Compose: на указанное время ждут ответа все клиенты этого Redis, а не только Payments.Api. Не запускайте этот режим, если тот же Redis используют другие процессы. Антифрод тоже работает с этим Redis (база `1`), поэтому пауза затрагивает и его.
+`--redis-pause` runs `CLIENT PAUSE` on the **shared** Redis from Docker Compose: for the given time all clients of this Redis wait for a response, not only Payments.Api. Do not use this mode if other processes use the same Redis. The antifraud also works with this Redis (database `1`), so the pause affects it too.
 
-Все эти режимы следует использовать только на отдельном учебном стенде.
+All these modes should be used only on a separate learning stand.
 
-## Результаты
+## Results
 
-Для каждого запуска создаётся каталог `load/reports/matrix-<дата-время>/`. В `table.md` находятся сводка и результаты повторов; отчёт обновляется по мере завершения повторов. Каталог `load/reports/` исключён из Git, поэтому результаты для публикации нужно отдельно отобрать и описать в документации.
+Each run creates the directory `load/reports/matrix-<date-time>/`. `table.md` contains the summary and the results of the repeats; the report is updated as the repeats finish. The `load/reports/` directory is excluded from Git, so results meant for publication have to be selected and described in the documentation separately.
 
-В каталоге также сохраняются (где `<метка>` — сценарий и повтор, например `3a`, для ступени — `1250a`, для исхода — `1000-declined-a`):
+The directory also holds the following (where `<label>` is the scenario and repeat, for example `3a`; for a step, `1250a`; for an outcome, `1000-declined-a`):
 
-- `run-<метка>.json` и `run-<метка>.txt` — итоги и журнал k6;
-- `run-<метка>.html` — экспорт дашборда k6;
-- `run-<метка>-backlog.csv` — отставание outbox и Ledger по секундам;
-- `run-<метка>-cpu.csv` — все процессы ноутбука: сколько логических процессоров каждый занимал в фоне и в окне нагрузки;
-- `run-<метка>-summary.json` — сводка повтора, только с `--antifraud`;
-- `run-<метка>-invariants.json` — ответ `/invariants` Ledger;
-- журналы процессов стенда: эмулятора банка, Payments.Api, Ledger.Service, а с `--antifraud` — антифрода и сборки его образа.
+- `run-<label>.json` and `run-<label>.txt`: the k6 results and log;
+- `run-<label>.html`: the export of the k6 dashboard;
+- `run-<label>-backlog.csv`: the outbox and Ledger lag by second;
+- `run-<label>-cpu.csv`: all processes of the laptop: how many logical processors each took in the background and in the load window;
+- `run-<label>-summary.json`: the summary of the repeat, only with `--antifraud`;
+- `run-<label>-invariants.json`: the response of the Ledger's `/invariants`;
+- the logs of the stand's processes: the bank emulator, Payments.Api, Ledger.Service, and with `--antifraud` also the antifraud and the build of its image.
 
-В отчёт записываются также конфигурация стенда (процессор, память, настройки PostgreSQL, пул соединений, работающие контейнеры, прогрев), коммит, версия k6, приоритет процесса Docker и признак незакоммиченных изменений. Для воспроизводимых замеров держите репозиторий в чистом состоянии, иначе результат нельзя будет однозначно связать с версией кода.
+The report also records the configuration of the stand (processor, memory, PostgreSQL settings, connection pool, running containers, warm-up), the commit, the k6 version, the priority of the Docker process and a mark of uncommitted changes. For reproducible measurements keep the repository clean, otherwise the result cannot be tied unambiguously to a version of the code.
 
-В ходе серии Matrix проверяет пустые очередь восстановления и outbox и отсутствие отставания Ledger перед прогоном, а после — `/invariants`. Просматривайте также ошибки сервисов и количество пропущенных итераций: один успешный запуск не доказывает, что платформа удерживает заданную скорость на другой машине или при другой конфигурации.
+During a series Matrix checks that the recovery queue and the outbox are empty and that the Ledger has no lag before a run, and `/invariants` after it. Also look through the service errors and the number of dropped iterations: one successful run does not prove that the platform sustains the given rate on another machine or in another configuration.
 
-## Тесты
+## Tests
 
-Вычитание фона, цена платежа, разбор параметров и правила недействительных повторов проверяют тесты [`tests/Matrix.Tests`](../../tests/Matrix.Tests). Стенд и Docker им не нужны:
+Background subtraction, the price of a payment, parameter parsing and the rules for invalid repeats are covered by the tests in [`tests/Matrix.Tests`](../../tests/Matrix.Tests). They need neither the stand nor Docker:
 
 ```powershell
 dotnet test --project tests\Matrix.Tests\Matrix.Tests.csproj

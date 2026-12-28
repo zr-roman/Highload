@@ -1,53 +1,55 @@
-# Этап 1: Payments.Api и Ledger.Service
+# Stage 1: Payments.Api and Ledger.Service
 
-**Статус: готово.** [Все этапы](../README.md#этапы).
+**English** | [Русский](stage-1.ru.md)
 
-## Что работает
+**Status: done.** [All stages](../README.md#stages).
 
-- **Payments.Api (C#).** Приём платежа с ключом идемпотентности, решение банка (на этапе 1 — заглушка внутри процесса, на этапе 2 — [эмулятор на Go](../src/bank-emulator) по HTTP), transactional outbox, восстановление платежей, по которым банк не ответил, лимит запросов на продавца в Redis с локальным запасным лимитом на время сбоя Redis.
-- **Ledger.Service (C#).** Консьюмер Kafka, двойная запись пачками, балансы продавцов, проверка инвариантов.
-- **Инфраструктура.** Kafka и дашборд телеметрии — в Docker; PostgreSQL и сервисы — нативно.
-- **Нагрузка.** Сценарий k6 с открытой моделью.
+## What works
+
+- **Payments.Api (C#).** Payment intake with an idempotency key, the bank's decision (at stage 1 an in-process stub, at stage 2 an [emulator in Go](../src/bank-emulator) over HTTP), a transactional outbox, recovery of payments the bank did not answer for, a per-merchant request limit in Redis with a local fallback limit while Redis is failing.
+- **Ledger.Service (C#).** A Kafka consumer, batched double-entry bookkeeping, merchant balances, invariant checks.
+- **Infrastructure.** Kafka and the telemetry dashboard run in Docker; PostgreSQL and the services run natively.
+- **Load.** A k6 scenario with an open model.
 
 ```
                 POST /payments + Idempotency-Key
-   k6 / клиент ─────────────────────► Payments.Api ───► эмулятор банка на Go (HTTP)
-                                          │  1. INSERT платежа в статусе 'created'
-                                          │  2. вызов банка — без открытой транзакции
-                                          │  3. UPDATE 'captured' + INSERT в outbox — одной SQL-командой
+   k6 / client ─────────────────────► Payments.Api ───► bank emulator in Go (HTTP)
+                                          │  1. INSERT of the payment in status 'created'
+                                          │  2. bank call, with no open transaction
+                                          │  3. UPDATE 'captured' + INSERT into the outbox, one SQL command
                                           ▼
-                                     БД payments ──► OutboxRelay ──► Kafka: payments.captured
-                                                                     8 партиций, ключ = merchantId,
-                                                                     у крупного продавца — с солью
+                                     payments DB ──► OutboxRelay ──► Kafka: payments.captured
+                                                                     8 partitions, key = merchantId,
+                                                                     salted for a large merchant
                                                                           │
                                                                           ▼
-                                                     Ledger.Service: пачка на партицию, один писатель,
-                                                     одна SQL-команда: дедупликация, 3 проводки
-                                                     на платёж, один upsert на счёт
+                                                     Ledger.Service: a batch per partition, one writer,
+                                                     one SQL command: deduplication, 3 postings
+                                                     per payment, one upsert per account
                                                                           │
                                                                           ▼
-                                                                      БД ledger
+                                                                      ledger DB
 ```
 
-## Результаты замеров
+## Measurement results
 
-Нагрузочное тестирование этапа 1 на ноутбуке — [load-testing.md](load-testing.md).
+Load testing of stage 1 on the laptop: [load-testing.md](load-testing.md).
 
-- Приём платежей держит 1500 в секунду с p99 = 48 мс; колено — между 1500 и 2000, потолок — около 2000 при загрузке процессора 94 %.
-- Вся система без отставания журнала держит около 1500 в секунду; выше outbox копит события и разбирает их после пика.
-- После перегрузки до 3000 в секунду сверка сошлась до единицы: 1 553 112 платежей в базе платежей и в журнале.
-- Асинхронная часть на стенде упиралась в проброс порта Docker Desktop, который Windows держала с приоритетом `Idle`.
+- Payment intake sustains 1500 per second with p99 = 48 ms; the knee is between 1500 and 2000, and the ceiling is about 2000 at 94% processor load.
+- The whole system, with no journal lag, sustains about 1500 per second; above that the outbox accumulates events and drains them after the peak.
+- After an overload of up to 3000 per second, the reconciliation matched to the last unit: 1,553,112 payments both in the payments database and in the journal.
+- The asynchronous part on the stand was limited by Docker Desktop's port forwarding, which Windows kept at `Idle` priority.
 
-## Исследование PostgreSQL, на котором стоит архитектура
+## The PostgreSQL study behind the architecture
 
-Пять экспериментов на этом же ноутбуке — [postgres-experiments.md](postgres-experiments.md). Сценарии pgbench лежат в [bench/](../bench).
+Five experiments on the same laptop: [postgres-experiments.md](postgres-experiments.md). The pgbench scenarios are in [bench/](../bench).
 
-1. Периодические провалы TPS вызывал autoanalyze большой таблицы: он держит снимок и мешает вакууму чистить горячие строки.
-2. Долгая транзакция, которая ничего не пишет, сняла 37–62 % пропускной способности записи.
-3. `idle_in_transaction_session_timeout` защищает от таких транзакций, но `ALTER DATABASE` не действует на уже открытые соединения.
-4. Одна горячая строка вдвое снижает пропускную способность, а лишние писатели только удлиняют очередь к ней.
-5. Пачки с одним писателем на партицию дали в 25–33 раза больше платежей в секунду на этапе записи в журнал.
+1. The periodic TPS drops were caused by autoanalyze of a large table: it holds a snapshot and prevents vacuum from cleaning the hot rows.
+2. A long transaction that writes nothing took away 37–62% of the write throughput.
+3. `idle_in_transaction_session_timeout` protects against such transactions, but `ALTER DATABASE` does not affect connections that are already open.
+4. One hot row halves the throughput, and extra writers only make the queue for it longer.
+5. Batches with one writer per partition gave 25–33 times more payments per second at the journal write step.
 
-## Дальше
+## Next
 
-Запуск — [running.md](running.md), тесты — [testing.md](testing.md), решения — [decisions.md](decisions.md).
+Running: [running.md](running.md), tests: [testing.md](testing.md), decisions: [decisions.md](decisions.md).

@@ -1,19 +1,21 @@
-# History.Service: история платежей, восстановление и сверка
+# History.Service: payment history, restore and reconciliation
 
-Этап 5: функциональный объём готов для учебного стенда, нагрузочные проверки открыты. Сервис читает `payments.captured` и `payments.finalized` своей группой `history` и пишет историю платежей в MongoDB. Запуск — [docs/running.md](running.md), шаг 5; что сделано и что измерено на этапе — [stage-5.md](stage-5.md).
+**English** | [Русский](history-service.ru.md)
+
+Stage 5: the functional scope is ready for the learning stand, the load checks are open. The service reads `payments.captured` and `payments.finalized` in its own `history` group and writes the payment history to MongoDB. How to run it: [docs/running.md](running.md), step 5; what was done and measured at this stage: [stage-5.md](stage-5.md).
 
 ## API
 
-История продавца доступна напрямую в History.Service через `GET /merchants/{merchantId}/payments`. Сервис хранит итоговые статусы `captured`, `declined` и `voided`. Фильтры `created` и `authorized` дают пустую страницу. Записи появляются после обработки события Kafka, поэтому недавно завершённый платёж может появиться с задержкой.
+A merchant's history is available directly from History.Service through `GET /merchants/{merchantId}/payments`. The service stores the final statuses `captured`, `declined` and `voided`. The `created` and `authorized` filters give an empty page. Records appear after a Kafka event has been processed, so a recently finished payment may appear with a delay.
 
-Параметры запроса — `from` (включительно), `to` (исключительно), `status`, `limit` от 1 до 100 (по умолчанию 50) и `cursor`. Результаты отсортированы по времени создания и ID от новых к старым. Для следующей страницы передайте `nextCursor` из предыдущего ответа с теми же фильтрами. Последняя страница содержит `nextCursor: null`.
+The query parameters are `from` (inclusive), `to` (exclusive), `status`, `limit` from 1 to 100 (50 by default) and `cursor`. The results are sorted by creation time and ID, newest first. For the next page, pass the `nextCursor` from the previous response with the same filters. The last page contains `nextCursor: null`.
 
 ```powershell
 Invoke-RestMethod 'http://localhost:5500/merchants/42/payments?status=captured&limit=2'
 Invoke-RestMethod 'http://localhost:5500/merchants/42/payments?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z&limit=2'
 ```
 
-Пример ответа:
+Example response:
 
 ```json
 {
@@ -24,21 +26,21 @@ Invoke-RestMethod 'http://localhost:5500/merchants/42/payments?from=2026-01-01T0
 }
 ```
 
-При неверных параметрах возвращается HTTP 400, при недоступности MongoDB — HTTP 503. Проверить сервис и его тесты можно командами `dotnet run --project src/History.Service` и `dotnet test --project tests/History.Service.Tests`. Для тестов нужен запущенный Docker.
+Invalid parameters return HTTP 400, and an unavailable MongoDB returns HTTP 503. The service and its tests can be checked with `dotnet run --project src/History.Service` and `dotnet test --project tests/History.Service.Tests`. The tests need a running Docker.
 
-## Восстановление истории (`--backfill`)
+## Restoring the history (`--backfill`)
 
-При потере данных MongoDB историю можно восстановить из PostgreSQL отдельным запуском History.Service с аргументом `--backfill`. Для локального запуска задайте переменные окружения `ConnectionStrings__Payments` и `ConnectionStrings__History`, затем выполните:
+If the MongoDB data is lost, the history can be restored from PostgreSQL by a separate run of History.Service with the `--backfill` argument. For a local run, set the environment variables `ConnectionStrings__Payments` and `ConnectionStrings__History`, then run:
 
 ```powershell
 dotnet run --project src/History.Service -- --backfill
 ```
 
-`History__Database` задаёт базу MongoDB, по умолчанию `history`. Команда читает итоговые платежи пакетами по 500 из согласованного снимка PostgreSQL и записывает документы по ID с upsert. Повторный запуск после ошибки безопасен и начинает чтение заново. Существующий потребитель Kafka может работать одновременно: для итогового платежа событие и строка PostgreSQL содержат одни и те же данные.
+`History__Database` sets the MongoDB database, `history` by default. The command reads final payments in batches of 500 from a consistent PostgreSQL snapshot and writes the documents by ID with an upsert. Running it again after an error is safe and starts reading from the beginning. The existing Kafka consumer can work at the same time: for a final payment, the event and the PostgreSQL row contain the same data.
 
-В снимок попадают платежи с итоговым статусом на момент его формирования. Платежи, которые завершатся позднее, обрабатывает потребитель Kafka. Если потребитель не работал дольше хранения событий, запустите его и повторите восстановление после завершения зависших платежей. На время восстановления PostgreSQL удерживает снимок транзакции, поэтому его длительность и нагрузку на базу следует учитывать для большого объёма.
+The snapshot includes payments that have a final status at the moment it is taken. Payments that finish later are handled by the Kafka consumer. If the consumer was down for longer than the event retention, start it and repeat the restore after the stuck payments have been finished. PostgreSQL holds the transaction snapshot for the duration of the restore, so its length and the load on the database have to be considered for a large volume.
 
-На Kubernetes-стенде сначала дождитесь публикации и выкатки образа History.Service с поддержкой `--backfill`. Затем создайте разовый Job с образом текущего Deployment. В PowerShell:
+On the Kubernetes stand, first wait until a History.Service image with `--backfill` support has been published and rolled out. Then create a one-off Job with the image of the current Deployment. In PowerShell:
 
 ```powershell
 $image = kubectl -n highload get deployment history-service -o jsonpath='{.spec.template.spec.containers[0].image}'
@@ -46,24 +48,24 @@ $job = kubectl set image --local -f deploy/history-backfill.yaml "history-backfi
 kubectl -n highload get job $job
 ```
 
-Переменная `$job` хранит имя созданного задания. Его состояние и журнал можно посмотреть командами:
+The `$job` variable holds the name of the created job. Its state and log can be viewed with:
 
 ```powershell
 kubectl -n highload describe job $job
 kubectl -n highload logs "job/$job"
 ```
 
-Job читает PostgreSQL через `pg-rw` с учётными данными из существующего Secret `pg-app` и пишет в MongoDB. Политики `history-backfill-egress` и `history-backfill-to-postgres` вместе с политикой MongoDB разрешают необходимые подключения. Если Job завершился ошибкой, проверьте его журнал и создайте новый после устранения причины. Завершённое задание (успешное или нет) вместе с Pod и журналом удаляется автоматически через 7 суток (`ttlSecondsAfterFinished`), поэтому результат читайте до этого срока.
+The Job reads PostgreSQL through `pg-rw` with the credentials from the existing Secret `pg-app` and writes to MongoDB. The policies `history-backfill-egress` and `history-backfill-to-postgres`, together with the MongoDB policy, allow the necessary connections. If the Job ended with an error, check its log and create a new one after removing the cause. A finished job (successful or not) is deleted automatically after 7 days together with its Pod and log (`ttlSecondsAfterFinished`), so read the result before then.
 
-## Сверка истории (`--verify`)
+## Reconciling the history (`--verify`)
 
-`--verify` сравнивает каждый итоговый платёж PostgreSQL с его документом в MongoDB в обе стороны и по полям (`merchantId`, `amount`, `fee`, `currency`, `status`, `createdAt`, `finalizedAt` с точностью до миллисекунды). Читает из одного снимка PostgreSQL, как backfill, и ничего не пишет. Строка без документа получает `History__VerifySettleSeconds` (по умолчанию 30) на то, чтобы консьюмер её дописал, и считается потерянной, только если документа нет и после ожидания. Документ без строки в снимке проверяется ещё раз вне снимка: платёж, ставший итоговым уже после его начала, не ошибка, а платёж, которого в PostgreSQL нет или который не итоговый, — «сирота». Код выхода 1 при потерянных, изменённых или лишних документах:
+`--verify` compares every final PostgreSQL payment with its MongoDB document, in both directions and field by field (`merchantId`, `amount`, `fee`, `currency`, `status`, `createdAt`, `finalizedAt`, to the millisecond). It reads from a single PostgreSQL snapshot, like the backfill, and writes nothing. A row without a document gets `History__VerifySettleSeconds` (30 by default) for the consumer to write it, and is considered lost only if there is still no document after the wait. A document without a row in the snapshot is checked once more outside the snapshot: a payment that became final after the snapshot began is not an error, while a payment that does not exist in PostgreSQL or is not final is an "orphan". The exit code is 1 if there are lost, altered or extra documents:
 
 ```powershell
 dotnet run --project src/History.Service -- --verify
 ```
 
-В кластере — после выкатки образа с поддержкой `--verify` — разовый Job с тем же образом, что у Deployment; он носит метку backfill-задания, поэтому действуют те же сетевые политики:
+In the cluster, after an image with `--verify` support has been rolled out, it is a one-off Job with the same image as the Deployment; it carries the label of the backfill job, so the same network policies apply:
 
 ```powershell
 $image = kubectl -n highload get deployment history-service -o jsonpath='{.spec.template.spec.containers[0].image}'
@@ -72,4 +74,4 @@ kubectl -n highload wait --for=condition=complete "job/$job" --timeout=900s
 kubectl -n highload logs "job/$job"
 ```
 
-Срок хранения такой же, как у backfill: через 7 суток после завершения Job, Pod и журнал удаляются. Расхождение — не задержка: документ пишется один раз целиком из события и не обновляется. Потерянные документы возвращает `--backfill`; изменённые и сирот сначала разбирают по логу (откуда взялся документ), и только потом чинят.
+The retention period is the same as for the backfill: the Job, the Pod and the log are deleted 7 days after completion. A discrepancy is not a delay: a document is written once, in full, from the event and is not updated. Lost documents are brought back by `--backfill`; altered ones and orphans are first investigated through the log (where the document came from) and only then fixed.

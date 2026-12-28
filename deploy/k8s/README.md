@@ -1,61 +1,63 @@
-# Стенд в Kubernetes (k3d)
+# The stand in Kubernetes (k3d)
 
-Пять сервисов, включая React-интерфейс, PostgreSQL, Kafka, Redis и дашборд телеметрии — в кластере k3d. PostgreSQL — три экземпляра под оператором CloudNativePG, с синхронной репликацией; как он переживает отказ ноды с основной базой — в [docs/postgres-failover.md](../../docs/postgres-failover.md).
+**English** | [Русский](README.ru.md)
 
-| Манифест | Что | Порт в кластере |
+Five services including the React UI, PostgreSQL, Kafka, Redis and a telemetry dashboard in a k3d cluster. PostgreSQL is three instances under the CloudNativePG operator with synchronous replication; how it survives the failure of the node with the primary is described in [docs/postgres-failover.md](../../docs/postgres-failover.md).
+
+| Manifest | What | Port in the cluster |
 |---|---|---|
-| `kafka.yaml` | Kafka 4.3.2 под оператором Strimzi: три узла (брокер и контроллер KRaft в каждом), по одному на ноду; топик `payments.captured` — 3 реплики, `min.insync.replicas` 2 | `kafka-kafka-bootstrap:9092` |
-| `redis.yaml` | Redis без персистентности | `redis:6379` |
-| `mongodb.yaml` | MongoDB 8 для истории, один экземпляр и том local-path на 5 GiB | `mongodb:27017` |
-| `dashboard.yaml` | Aspire dashboard: UI и приём OTLP | `dashboard:18888`, `dashboard:18889` |
-| `bank-emulator.yaml` | эмулятор банка (Go), одна реплика: решения в памяти | `bank-emulator:5300` |
-| `antifraud.yaml` | антифрод (Python) | `antifraud:8000` |
-| `frontend.yaml` | React-приложение, две реплики NGINX без root | `frontend:8080` |
-| `payments-api.yaml` | Payments.Api, от 2 до 4 реплик на разных нодах | `payments-api:8080` |
+| `kafka.yaml` | Kafka 4.3.2 under the Strimzi operator: three nodes (a broker and a KRaft controller in each), one per cluster node; the topic `payments.captured` has 3 replicas, `min.insync.replicas` 2 | `kafka-kafka-bootstrap:9092` |
+| `redis.yaml` | Redis without persistence | `redis:6379` |
+| `mongodb.yaml` | MongoDB 8 for the history, one instance and a local-path volume of 5 GiB | `mongodb:27017` |
+| `dashboard.yaml` | Aspire dashboard: UI and OTLP receiver | `dashboard:18888`, `dashboard:18889` |
+| `bank-emulator.yaml` | the bank emulator (Go), one replica: decisions in memory | `bank-emulator:5300` |
+| `antifraud.yaml` | the antifraud (Python) | `antifraud:8000` |
+| `frontend.yaml` | the React application, two NGINX replicas without root | `frontend:8080` |
+| `payments-api.yaml` | Payments.Api, from 2 to 4 replicas on different nodes | `payments-api:8080` |
 | `ledger-service.yaml` | Ledger.Service | `ledger-service:8080` |
-| `history-service.yaml` | History.Service: события Kafka и список итоговых платежей из MongoDB | `history-service:8080` |
-| `history-ingress.yaml` | список платежей из PostgreSQL и MongoDB через Traefik | `/merchants/...`, `/history/merchants/...` |
-| `ingress.yaml` | `/` — React; `/payments`, `/balances`, `/invariants` — API через Traefik | `localhost:8080` снаружи |
-| `traefik.yaml` | Traefik: таймаут подключения 1 с вместо 30 и повтор запроса на другом поде | — |
-| `hpa.yaml` | HorizontalPodAutoscaler Payments.Api: 2–4 реплики по CPU | — |
-| `otel-collector.yaml` | OpenTelemetry Collector: телеметрия сервисов — метрики в Prometheus, всё в Aspire dashboard | `otel-collector:4317` |
-| `dashboards/` | дашборды Grafana «Платежи» и «Устойчивость»: JSON, из которого kustomize делает ConfigMap | — |
-| `monitors.yaml` | что ещё собирает Prometheus: Traefik и Argo CD | — |
-| `alerts.yaml` | правила алертов Prometheus | — |
-| `postgres.yaml` | PostgreSQL: кластер CloudNativePG из трёх экземпляров и база `ledger`; пароль генерирует оператор (Secret `pg-app`) | `pg-rw:5432` — основной экземпляр |
-| `network-policies.yaml` | кто к кому может подключаться внутри `highload`: всё закрыто, открыто только нужное ([docs/security.md](../../docs/security.md)) | — |
-| `pdb.yaml` | PodDisruptionBudget для API, Ledger и фронтенда: при `kubectl drain` остаётся доступная реплика | — |
+| `history-service.yaml` | History.Service: Kafka events and the list of final payments from MongoDB | `history-service:8080` |
+| `history-ingress.yaml` | the payment lists from PostgreSQL and MongoDB through Traefik | `/merchants/...`, `/history/merchants/...` |
+| `ingress.yaml` | `/` is React; `/payments`, `/balances`, `/invariants` are the API through Traefik | `localhost:8080` from outside |
+| `traefik.yaml` | Traefik: a connection timeout of 1 s instead of 30 and a retry of the request on another pod | — |
+| `hpa.yaml` | HorizontalPodAutoscaler of Payments.Api: 2–4 replicas by CPU | — |
+| `otel-collector.yaml` | OpenTelemetry Collector: telemetry of the services, with metrics to Prometheus and everything to the Aspire dashboard | `otel-collector:4317` |
+| `dashboards/` | the Grafana dashboards «Платежи» (Payments) and «Устойчивость» (Resilience): JSON from which kustomize makes a ConfigMap | — |
+| `monitors.yaml` | what else Prometheus collects: Traefik and Argo CD | — |
+| `alerts.yaml` | Prometheus alert rules | — |
+| `postgres.yaml` | PostgreSQL: a CloudNativePG cluster of three instances and the `ledger` database; the operator generates the password (Secret `pg-app`) | `pg-rw:5432` is the primary |
+| `network-policies.yaml` | who may connect to whom inside `highload`: everything is closed, only what is needed is open ([docs/security.md](../../docs/security.md)) | — |
+| `pdb.yaml` | PodDisruptionBudgets for the API, the Ledger and the frontend: an available replica remains during `kubectl drain` | — |
 
-MongoDB использует постоянный том на диске одной ноды k3d. При потере этой ноды экземпляр не сможет автоматически перенести её локальные данные. Доступ к порту 27017 разрешён подам с меткой `app.kubernetes.io/name: history-service`. Аутентификация MongoDB для учебного стенда не включена. History.Service подключается к MongoDB и Kafka внутри кластера и отправляет телеметрию в OpenTelemetry Collector.
+MongoDB uses a persistent volume on the disk of one k3d node. If that node is lost, the instance cannot move its local data automatically. Access to port 27017 is allowed for pods with the label `app.kubernetes.io/name: history-service`. MongoDB authentication is not enabled for the learning stand. History.Service connects to MongoDB and Kafka inside the cluster and sends telemetry to the OpenTelemetry Collector.
 
-Список платежей из PostgreSQL доступен по `http://localhost:8080/merchants/42/payments`, а из MongoDB — по `http://localhost:8080/history/merchants/42/payments`. Traefik убирает префикс `/history` перед отправкой в History.Service. Параметры фильтрации и курсор передаются в обоих маршрутах одинаково. История MongoDB содержит итоговые платежи и может отставать от PostgreSQL.
+The payment list from PostgreSQL is available at `http://localhost:8080/merchants/42/payments`, and from MongoDB at `http://localhost:8080/history/merchants/42/payments`. Traefik strips the `/history` prefix before sending the request to History.Service. The filter parameters and the cursor are passed in the same way in both routes. The MongoDB history contains final payments and may lag behind PostgreSQL.
 
-## Запуск
+## Running
 
-1. **Кластер** (один раз):
+1. **The cluster** (once):
    ```powershell
    k3d cluster create highload --agents 2 --api-port 127.0.0.1:6550 -p "127.0.0.1:8080:80@loadbalancer" `
      --k3s-arg "--kube-controller-manager-arg=node-monitor-grace-period=20s@server:0"
    kubectl -n kube-system scale deployment/coredns --replicas=2
    ```
-   Три ноды, а не больше: на одном ноутбуке четвёртая нода — ещё один k3s на тех же ядрах, и переключение базы с ней было хуже, а не лучше ([опыт](../../docs/postgres-failover.md#четвёртая-нода-опыт)). Отказоустойчивость дают вторые копии сервисов на разных нодах, а не число нод.
+   Three nodes and no more: on one laptop a fourth node is one more k3s on the same cores, and with it the database switchover was worse, not better ([experiment](../../docs/postgres-failover.md#a-fourth-node-an-experiment)). Fault tolerance comes from second copies of the services on different nodes, not from the number of nodes.
 
-   Порт API задан явно и ниже 49152. Без `--api-port` k3d берёт случайный порт из динамического диапазона, а Windows (WinNAT, Hyper-V) после перезагрузки резервирует в этом диапазоне свои блоки: если порт кластера попал в такой блок, балансировщик k3d не стартует с ошибкой `bind: An attempt was made to access a socket in a way forbidden by its access permissions`, и `kubectl` не подключается. Занятые блоки: `netsh interface ipv4 show excludedportrange protocol=tcp`. Оба порта привязаны к `127.0.0.1`: без адреса Docker слушает на всех интерфейсах ноутбука, и стенд виден из локальной сети. Вторая реплика CoreDNS — см. [ниже](#coredns-в-двух-экземплярах).
+   The API port is set explicitly and is below 49152. Without `--api-port` k3d takes a random port from the dynamic range, and after a reboot Windows (WinNAT, Hyper-V) reserves its own blocks in this range: if the cluster's port falls into such a block, the k3d load balancer fails to start with the error `bind: An attempt was made to access a socket in a way forbidden by its access permissions`, and `kubectl` does not connect. To see the occupied blocks: `netsh interface ipv4 show excludedportrange protocol=tcp`. Both ports are bound to `127.0.0.1`: without an address Docker listens on all interfaces of the laptop, and the stand is visible from the local network. For the second CoreDNS replica see [below](#coredns-in-two-instances).
 
-   `node-monitor-grace-period=20s` вместо 50 с по умолчанию: остановленную ноду Kubernetes замечает за ~15 с, а не за ~50, и Traefik раньше перестаёт слать запросы в поды на ней ([опыт](../../docs/observability.md#время-обнаружения-отказа-50-с--20-с)). Цена: нода, которая молчит дольше 20 с, считается мёртвой, и поды с неё выселяются — так бывает и при перезапуске контейнера server-0. На уже созданном кластере:
+   `node-monitor-grace-period=20s` instead of the default 50 s: Kubernetes notices a stopped node in ~15 s rather than ~50, and Traefik stops sending requests to the pods on it sooner ([experiment](../../docs/observability.md#failure-detection-time-50-s--20-s)). The cost: a node that is silent for longer than 20 s is considered dead, and pods are evicted from it, which also happens when the server-0 container is restarted. On an existing cluster:
    ```powershell
    docker exec k3d-highload-server-0 sh -c "printf 'kube-controller-manager-arg:\n  - node-monitor-grace-period=20s\n' > /etc/rancher/k3s/config.yaml"
    docker restart k3d-highload-server-0
    ```
-   Файл живёт в контейнере ноды: `k3d cluster delete` его стирает.
+   The file lives in the node's container: `k3d cluster delete` erases it.
 
-   После перезагрузки ноутбука или перезапуска Docker Desktop кластер сам не стартует: `k3d cluster start highload`.
-2. **Образы сервисов** собирать не нужно. Их собирает CI и публикует в `ghcr.io/zr-roman/<сервис>:<коммит>`, а теги записывает в `kustomization.yaml` (блок `images:`). Кластер скачивает образы сам: они публичные. Образы Kafka (оператор Strimzi), Redis и дашборда ноды тоже скачивают сами.
+   After a laptop reboot or a Docker Desktop restart the cluster does not start by itself: `k3d cluster start highload`.
+2. **The service images** do not need to be built. CI builds them and publishes them to `ghcr.io/zr-roman/<service>:<commit>`, and writes the tags into `kustomization.yaml` (the `images:` block). The cluster pulls the images itself: they are public. The nodes also pull the images of Kafka (the Strimzi operator), Redis and the dashboard themselves.
 
-   Без CI или без интернета — `deploy/release.ps1`: собирает образ на ноутбуке под тем же именем, загружает его в ноды (`k3d image import`, `imagePullPolicy: IfNotPresent` — кластер не пойдёт за ним в реестр) и коммитит тег ([выкатка новой версии](#выкатка-новой-версии)).
-3. **Пароли.** Пароль PostgreSQL в git не хранится вообще: его генерирует оператор CloudNativePG в кластере (Secret `pg-app`), сервисы читают его оттуда. Оператор — `deploy/argocd/cnpg.yaml`, ставит Argo CD; он нужен раньше стенда (шаг 5): без него типы `Cluster` и `Database` кластеру неизвестны. Пароль Grafana лежит в git зашифрованным: `deploy/monitoring/secrets/grafana-admin-sealed.yaml` — это SealedSecret. Открыть их может только контроллер Sealed Secrets в кластере (`deploy/argocd/sealed-secrets.yaml`, ставит Argo CD): у него закрытый ключ, а `kubeseal` на ноутбуке шифрует открытым. Контроллер нужен раньше стенда (шаг 5): без него тип `SealedSecret` кластеру неизвестен.
+   Without CI or without internet access there is `deploy/release.ps1`: it builds the image on the laptop under the same name, loads it into the nodes (`k3d image import`, `imagePullPolicy: IfNotPresent`, so the cluster will not go to the registry for it) and commits the tag ([rolling out a new version](#rolling-out-a-new-version)).
+3. **Passwords.** The PostgreSQL password is not stored in git at all: the CloudNativePG operator generates it in the cluster (Secret `pg-app`), and the services read it from there. The operator is `deploy/argocd/cnpg.yaml`, installed by Argo CD; it is needed before the stand (step 5): without it the cluster does not know the `Cluster` and `Database` types. The Grafana password is in git in encrypted form: `deploy/monitoring/secrets/grafana-admin-sealed.yaml` is a SealedSecret. Only the Sealed Secrets controller in the cluster (`deploy/argocd/sealed-secrets.yaml`, installed by Argo CD) can open it: it has the private key, while `kubeseal` on the laptop encrypts with the public one. The controller is needed before the stand (step 5): without it the cluster does not know the `SealedSecret` type.
 
-   **kubeseal** (один раз):
+   **kubeseal** (once):
    ```powershell
    $v = "0.41.2"
    Invoke-WebRequest "https://github.com/bitnami/sealed-secrets/releases/download/v$v/kubeseal-$v-windows-amd64.tar.gz" -OutFile "$env:TEMP\kubeseal.tar.gz"
@@ -64,83 +66,83 @@ MongoDB использует постоянный том на диске одн�
    [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$HOME\bin", "User")
    ```
 
-   **Зашифровать заново** — на новом кластере (у его контроллера новый ключ, старые файлы он не откроет) или при смене пароля:
+   **Encrypting again** is needed on a new cluster (its controller has a new key and will not open the old files) or when a password changes:
    ```powershell
-   kubectl -n monitoring create secret generic grafana-admin --from-literal=admin-user=admin --from-literal=admin-password='<пароль>' --dry-run=client -o yaml |
+   kubectl -n monitoring create secret generic grafana-admin --from-literal=admin-user=admin --from-literal=admin-password='<password>' --dry-run=client -o yaml |
        kubeseal -o yaml > deploy/monitoring/secrets/grafana-admin-sealed.yaml
    ```
-   Затем коммит и push: Argo CD применит SealedSecret, контроллер обновит Secret. Grafana читает пароль при старте: после смены — `kubectl -n monitoring rollout restart deployment/monitoring-grafana`.
+   Then commit and push: Argo CD applies the SealedSecret, and the controller updates the Secret. Grafana reads the password at startup, so after a change run `kubectl -n monitoring rollout restart deployment/monitoring-grafana`.
 
-   Токен бота Telegram для Alertmanager — тоже SealedSecret. Токен выдаёт @BotFather (`/mybots` → бот → API Token); вводится скрыто:
+   The Telegram bot token for Alertmanager is a SealedSecret too. The token is issued by @BotFather (`/mybots` → bot → API Token); it is entered hidden:
    ```powershell
-   $token = Read-Host "Токен бота" -MaskInput
+   $token = Read-Host "Bot token" -MaskInput
    kubectl -n monitoring create secret generic alertmanager-telegram --from-literal=bot-token=$token --dry-run=client -o yaml |
        kubeseal -o yaml > deploy/monitoring/secrets/alertmanager-telegram-sealed.yaml
    Remove-Variable token
    ```
 
-   Ключи хранилища резервных копий PostgreSQL (`backup-store.yaml`) — тоже SealedSecret. Ключи случайные, помнить их не нужно: их читают только RustFS и плагин Barman Cloud из одного Secret.
+   The keys of the PostgreSQL backup store (`backup-store.yaml`) are also a SealedSecret. The keys are random and there is no need to remember them: only RustFS and the Barman Cloud plugin read them, from the same Secret.
    ```powershell
    $key = -join ((48..57) + (97..122) | Get-Random -Count 20 | % { [char]$_ })
    $secret = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 40 | % { [char]$_ })
    kubectl -n highload create secret generic backup-store --from-literal=ACCESS_KEY_ID=$key --from-literal=ACCESS_SECRET_KEY=$secret --dry-run=client -o yaml |
        kubeseal -o yaml > deploy/k8s/backup-store-sealed.yaml
    ```
-   Kafka запускает оператор Strimzi (`deploy/argocd/strimzi.yaml`), его тоже ставит Argo CD, и он тоже нужен раньше стенда: без него типы `Kafka`, `KafkaNodePool` и `KafkaTopic` кластеру неизвестны.
+   Kafka is run by the Strimzi operator (`deploy/argocd/strimzi.yaml`), which is also installed by Argo CD and is also needed before the stand: without it the cluster does not know the `Kafka`, `KafkaNodePool` and `KafkaTopic` types.
 
-   Резервные копии делает плагин Barman Cloud (`deploy/argocd/barman-cloud.yaml`), ему нужен cert-manager (`deploy/argocd/cert-manager.yaml`). Оба ставит Argo CD, и оба нужны раньше стенда: без плагина тип `ObjectStore` кластеру неизвестен. Порядок: `cert-manager.yaml`, дождаться Healthy, затем `barman-cloud.yaml`.
+   Backups are made by the Barman Cloud plugin (`deploy/argocd/barman-cloud.yaml`), which needs cert-manager (`deploy/argocd/cert-manager.yaml`). Argo CD installs both, and both are needed before the stand: without the plugin the cluster does not know the `ObjectStore` type. The order: `cert-manager.yaml`, wait for Healthy, then `barman-cloud.yaml`.
 
-   **Ключ контроллера** — единственное, чего нет в git, и без него файлы в git не открыть. Сохранить вне репозитория (менеджер паролей):
+   **The controller's key** is the only thing that is not in git, and without it the files in git cannot be opened. Save it outside the repository (in a password manager):
    ```powershell
    kubectl -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > "$HOME\sealed-secrets-key.yaml"
    ```
-   Восстановить на новом кластере: `kubectl apply -f "$HOME\sealed-secrets-key.yaml"`, затем `kubectl -n kube-system rollout restart deployment/sealed-secrets-controller` — контроллер читает ключи при старте; шифровать заново не нужно. Контроллер выпускает новый ключ раз в 30 дней (старые хранит и ими же открывает старые файлы): сохранять ключи стоит заново после каждого нового.
+   To restore it on a new cluster: `kubectl apply -f "$HOME\sealed-secrets-key.yaml"`, then `kubectl -n kube-system rollout restart deployment/sealed-secrets-controller`, because the controller reads the keys at startup; there is no need to encrypt again. The controller issues a new key every 30 days (it keeps the old ones and uses them to open old files): it is worth saving the keys again after each new one.
 
-4. **Остановить стенд docker compose** — на два стенда сразу памяти не хватит:
+4. **Stop the docker compose stand**: there is not enough memory for two stands at once:
    ```powershell
    docker compose down
    ```
-5. **Развернуть через Argo CD.** Руками ставится только сам Argo CD, остальное он берёт из git. Порядок важен: ресурсы стенда — это `SealedSecret`, `Cluster` PostgreSQL, `Kafka`, `ObjectStore` копий, `ServiceMonitor` и `PrometheusRule`, и их типы появляются в кластере только вместе с операторами и мониторингом.
+5. **Deploy through Argo CD.** Only Argo CD itself is installed by hand; it takes the rest from git. The order matters: the resources of the stand are `SealedSecret`, the PostgreSQL `Cluster`, `Kafka`, the backup `ObjectStore`, `ServiceMonitor` and `PrometheusRule`, and their types appear in the cluster only together with the operators and the monitoring.
    ```powershell
-   # Argo CD; dex (вход через SSO) стенду не нужен
+   # Argo CD; the stand does not need dex (sign-in through SSO)
    kubectl create namespace argocd
    kubectl apply -n argocd --server-side -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
    kubectl -n argocd scale deployment/argocd-dex-server --replicas=0
-   kubectl -n argocd get pods -w                     # все 1/1
+   kubectl -n argocd get pods -w                     # all 1/1
 
-   # namespace стенда — раньше операторов
+   # the namespace of the stand, before the operators
    kubectl apply -f deploy/k8s/namespace.yaml
 
-   # операторы и настройки Traefik
+   # the operators and Traefik settings
    kubectl apply -f deploy/argocd/sealed-secrets.yaml -f deploy/argocd/cnpg.yaml -f deploy/argocd/strimzi.yaml -f deploy/argocd/cert-manager.yaml -f deploy/argocd/cluster.yaml
-   kubectl -n argocd get applications -w             # все Synced и Healthy
+   kubectl -n argocd get applications -w             # all Synced and Healthy
 
-   # плагин резервных копий (ему нужен готовый cert-manager) и мониторинг
+   # the backup plugin (it needs a ready cert-manager) and the monitoring
    kubectl apply -f deploy/argocd/barman-cloud.yaml -f deploy/argocd/monitoring.yaml
    kubectl -n argocd get applications -w
 
-   # стенд
+   # the stand
    kubectl -n kube-system wait --for=condition=complete job/helm-install-traefik-crd job/helm-install-traefik --timeout=180s
    kubectl apply -f deploy/argocd/highload.yaml
    kubectl -n highload get pods -w
    ```
-   Namespace `highload` создаётся раньше операторов, хотя он часть стенда: Strimzi следит только за ним (`watchNamespaces`) и кладёт туда свои RoleBinding. Без namespace синхронизация strimzi падает с `namespaces "highload" not found`; Argo CD повторяет её сам, с растущей паузой, и она проходит, когда namespace появится. Приложение стенда потом принимает namespace как свой: манифест тот же.
+   The `highload` namespace is created before the operators although it is part of the stand: Strimzi watches only that namespace (`watchNamespaces`) and puts its RoleBindings there. Without the namespace the strimzi synchronization fails with `namespaces "highload" not found`; Argo CD repeats it by itself with a growing pause, and it succeeds once the namespace appears. The application of the stand then accepts the namespace as its own: the manifest is the same.
 
-   Ключ Sealed Secrets (шаг 3) возвращается до приложения `sealed-secrets`: тогда контроллер находит его при первом старте, и перезапуск не нужен.
+   The Sealed Secrets key (step 3) is brought back before the `sealed-secrets` application: the controller then finds it at its first start, and no restart is needed.
 
-   Ожидание заданий Traefik нужно только на свежем кластере: k3s ставит Traefik и его типы ресурсов (`Middleware`, `ServersTransport` из `traefik.yaml`) через минуту после создания кластера, а без них синхронизация стенда падает с `no matches for kind "Middleware"`. Если команда отвечает `not found` — задания ещё не созданы, повторить через несколько секунд.
-   Пока Kafka не готова, Payments.Api и Ledger.Service падают на создании топика и перезапускаются (`CrashLoopBackOff`) — это нормально, через минуту-две все поды `Running` и `1/1`. Так же они падают, пока у PostgreSQL нет ни одной реплики: при синхронной репликации с `dataDurability: required` COMMIT ждёт реплику, первый экземпляр сервиса висит на коммите схемы с её advisory-блокировкой, а второй ждёт блокировку дольше `statement_timeout` и падает с `57014`. Когда `kubectl -n highload get cluster pg` покажет `Cluster in healthy state`, поды поднимутся сами; не ждать паузы перезапуска — `kubectl -n highload rollout restart deployment/payments-api`.
+   Waiting for the Traefik jobs is needed only on a fresh cluster: k3s installs Traefik and its resource types (`Middleware`, `ServersTransport` from `traefik.yaml`) a minute after the cluster is created, and without them the synchronization of the stand fails with `no matches for kind "Middleware"`. If the command answers `not found`, the jobs have not been created yet; repeat it in a few seconds.
+   Until Kafka is ready, Payments.Api and Ledger.Service crash while creating the topic and restart (`CrashLoopBackOff`); this is normal, and in a minute or two all pods are `Running` and `1/1`. They crash in the same way while PostgreSQL has no replica: with synchronous replication and `dataDurability: required` a COMMIT waits for a replica, the first instance of a service hangs on committing the schema with its advisory lock, and the second waits for the lock longer than `statement_timeout` and fails with `57014`. When `kubectl -n highload get cluster pg` shows `Cluster in healthy state`, the pods come up by themselves; to avoid waiting for the restart pause, run `kubectl -n highload rollout restart deployment/payments-api`.
 
-## Проверка
+## Checking
 
-Всё доступно через Traefik на `http://localhost:8080` (`ingress.yaml`): Traefik распределяет запросы по всем готовым подам и не рвётся при их перезапуске, в отличие от `kubectl port-forward`.
+Everything is available through Traefik at `http://localhost:8080` (`ingress.yaml`): Traefik distributes requests over all ready pods and does not break when they restart, unlike `kubectl port-forward`.
 
-| Адрес | Куда |
+| Address | Where to |
 |---|---|
-| `http://localhost:8080/` | React-интерфейс |
+| `http://localhost:8080/` | React UI |
 | `http://localhost:8080/payments` | Payments.Api |
 | `http://localhost:8080/balances/...`, `/invariants` | Ledger.Service |
-| `http://dashboard.localhost:8080` | дашборд телеметрии (в браузере) |
+| `http://dashboard.localhost:8080` | telemetry dashboard (in a browser) |
 
 ```powershell
 $body = '{"merchantId": 42, "amount": 150000, "currency": "RUB"}'
@@ -150,12 +152,12 @@ Invoke-RestMethod http://localhost:8080/balances/merchants/42
 Invoke-RestMethod http://localhost:8080/invariants
 ```
 
-Нагрузка — тот же сценарий k6, адрес через `BASE_URL`:
+The load is the same k6 scenario, with the address set through `BASE_URL`:
 ```powershell
 k6 run -e BASE_URL=http://localhost:8080 -e RATE=200 -e DURATION=60s load/payments.js
 ```
 
-PostgreSQL: какой экземпляр основной, сколько соединений у сервисов, работает ли синхронная репликация:
+PostgreSQL: which instance is the primary, how many connections the services have, and whether synchronous replication is working:
 ```powershell
 kubectl -n highload get cluster pg
 $p = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'
@@ -163,54 +165,54 @@ kubectl -n highload exec $p -c postgres -- psql -U postgres -c "select datname, 
 kubectl -n highload exec $p -c postgres -- psql -U postgres -c "select application_name, state, sync_state from pg_stat_replication"
 ```
 
-## Выкатка новой версии
+## Rolling out a new version
 
-Кластер синхронизирует из git Argo CD (`deploy/argocd/highload.yaml`), поэтому новая версия выкатывается через git, а не через `kubectl`. Backend CI проверяет и выпускает изменившиеся backend-сервисы. Frontend CI проверяет React и его Docker-образ, публикует `ghcr.io/zr-roman/frontend:<коммит>` и коммитит тег в Kustomize. Argo CD выкатывает новую версию после этого коммита. Подробно — в [docs/gitops.md](../../docs/gitops.md#выкатка-новой-версии).
+Argo CD synchronizes the cluster from git (`deploy/argocd/highload.yaml`), so a new version is rolled out through git, not through `kubectl`. Backend CI checks and releases the backend services that changed. Frontend CI checks React and its Docker image, publishes `ghcr.io/zr-roman/frontend:<commit>` and commits the tag to Kustomize. Argo CD rolls out the new version after that commit. The details are in [docs/gitops.md](../../docs/gitops.md#rolling-out-a-new-version).
 ```powershell
-git push                                  # дальше CI; через несколько минут — коммит «Release: … (CI)»
-git pull                                  # коммит бота, прежде чем коммитить своё
+git push                                  # then CI; a few minutes later, the commit "Release: … (CI)"
+git pull                                  # the bot's commit, before committing your own
 kubectl -n highload rollout status deployment/payments-api
 ```
-Без CI или без интернета — скрипт: собирает образ здесь под тем же именем, загружает в ноды и коммитит тег:
+Without CI or without internet access, a script builds the image here under the same name, loads it into the nodes and commits the tag:
 ```powershell
 .\deploy\release.ps1 -Services payments-api
 ```
-Argo CD замечает новый тег в течение 3 минут, сразу — по кнопке Refresh. Откат — `git revert` коммита `Release: ...` и `git push`: тег возвращается к прошлому, прошлый образ лежит в ghcr.io.
+Argo CD notices the new tag within 3 minutes, or at once with the Refresh button. To roll back, `git revert` the `Release: ...` commit and `git push`: the tag returns to the previous one, and the previous image is in ghcr.io.
 
-## Удалить
+## Deleting
 
 ```powershell
-kubectl delete -k deploy/k8s     # всё, включая том Kafka
-k3d cluster delete highload      # или весь кластер
+kubectl delete -k deploy/k8s     # everything, including the Kafka volume
+k3d cluster delete highload      # or the whole cluster
 ```
 
-## CoreDNS в двух экземплярах
+## CoreDNS in two instances
 
-k3s запускает CoreDNS в одном экземпляре. Если упадёт нода, на которой он живёт, в кластере пропадёт DNS, и ни один новый под не стартует: Payments.Api и Ledger.Service при старте резолвят `pg-rw`, `kafka` и `redis`. Вторая реплика — на другой ноде:
+k3s runs a single instance of CoreDNS. If the node it lives on goes down, the cluster loses DNS and no new pod will start: Payments.Api and Ledger.Service resolve `pg-rw`, `kafka` and `redis` at startup. A second replica on another node:
 ```powershell
 kubectl -n kube-system scale deployment/coredns --replicas=2
-kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide     # реплики должны быть на разных нодах
+kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide     # the replicas must be on different nodes
 ```
-CoreDNS — системный компонент k3s, не часть `deploy/k8s`; после перезапуска сервера k3s может вернуть одну реплику — тогда команду повторить.
+CoreDNS is a system component of k3s, not part of `deploy/k8s`; after a server restart k3s may go back to one replica, in which case repeat the command.
 
-## Мониторинг
+## Monitoring
 
-Prometheus и Grafana (чарт kube-prometheus-stack) ставит Argo CD: `deploy/argocd/monitoring.yaml`, настройки — `deploy/monitoring/values.yaml`. Пароль администратора Grafana — SealedSecret `deploy/monitoring/secrets/grafana-admin-sealed.yaml`, третий источник приложения `monitoring` (как его зашифровать — шаг 3 выше):
+Prometheus and Grafana (the kube-prometheus-stack chart) are installed by Argo CD: `deploy/argocd/monitoring.yaml`, with the settings in `deploy/monitoring/values.yaml`. The Grafana administrator password is the SealedSecret `deploy/monitoring/secrets/grafana-admin-sealed.yaml`, the third source of the `monitoring` application (how to encrypt it is in step 3 above):
 ```powershell
 kubectl apply -f deploy/argocd/monitoring.yaml
 ```
-Дашборды стенда — «Highload · Платежи» и «Highload · Устойчивость» — лежат в `deploy/k8s/dashboards/` и попадают в Grafana сами. В интерфейсе Grafana их можно менять, но не сохранять: изменённый дашборд — Export → JSON → файл в `dashboards/` → коммит.
+The dashboards of the stand, «Highload · Платежи» (Payments) and «Highload · Устойчивость» (Resilience), are in `deploy/k8s/dashboards/` and get into Grafana by themselves. They can be changed in the Grafana UI but not saved: for a changed dashboard, use Export → JSON → a file in `dashboards/` → commit.
 
-Grafana наружу не опубликована:
+Grafana is not published to the outside:
 ```powershell
-kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80     # http://localhost:3000, admin и пароль из Secret
+kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80     # http://localhost:3000, admin and the password from the Secret
 ```
 
-Алерты — `deploy/k8s/alerts.yaml` (PrometheusRule): недоступный под Payments.Api, 5xx клиентам, застрявший outbox, резервные копии PostgreSQL, зависшие платежи и fail open антифрода, нода NotReady, CrashLoopBackOff. Alertmanager отправляет сработавшие алерты в Telegram (`deploy/monitoring/values.yaml`); они же видны в его интерфейсе и в Grafana (Alerting → Alert rules, источник Alertmanager).
+The alerts are in `deploy/k8s/alerts.yaml` (PrometheusRule): an unavailable Payments.Api pod, 5xx to clients, a stuck outbox, PostgreSQL backups, stuck payments and antifraud fail open, a NotReady node, CrashLoopBackOff. Alertmanager sends fired alerts to Telegram (`deploy/monitoring/values.yaml`); they are also visible in its UI and in Grafana (Alerting → Alert rules, source Alertmanager).
 ```powershell
 kubectl -n monitoring port-forward svc/monitoring-alertmanager 9093:9093    # http://localhost:9093
-kubectl -n monitoring port-forward svc/monitoring-prometheus 9090:9090      # http://localhost:9090/alerts — правила и их состояние
+kubectl -n monitoring port-forward svc/monitoring-prometheus 9090:9090      # http://localhost:9090/alerts shows the rules and their state
 ```
 
-Что на дашбордах, почему мониторинг закреплён за server-0 и что показали опыты с отказом нод — в [docs/observability.md](../../docs/observability.md).
+What is on the dashboards, why the monitoring is pinned to server-0 and what the node failure experiments showed is in [docs/observability.md](../../docs/observability.md).
 

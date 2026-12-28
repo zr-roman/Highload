@@ -1,12 +1,14 @@
-# WebhookPilot — предварительное сравнение вебхуков
+# WebhookPilot: a preliminary comparison of webhooks
 
-Два сценария запускают небольшую открытую нагрузку на k3d и сохраняют локальные результаты в `load/reports/`. Они сравнивают время ответа платежей и проверяют, что тестовый sink принял подписанные уведомления. Это предварительные измерения на одном ноутбуке; они не заменяют нагрузочный профиль из [задачи 14 backlog](../../docs/backlog.md#14-блокировка-очереди-вебхуков-и-горячий-получатель).
+**English** | [Русский](README.ru.md)
 
-**Сценарии изменяют работающий учебный стенд.** Они создают реальные тестовые платежи, подписки и доставки; записи остаются в базах. `hot.ps1` запускает временный зависающий sink, меняет список исключений адресов и после каждого горячего прогона отключает его подписку: ожидающие горячие доставки переходят в `dead` с причиной `subscription_disabled` и остаются в DLQ. `overhead.ps1` на время половины прогонов останавливает webhook-service: события ждут в Kafka и обрабатываются после его запуска. Оба сценария временно приостанавливают синхронизацию Argo CD, затем пытаются вернуть исходное состояние. Не используйте их на стенде с реальными продавцами или одновременно с другими испытаниями.
+Two scenarios run a small open load on k3d and save local results in `load/reports/`. They compare the payment response time and check that the test sink accepted the signed notifications. These are preliminary measurements on one laptop; they do not replace the load profile from [backlog task 14](../../docs/backlog.md#14-the-webhook-queue-lock-and-a-hot-receiver).
 
-Нужны Windows, PowerShell 7, `kubectl`, `k6`, доступный Traefik на `localhost:8080`, готовые сервисы k3d и тестовый sink с `SINK_ALLOW_TEST_SECRETS=true`. Сценарии ожидают одну реплику webhook-service, пустую активную очередь и Argo CD в `Synced / Healthy`; на диске C: должно быть не менее 7 ГиБ. Перед запуском отдельно проверьте актуальную резервную копию и свободное место на диске, где Docker хранит данные. Сценарии не запускают резервное копирование и не подтверждают её пригодность к восстановлению.
+**The scenarios change a running learning stand.** They create real test payments, subscriptions and deliveries; the records stay in the databases. `hot.ps1` starts a temporary hanging sink, changes the list of address exceptions and disables the sink's subscription after every hot run: the pending hot deliveries move to `dead` with the reason `subscription_disabled` and stay in the DLQ. `overhead.ps1` stops webhook-service for half of the runs: events wait in Kafka and are processed after it is started. Both scenarios temporarily suspend Argo CD synchronization and then try to restore the original state. Do not use them on a stand with real merchants or together with other tests.
 
-Из корня репозитория:
+You need Windows, PowerShell 7, `kubectl`, `k6`, Traefik available on `localhost:8080`, ready k3d services and a test sink with `SINK_ALLOW_TEST_SECRETS=true`. The scenarios expect one webhook-service replica, an empty active queue and Argo CD in `Synced / Healthy`; drive C: must have at least 7 GiB. Before running, check separately that there is an up-to-date backup and free space on the disk where Docker keeps its data. The scenarios do not run a backup and do not confirm that it can be restored.
+
+From the repository root:
 
 ```powershell
 cd E:\Projects\Highload
@@ -14,29 +16,29 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File load/WebhookPilot/overhead.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File load/WebhookPilot/hot.ps1
 ```
 
-Каждый сценарий по умолчанию выполняет три пары минутных прогонов с чередованием порядка. `overhead.ps1` сравнивает 3 платежа/с при включённом и остановленном webhook-service. `hot.ps1` сравнивает обычный поток 3 платежа/с с тем же потоком плюс 1 платёж/с к зависающему получателю; общий поток во втором случае больше. Для короткой технической проверки только `hot.ps1` можно временно задать `$env:PILOT_REPEATS='1'` и `$env:PILOT_DURATION='5s'`, затем удалить эти переменные. Короткий запуск не считается нагрузочным результатом.
+By default each scenario runs three pairs of one-minute runs with alternating order. `overhead.ps1` compares 3 payments/s with webhook-service running and stopped. `hot.ps1` compares an ordinary flow of 3 payments/s with the same flow plus 1 payment/s to a hanging receiver; the total flow is larger in the second case. For a short technical check of `hot.ps1` only, you can temporarily set `$env:PILOT_REPEATS='1'` and `$env:PILOT_DURATION='5s'` and then remove these variables. A short run does not count as a load result.
 
-Сценарии не замеряют CPU генератора, непрерывное изменение числа реплик и p99 ожидания advisory lock. Если k6 пропустил итерации, есть ошибки, ответы 202/429, недоставленные события или ресурсы перегружены, это нужно учитывать при оценке; результаты не становятся доказательными только из-за успешного завершения скрипта. В отчётах указываются p99 ответа платежа, состояния доставок, снимки числа реплик до и после прогона и сверка принятых sink ID. Метрики сохраняются в JSON, журналы k6 — рядом. Секреты в отчёты не записываются.
+The scenarios do not measure the generator's CPU, continuous changes in the number of replicas or the p99 of the advisory lock wait. If k6 dropped iterations, or there are errors, 202/429 responses, undelivered events or overloaded resources, this must be taken into account in the assessment; the results do not become conclusive just because the script finished successfully. The reports give the p99 of the payment response, the delivery states, snapshots of the number of replicas before and after the run, and a reconciliation of the IDs accepted by the sink. The metrics are saved as JSON, with the k6 logs next to them. Secrets are not written to the reports.
 
-В горячем профиле `hot.ps1` также фиксирует изменение счётчика запросов тестового sink: значение больше нуля подтверждает, что хотя бы один подписанный запрос дошёл до обработчика в режиме `hang`. Если значение нулевое, сценарий сообщает об ошибке и не считает прогон подтверждённым. В серии 15 декабря этот счётчик не сохранялся, поэтому её результаты имеют ограничение, указанное в отчёте.
+In the hot profile `hot.ps1` also records the change in the request counter of the test sink: a value above zero confirms that at least one signed request reached the handler in `hang` mode. If the value is zero, the scenario reports an error and does not consider the run confirmed. In the series of 15 December this counter was not saved, so its results have the limitation stated in the report.
 
-При штатном завершении сценарии отключают созданные подписки и удаляют их временные секреты. При ошибке они сохраняют несверенные обычные подписки, чтобы не перевести ожидающие доставки в DLQ; проверьте предупреждения, состояние очереди и при необходимости завершите обработку вручную. При принудительном завершении PowerShell блок `finally` может не выполниться: проверьте реплики `webhook-service`, аннотацию `argocd.argoproj.io/skip-reconcile`, его `WEBHOOK_DELIVERY_URLS`, наличие ресурсов `webhook-pilot-hot`, тестовые подписки и секреты. Восстанавливайте их по фактическому состоянию и исходному манифесту; не удаляйте незавершённые доставки вслепую.
+On a normal finish the scenarios disable the subscriptions they created and delete their temporary secrets. On an error they keep ordinary subscriptions that have not been reconciled, so as not to move pending deliveries to the DLQ; check the warnings and the state of the queue, and finish the processing by hand if necessary. If PowerShell is terminated by force, the `finally` block may not run: check the replicas of `webhook-service`, the annotation `argocd.argoproj.io/skip-reconcile`, its `WEBHOOK_DELIVERY_URLS`, the presence of `webhook-pilot-hot` resources, the test subscriptions and the secrets. Restore them according to the actual state and the original manifest; do not delete unfinished deliveries blindly.
 
-Для отдельного синтетического эксперимента очереди создайте **одноразовую** базу PostgreSQL и задайте строку подключения через `WEBHOOK_LOAD_DATABASE_URL`. Тест создаёт и удаляет собственные схемы с данными, включая 100 000 записей:
+For the separate synthetic queue experiment, create a **disposable** PostgreSQL database and set the connection string through `WEBHOOK_LOAD_DATABASE_URL`. The test creates and deletes its own schemas with data, including 100,000 records:
 
 ```powershell
 cd E:\Projects\Highload\src\webhook-service
-$env:WEBHOOK_LOAD_DATABASE_URL = '<строка подключения к одноразовой базе>'
+$env:WEBHOOK_LOAD_DATABASE_URL = '<connection string of the disposable database>'
 go test -tags=webhook_load ./internal/delivery -run '^Test_Queue_Storage_Experiment$' -count=1 -v -timeout=6m
 Remove-Item Env:WEBHOOK_LOAD_DATABASE_URL
 ```
 
-Для повторения `EXPLAIN ANALYZE` на том же одноразовом PostgreSQL используйте `WEBHOOK_TEST_DATABASE_URL`:
+To repeat `EXPLAIN ANALYZE` on the same disposable PostgreSQL, use `WEBHOOK_TEST_DATABASE_URL`:
 
 ```powershell
-$env:WEBHOOK_TEST_DATABASE_URL = '<строка подключения к одноразовой базе>'
+$env:WEBHOOK_TEST_DATABASE_URL = '<connection string of the disposable database>'
 go test ./internal/delivery -run '^TestClaimPlanWithHundredThousandBlockedDeliveries$' -count=3 -v -timeout=5m
 Remove-Item Env:WEBHOOK_TEST_DATABASE_URL
 ```
 
-Это проверка операций хранения без Payments API, Kafka и HTTP. Результаты серии 15 декабря и её ограничения приведены в [отчёте](../../docs/load-testing.md#вебхуки-предварительные-нагрузочные-проверки--15-декабря-2026-года).
+This checks the storage operations without the Payments API, Kafka and HTTP. The results of the 15 December series and its limitations are in the [report](../../docs/load-testing.md#webhooks-preliminary-load-checks-15-december-2026).

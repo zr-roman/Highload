@@ -1,307 +1,309 @@
-# PostgreSQL в кластере: CloudNativePG и отказ основной базы
+# PostgreSQL in the cluster: CloudNativePG and a failure of the primary
 
-PostgreSQL стенда переехал с хоста в кластер k3d под управление оператора CloudNativePG: три экземпляра на трёх нодах, синхронная репликация. Главный вопрос этапа — что увидит платёж, когда умрёт нода с основной базой: потеряется ли подтверждённый клиенту платёж (RPO) и как долго сервис будет недоступен (RTO). Ответ, измеренный на стенде в четырёх опытах: **RPO — ноль, RTO — 45–55 секунд**, и почти всё это время — обнаружение отказа и повышение реплики, на которые настройки сервиса не влияют. Второй вопрос — что делать, когда реплики не помогают: `DELETE FROM payments` по ошибке за миллисекунды доходит до всех трёх экземпляров. Ответ — резервные копии и восстановление на момент времени: **все 73 364 платежа вернулись, новый кластер из копий поднялся за 79 секунд** ([учения](#резервные-копии-и-восстановление-на-момент-времени)). Кластер и манифесты — в [deploy/k8s/README.md](../deploy/k8s/README.md), прошлые опыты с отказом нод — в [observability.md](observability.md).
+**English** | [Русский](postgres-failover.ru.md)
 
-## Как устроено
+The stand's PostgreSQL moved from the host to the k3d cluster under the CloudNativePG operator: three instances on three nodes, with synchronous replication. The main question of the stage is what a payment sees when the node with the primary dies: whether a payment confirmed to the client is lost (RPO) and how long the service is unavailable (RTO). The answer, measured on the stand in four experiments: **RPO is zero, RTO is 45–55 seconds**, and almost all of that time is failure detection and promotion of a replica, which the service's settings do not affect. The second question is what to do when replicas do not help: a mistaken `DELETE FROM payments` reaches all three instances in milliseconds. The answer is backups and point-in-time recovery: **all 73,364 payments came back, and a new cluster rose from the backups in 79 seconds** ([the drill](#backups-and-point-in-time-recovery)). The cluster and the manifests are in [deploy/k8s/README.md](../deploy/k8s/README.md), and the earlier node failure experiments are in [observability.md](observability.md).
+
+## How it works
 
 ```
- payments-api ──┐                          ┌─► pg-1  (agent-1)   реплика
-                ├──► Service pg-rw ──► основной экземпляр          ▲ WAL, синхронно: ANY 1
- ledger-service ┘    (всегда указывает     │                       │
-                      на основной)         ├─► pg-2  (server-0)  реплика
-                                           └─► pg-3  (agent-0)   основной
-                 оператор CloudNativePG (cnpg-system) следит за экземплярами,
-                 при отказе основного повышает реплику и переключает pg-rw
+ payments-api ──┐                          ┌─► pg-1  (agent-1)   replica
+                ├──► Service pg-rw ──► the primary                 ▲ WAL, synchronous: ANY 1
+ ledger-service ┘    (always points        │                       │
+                      to the primary)      ├─► pg-2  (server-0)  replica
+                                           └─► pg-3  (agent-0)   primary
+                 the CloudNativePG operator (cnpg-system) watches the instances;
+                 if the primary fails, it promotes a replica and switches pg-rw
 ```
 
-- **Оператор** — Helm-чарт `cloudnative-pg` через Argo CD: [deploy/argocd/cnpg.yaml](../deploy/argocd/cnpg.yaml). **Кластер** — ресурс `Cluster` в [deploy/k8s/postgres.yaml](../deploy/k8s/postgres.yaml), база Ledger — ресурс `Database` там же.
-- **Сервисы ходят в Service `pg-rw`**: оператор держит его на текущем основном экземпляре, при переключении сервисы не перенастраиваются.
-- **Пароль генерирует оператор** (Secret `pg-app`), Deployments подставляют его в строку подключения через `$(PG_PASSWORD)`. В git пароля нет вообще, даже зашифрованного: Sealed Secret `postgres` удалён.
-- **Схему** сервисы создают сами при старте, как и раньше. Данные с Postgres хоста не переносились: на стенде только результаты нагрузочных прогонов, а обе базы пустые одновременно — инварианты сходятся.
+- **The operator** is the `cloudnative-pg` Helm chart through Argo CD: [deploy/argocd/cnpg.yaml](../deploy/argocd/cnpg.yaml). **The cluster** is the `Cluster` resource in [deploy/k8s/postgres.yaml](../deploy/k8s/postgres.yaml), and the Ledger database is the `Database` resource in the same place.
+- **The services use the Service `pg-rw`**: the operator keeps it on the current primary, so the services are not reconfigured on a switchover.
+- **The operator generates the password** (Secret `pg-app`), and the Deployments put it into the connection string through `$(PG_PASSWORD)`. There is no password in git at all, not even an encrypted one: the Sealed Secret `postgres` was deleted.
+- **The schema** is created by the services themselves at startup, as before. The data from the host's Postgres was not moved: the stand holds only the results of load runs, and both databases are empty at the same time, so the invariants hold.
 
-## Решения и почему
+## Decisions and why
 
-| Решение | Почему |
+| Decision | Why |
 |---|---|
-| Три экземпляра, по одному на ноду (`podAntiAffinity: required`) | Отказ ноды забирает один экземпляр, никогда — основной вместе с его синхронной репликой |
-| Синхронная репликация `ANY 1` из двух реплик | COMMIT возвращается, только когда транзакция есть ещё на одной реплике: платёж, о котором клиенту ответили, переживёт смерть основного |
-| `dataDurability: required`, а не `preferred` | С `preferred` запись продолжается без синхронной реплики, и следующий отказ теряет данные. Три экземпляра делают `required` дешёвым: без одного оставшаяся реплика держит запись. С двумя `required` останавливал бы запись до возвращения ноды |
-| Оператор, а не StatefulSet с самописной репликацией | Повышение реплики, переключение Service, возврат старого основного через `pg_rewind`, клонирование новых реплик — всё это оператор делает сам |
-| Тома local-path (диск ноды) | Так устроен k3s. Экземпляр с мёртвой ноды ждёт её возвращения, остальные работают; в продакшене — сетевые диски или локальные NVMe с тем же подходом |
-| Без суперпользователя по сети | Сервисы владеют своими базами (`app`), больше им ничего не нужно |
-| Резервные копии через плагин Barman Cloud, а не встроенный `barmanObjectStore` | Встроенный устарел; плагин — его замена от тех же авторов. Архив WAL непрерывно, базовая копия раз в сутки, хранение 7 дней |
-| `archive_timeout: 60s` | Сегмент WAL уходит в архив, когда заполнен (16 МБ); при слабой нагрузке это часы. Таймаут закрывает его не реже раза в минуту — столько транзакций, самое большее, нет в архиве |
-| Хранилище копий — RustFS в кластере | S3-совместимый сервер, на котором плагин проходит свои тесты. MinIO с октября 2025 года не публикует образы для сообщества |
-| NetworkPolicy `postgres` | К 5432 — только payments-api и ledger-service; экземпляры между собой; оператор к менеджеру экземпляра (8000); Prometheus к метрикам (9187) |
+| Three instances, one per node (`podAntiAffinity: required`) | A node failure takes away one instance, never the primary together with its synchronous replica |
+| Synchronous replication `ANY 1` of two replicas | COMMIT returns only when the transaction is on one more replica: a payment the client has been told about survives the death of the primary |
+| `dataDurability: required`, not `preferred` | With `preferred`, writing continues without a synchronous replica, and the next failure loses data. Three instances make `required` cheap: without one of them, the remaining replica keeps writing possible. With two, `required` would stop writing until the node comes back |
+| An operator, not a StatefulSet with home-made replication | Promoting a replica, switching the Service, bringing the old primary back through `pg_rewind`, cloning new replicas: the operator does all of this itself |
+| local-path volumes (the node's disk) | That is how k3s works. An instance from a dead node waits for it to return, and the others work; in production, network disks or local NVMe with the same approach |
+| No superuser over the network | The services own their databases (`app`) and need nothing else |
+| Backups through the Barman Cloud plugin, not the built-in `barmanObjectStore` | The built-in one is deprecated; the plugin is its replacement by the same authors. The WAL archive is continuous, the base backup is daily, retention is 7 days |
+| `archive_timeout: 60s` | A WAL segment goes to the archive when it is full (16 MB); under a light load this takes hours. The timeout closes it at least once a minute, and that is the most transactions that can be missing from the archive |
+| The backup store is RustFS in the cluster | An S3-compatible server on which the plugin passes its tests. Since October 2025 MinIO has not published community images |
+| NetworkPolicy `postgres` | 5432 only from payments-api and ledger-service; the instances to each other; the operator to the instance manager (8000); Prometheus to the metrics (9187) |
 
-## Цена: диск и синхронная репликация
+## The price: the disk and synchronous replication
 
-На той же нагрузке (100 платежей в секунду) время ответа выросло:
+At the same load (100 payments per second) the response time grew:
 
-| | Postgres на хосте | В кластере |
+| | Postgres on the host | In the cluster |
 |---|---|---|
-| Медиана | 78 мс | 156 мс |
-| p95 | 110 мс | 295 мс |
-| p99 | 169 мс | 883 мс |
+| Median | 78 ms | 156 ms |
+| p95 | 110 ms | 295 ms |
+| p99 | 169 ms | 883 ms |
 
-Чего ждут запросы — по `pg_stat_activity` под нагрузкой, пять замеров:
+What requests wait for, from `pg_stat_activity` under load, five samples:
 
-| Ожидание | Запросов в замере |
+| Wait | Requests per sample |
 |---|---|
 | `LWLock:WALWrite` | 4–11 |
 | `IO:WalSync` | 1 |
 | `IPC:SyncRep` | 0–2 |
 | CPU | 0–1 |
 
-Один процесс делает `fsync` журнала, остальные коммиты стоят в очереди за ним. Диск — том local-path в контейнере ноды k3d, внутри виртуального диска WSL2. `pg_test_fsync` на нём: **211 операций `fdatasync` в секунду, 4,7 мс на операцию**. У реплик то же самое: `flush_lag` около 11 мс — своя запись плюс запись реплики и сеть.
+One process does the `fsync` of the log, and the other commits queue behind it. The disk is a local-path volume in the container of a k3d node, inside a WSL2 virtual disk. `pg_test_fsync` on it: **211 `fdatasync` operations per second, 4.7 ms per operation**. The replicas have the same: `flush_lag` is about 11 ms, their own write plus the replica's write and the network.
 
-Вывод: синхронная репликация примерно удваивает ожидание на коммите, но главная цена — медленный `fsync` диска ноутбука, через который проходят все коммиты. Серверный NVMe даёт тысячи `fdatasync` в секунду; на нём и синхронная реплика стоит единицы миллисекунд.
+Conclusion: synchronous replication roughly doubles the wait on a commit, but the main price is the slow `fsync` of the laptop's disk, through which all commits pass. A server NVMe gives thousands of `fdatasync` per second; on it a synchronous replica costs a few milliseconds too.
 
-## Опыт 1: отказ ноды с синхронной репликой
+## Experiment 1: failure of the node with a synchronous replica
 
-Получился случайно: основной экземпляр переехал до начала прогона (см. «Находки»), и остановилась нода с репликой `pg-3` (и с Redis). 100 платежей в секунду, 150 секунд, нода остановлена в 18:27:16, запущена в 18:28:47.
+This one happened by accident: the primary moved before the run started (see "Findings"), and the node that stopped had the replica `pg-3` (and Redis). 100 payments per second, 150 seconds, the node stopped at 18:27:16 and started at 18:28:47.
 
-- **Запись не остановилась.** Для коммита хватало второй реплики — ради этого и нужны три экземпляра.
-- **Потерь нет**: в базе 14 382 платежа с начала прогона, у k6 — 14 315 успешных ответов. Платежей в `created` не осталось: все 1 592 ответа 202 восстановление довело до решения. Инварианты сходятся.
-- **Кластер восстановился сам**: нода вернулась в 18:28:47, в 18:29:30 — снова `3/3 healthy`.
-- 98 ошибок у клиента — 60-секундные таймауты запросов, ушедших на мёртвую ноду через балансировщик k3d, как и в прошлых опытах; к базе не относятся.
+- **Writing did not stop.** The second replica was enough for a commit; this is what three instances are for.
+- **There were no losses**: the database has 14,382 payments since the start of the run, and k6 has 14,315 successful responses. No payments remained in `created`: recovery took all 1,592 responses with 202 to a decision. The invariants hold.
+- **The cluster recovered by itself**: the node came back at 18:28:47, and at 18:29:30 it was `3/3 healthy` again.
+- The client's 98 errors are 60-second timeouts of requests that went to the dead node through the k3d load balancer, as in the earlier experiments; they have nothing to do with the database.
 
-## Опыт 2: отказ ноды с основной базой
+## Experiment 2: failure of the node with the primary
 
-Основной экземпляр `pg-3` на agent-0; Kafka, Redis, банк — на других нодах. 100 платежей в секунду, 150 секунд ([load/node-failure.ps1](../load/node-failure.ps1), журнал раз в ~6 с, время ±6 с). Нода остановлена в 18:33:54.
+The primary `pg-3` is on agent-0; Kafka, Redis and the bank are on other nodes. 100 payments per second, 150 seconds ([load/node-failure.ps1](../load/node-failure.ps1), a log entry every ~6 s, times ±6 s). The node was stopped at 18:33:54.
 
-| Время | Событие | От остановки |
+| Time | Event | From the stop |
 |---|---|---|
-| 18:34:07 | нода NotReady; единственная готовая реплика payments-api не готова: её readiness проверяет Postgres | +13 с |
-| 18:34:13 | оператор: `Failing over`, `pg-3` unhealthy | +19 с |
-| 18:34:26–33 | `pg-1` — основной, `pg-rw` переключён | ~+35 с |
-| 18:34:40 | payments-api снова готовы | +46 с |
-| 18:35:27 | нода вернулась | |
-| 18:36:22 | `pg-3` вернулся репликой, `3/3 healthy` | |
+| 18:34:07 | the node is NotReady; the only ready replica of payments-api is not ready: its readiness checks Postgres | +13 s |
+| 18:34:13 | the operator: `Failing over`, `pg-3` unhealthy | +19 s |
+| 18:34:26–33 | `pg-1` is the primary, `pg-rw` switched | ~+35 s |
+| 18:34:40 | payments-api is ready again | +46 s |
+| 18:35:27 | the node came back | |
+| 18:36:22 | `pg-3` came back as a replica, `3/3 healthy` | |
 
-![Платежи при отказе основной базы](img/pg-failover-payments.png)
+![Payments during a failure of the primary](img/pg-failover-payments.png)
 
-![Асинхронная часть при отказе основной базы](img/pg-failover-async.png)
+![The asynchronous part during a failure of the primary](img/pg-failover-async.png)
 
-**RPO = 0.** С начала прогона в базе 10 500 платежей (9 716 проведено, 784 отклонено), у k6 — 10 478 успешных ответов. На каждый ответ «платёж принят» есть строка на новом основном экземпляре; лишние 22 — запросы, ответа на которые клиент не дождался. Инварианты сходятся.
+**RPO = 0.** Since the start of the run the database has 10,500 payments (9,716 captured, 784 declined), and k6 has 10,478 successful responses. For every "payment accepted" response there is a row on the new primary; the extra 22 are requests whose response the client did not wait for. The invariants hold.
 
-**RTO ≈ 40 секунд**, и из них — почти все 3 464 ошибки у клиента (24,8 % прогона): около 35 секунд не было ни одной готовой реплики payments-api, и Traefik сразу отвечал 503. 35 с × 100 платежей в секунду — это они и есть. Время складывается из трёх частей:
+**RTO ≈ 40 seconds**, and almost all of the client's 3,464 errors (24.8% of the run) come from it: for about 35 seconds there was not a single ready replica of payments-api, and Traefik answered 503 at once. 35 s × 100 payments per second is exactly them. The time has three parts:
 
-1. ~13 с — Kubernetes объявляет ноду NotReady (`node-monitor-grace-period` 20 с, [observability.md](observability.md#время-обнаружения-отказа-50-с--20-с)). CloudNativePG начинает переключение, как только у пода основного сбрасывается Ready.
-2. ~15–20 с — оператор повышает реплику и переключает `pg-rw`.
-3. ~7 с — readiness подов payments-api снова проходит.
+1. ~13 s: Kubernetes declares the node NotReady (`node-monitor-grace-period` 20 s, [observability.md](observability.md#failure-detection-time-50-s--20-s)). CloudNativePG starts the switch as soon as the primary's pod loses Ready.
+2. ~15–20 s: the operator promotes a replica and switches `pg-rw`.
+3. ~7 s: the readiness of the payments-api pods passes again.
 
-На графиках: время ответа упирается в потолок гистограммы (10 с) с 18:34 до 18:35, пул соединений в 16 из 16 — соединения висят к мёртвому основному. Outbox копится до 46 с и разбирается за секунды после переключения; Ledger догоняет.
+On the charts: the response time hits the ceiling of the histogram (10 s) from 18:34 to 18:35, and the connection pool is at 16 of 16: the connections hang on to the dead primary. The outbox builds up to 46 s and is worked through within seconds after the switch; the Ledger catches up.
 
-Без базы платёж провести нельзя: ошибки в этом окне неизбежны, вопрос в их форме — это опыты 3 и 4.
+A payment cannot be captured without the database: errors in this window are inevitable, and the question is their form, which is what experiments 3 and 4 are about.
 
-## Опыты 3 и 4: можно ли сократить недоступность
+## Experiments 3 and 4: can the unavailability be shortened
 
-Опыт 2 показал два места, где сервис сам добавлял к отказу базы: запросы висели на соединениях к мёртвому основному (пул 16 из 16, время ответа в потолке 10 с), и все реплики payments-api выпадали из балансировки, потому что их readiness проверяла Postgres. Два опыта — по одному изменению за раз, тот же сценарий.
+Experiment 2 showed two places where the service itself added to the database failure: requests hung on connections to the dead primary (the pool 16 of 16, the response time at the 10 s ceiling), and all payments-api replicas dropped out of the load balancing because their readiness checked Postgres. Two experiments, one change at a time, the same scenario.
 
-- **Опыт 3: таймауты Npgsql и readiness раз в 2 с.** В строке подключения `Timeout=3` (подключение) и `Command Timeout` 5/10 с (как `statement_timeout`): пакеты к мёртвой ноде пропадают, а не отклоняются, и без клиентских таймаутов запрос ждёт 30 с, подключение — 15. Readiness — каждые 2 с вместо 5, чтобы поды быстрее возвращались после переключения.
-- **Опыт 4: readiness без базы.** Таймауты те же; readiness payments-api смотрит на `/health/live` — «процесс жив». Базу сервис проверяет на старте: не слушает HTTP, пока не применил схему.
+- **Experiment 3: Npgsql timeouts and readiness every 2 s.** The connection string has `Timeout=3` (connecting) and `Command Timeout` of 5/10 s (like `statement_timeout`): packets to a dead node are lost rather than rejected, and without client timeouts a request waits 30 s and a connection attempt 15. Readiness runs every 2 s instead of 5, so that the pods return faster after a switch.
+- **Experiment 4: readiness without the database.** The timeouts are the same; the readiness of payments-api looks at `/health/live`, "the process is alive". The service checks the database at startup: it does not listen on HTTP until it has applied the schema.
 
-| | Опыт 2: как было | Опыт 3: таймауты, readiness 2 с | Опыт 4: таймауты, readiness без базы |
+| | Experiment 2: as it was | Experiment 3: timeouts, readiness 2 s | Experiment 4: timeouts, readiness without the database |
 |---|---|---|---|
-| Нода NotReady | +13 с | +20 с | +22 с |
-| Новый основной экземпляр | ~+35 с | ~+38 с | ~+45 с |
-| Ошибки у клиента | 3 464 | 3 968 | 5 438 |
-| Пропущенные итерации k6 | 1 059 | 535 | 477 |
-| Не обслужено всего | 4 523 | 4 503 | 5 915 |
-| p99 всех запросов | 17,2 с | 5,7 с | 7,5 с |
-| Самый долгий успешный запрос | 4,4 с | 3,2 с | 8,7 с |
-| Попытки Traefik с 504 / 500 | 466 / 531 | 4 596 / 251 | 1 570 / 5 336 |
-| Платежей в базе / успешных ответов | 10 500 / 10 478 | 10 515 / 10 497 | 9 182 / 9 086 |
+| Node NotReady | +13 s | +20 s | +22 s |
+| New primary | ~+35 s | ~+38 s | ~+45 s |
+| Client errors | 3,464 | 3,968 | 5,438 |
+| Iterations dropped by k6 | 1,059 | 535 | 477 |
+| Not served in total | 4,523 | 4,503 | 5,915 |
+| p99 of all requests | 17.2 s | 5.7 s | 7.5 s |
+| The longest successful request | 4.4 s | 3.2 s | 8.7 s |
+| Traefik attempts with 504 / 500 | 466 / 531 | 4,596 / 251 | 1,570 / 5,336 |
+| Payments in the database / successful responses | 10,500 / 10,478 | 10,515 / 10,497 | 9,182 / 9,086 |
 
-![Опыт 3: таймауты и readiness раз в 2 с](img/pg-failover-timeouts-payments.png)
+![Experiment 3: timeouts and readiness every 2 s](img/pg-failover-timeouts-payments.png)
 
-![Опыт 4: readiness без базы](img/pg-failover-live-readiness-payments.png)
+![Experiment 4: readiness without the database](img/pg-failover-live-readiness-payments.png)
 
-**Сколько запросов не обслужено, решает длина отказа базы, а не настройки сервиса.** Не обслужено (ошибки плюс пропущенные итерации), делённое на время от остановки ноды до возвращения сервиса, во всех трёх опытах — около 100 в секунду, то есть вся нагрузка: пока нет основного экземпляра, платёж не провести, как бы сервис ни отвечал. Опыт 4 потерял больше не из-за readiness: Kubernetes заметил отказ на 9 секунд позже, чем в опыте 2, и оператор повышал реплику дольше. Один прогон на вариант — разброс обнаружения (13–22 с) и повышения (15–25 с) больше, чем эффект любой из правок.
+**How many requests are not served is decided by the length of the database failure, not by the service's settings.** Requests not served (errors plus dropped iterations) divided by the time from the node stop to the return of the service give about 100 per second in all three experiments, that is, the whole load: while there is no primary, a payment cannot be captured, however the service responds. Experiment 4 lost more, but not because of readiness: Kubernetes noticed the failure 9 seconds later than in experiment 2, and the operator took longer to promote a replica. There was one run per variant, and the spread of detection (13–22 s) and promotion (15–25 s) is larger than the effect of either change.
 
-**Что изменили правки — форму ошибок:**
+**What the changes did affect is the form of the errors:**
 
-- **Таймауты Npgsql сократили хвост втрое**: p99 17 → 5,7 с, запросы больше не висят на мёртвых соединениях по 10–30 секунд. Оставлены.
-- **Частая readiness на базе сделала хуже.** Здоровые реплики выпали из балансировки через ~8 с после остановки ноды, а реплика на мёртвой ноде числилась готовой до NotReady — её kubelet мёртв и не может сказать обратное. 12 секунд она была *единственной* целью Traefik: каждый запрос — 5 попыток по 1 с к мёртвому поду, 4 596 попыток с 504, p99 ровно ~5,5 с.
-- **Readiness без базы** убрала этот перекос: здоровая реплика оставалась в балансировке весь отказ и отвечала 500 за ≤3 с, сервис вернулся в момент появления нового основного, без ожидания readiness. Оставлена — общая зависимость в readiness выключает здоровые реплики раньше мёртвой.
+- **The Npgsql timeouts shortened the tail threefold**: p99 17 → 5.7 s, and requests no longer hang on dead connections for 10–30 seconds. They were kept.
+- **Frequent readiness on the database made things worse.** The healthy replicas dropped out of the load balancing ~8 s after the node was stopped, while the replica on the dead node was listed as ready until NotReady: its kubelet is dead and cannot say otherwise. For 12 seconds it was Traefik's *only* target: each request made 5 attempts of 1 s to the dead pod, 4,596 attempts with 504, p99 of exactly ~5.5 s.
+- **Readiness without the database** removed this skew: the healthy replica stayed in the load balancing for the whole failure and answered 500 within ≤3 s, and the service came back the moment the new primary appeared, without waiting for readiness. It was kept: a shared dependency in readiness turns healthy replicas off before the dead one.
 
-RPO во всех опытах — ноль: на каждый успешный ответ есть строка на новом основном экземпляре.
+RPO in all the experiments is zero: for every successful response there is a row on the new primary.
 
-**Чем сокращать по-настоящему** — обнаружением и повышением, а не сервисом: ноды, которые сообщают о своей смерти быстрее (облачные проверки здоровья машин, `node-monitor-grace-period` ещё короче — ценой ложных отказов), или повтор на стороне клиента: тот же `Idempotency-Key` после 500/503 превращает ошибку в задержку, и без риска двойного списания.
+**What really shortens it** is detection and promotion, not the service: nodes that report their own death faster (cloud machine health checks, an even shorter `node-monitor-grace-period` at the price of false failures), or a retry on the client side: the same `Idempotency-Key` after a 500/503 turns an error into a delay, without the risk of a double charge.
 
-## Резервные копии и восстановление на момент времени
+## Backups and point-in-time recovery
 
-Репликация защищает от потери ноды, но не от ошибки: `DELETE` без `WHERE`, неудачная миграция, `DROP TABLE` — всё это за миллисекунды доходит до всех реплик, синхронная репликация именно так и работает. Вернуть данные можно только из копии, сделанной до ошибки.
+Replication protects against losing a node but not against a mistake: a `DELETE` without a `WHERE`, a bad migration, a `DROP TABLE` all reach every replica in milliseconds; that is exactly how synchronous replication works. The data can be brought back only from a backup made before the mistake.
 
 ```
- pg (основной) ──WAL──► sidecar plugin-barman-cloud ──► RustFS  s3://pg-backups/pg/
-                         каждый сегмент, не реже          ├── wals/   архив WAL, непрерывно
- pg (реплика) ──────────► раза в минуту                   └── base/   базовая копия, раз в сутки
+ pg (primary) ──WAL───► sidecar plugin-barman-cloud ──► RustFS  s3://pg-backups/pg/
+                         every segment, at least          ├── wals/   WAL archive, continuous
+ pg (replica) ──────────► once a minute                   └── base/   base backup, once a day
                                                                 │
-          восстановление на момент T:  базовая копия до T + WAL до T ──► новый кластер pg-restore
+          recovery to moment T:  base backup before T + WAL up to T ──► new cluster pg-restore
 ```
 
-Две части, обе через плагин Barman Cloud ([backups.yaml](../deploy/k8s/backups.yaml)):
+Two parts, both through the Barman Cloud plugin ([backups.yaml](../deploy/k8s/backups.yaml)):
 
-- **Архив WAL.** Sidecar основного экземпляра отправляет в хранилище каждый закрытый сегмент журнала. `archive_timeout` закрывает сегмент не реже раза в минуту — это RPO, если потерян весь кластер вместе с дисками.
-- **Базовые копии.** Полная физическая копия каталога данных, снимается с реплики, раз в сутки (`ScheduledBackup`). Восстановление берёт последнюю копию до целевого момента и проигрывает архив WAL ровно до него.
+- **The WAL archive.** The sidecar of the primary sends every closed log segment to the store. `archive_timeout` closes a segment at least once a minute; this is the RPO if the whole cluster is lost together with its disks.
+- **Base backups.** A full physical copy of the data directory, taken from a replica once a day (`ScheduledBackup`). Recovery takes the last backup before the target moment and replays the WAL archive exactly up to it.
 
-Восстанавливают в **новый** кластер рядом со старым, а не поверх: сначала проверить, что вернулось, потом переносить данные или переключать сервисы.
+Recovery goes into a **new** cluster next to the old one, not over it: first check what came back, then move the data or switch the services.
 
-### Учения: удаление всех платежей
+### The drill: deleting all payments
 
-Скрипт [load/backup-drill.ps1](../load/backup-drill.ps1), без нагрузки, чтобы счётчики сравнивались точно. Базовая копия была снята минут за двенадцать до учений, так что проигрывать пришлось немного WAL.
+The script [load/backup-drill.ps1](../load/backup-drill.ps1), without load, so that the counters can be compared exactly. The base backup had been taken about twelve minutes before the drill, so there was little WAL to replay.
 
-| Время | Событие | |
+| Time | Event | |
 |---|---|---|
-| 01:29:57 | в `pg` 73 364 платежа | |
-| 01:29:58 | целевой момент T — по часам кластера | |
-| 01:30:02 | `DELETE FROM payments` на основном: 73 364 строки, в `pg` осталось 0 | ошибка |
-| 01:30:05 | сегмент WAL с удалением в архиве (`pg_switch_wal`, иначе ждать до минуты) | |
-| 01:30:06 | создан `pg-restore`: восстановление на момент T | 0 с |
-| 01:30:58 | копия скачана, WAL проигран до T | +53 с |
-| 01:31:24 | `pg-restore` готов: 73 364 платежа из 73 364 | **+79 с** |
-| 01:31:28 | строки перенесены обратно в `pg` (`pg_dump \| psql` внутри кластера): 73 364 | |
+| 01:29:57 | 73,364 payments in `pg` | |
+| 01:29:58 | the target moment T, by the cluster's clock | |
+| 01:30:02 | `DELETE FROM payments` on the primary: 73,364 rows, 0 left in `pg` | mistake |
+| 01:30:05 | the WAL segment with the deletion is in the archive (`pg_switch_wal`, otherwise a wait of up to a minute) | |
+| 01:30:06 | `pg-restore` created: recovery to moment T | 0 s |
+| 01:30:58 | the backup is downloaded, the WAL is replayed up to T | +53 s |
+| 01:31:24 | `pg-restore` is ready: 73,364 payments of 73,364 | **+79 s** |
+| 01:31:28 | the rows are moved back to `pg` (`pg_dump \| psql` inside the cluster): 73,364 | |
 
-**Восстановлено всё, что было в момент T.** Потеряно бы было только то, что записано между T и ошибкой, — здесь 4 секунды без нагрузки, то есть ничего. В жизни T выбирают по логам: последний момент до ошибки.
+**Everything that existed at moment T was recovered.** Only what was written between T and the mistake would have been lost; here that is 4 seconds without load, that is, nothing. In real life T is chosen from the logs: the last moment before the mistake.
 
-**79 секунд — для маленькой базы.** Время восстановления растёт с размером базовой копии и объёмом WAL, накопленного после неё: база в сотни гигабайт и сутки WAL — это уже часы. Поэтому RTO восстановления задают частотой базовых копий, а не только скоростью сети.
+**79 seconds is for a small database.** The recovery time grows with the size of the base backup and the volume of WAL accumulated after it: a database of hundreds of gigabytes and a day of WAL already means hours. So the RTO of a recovery is set by the frequency of base backups, not only by the network speed.
 
-| | Отказ ноды (failover) | Ошибка в данных (восстановление из копии) |
+| | Node failure (failover) | A mistake in the data (recovery from a backup) |
 |---|---|---|
-| Что спасает | реплика | копия до ошибки |
-| RPO | 0 — синхронная реплика | до момента T; при потере всего кластера — до `archive_timeout`, 60 с |
-| RTO | 45–55 с, автоматически | 79 с на этой базе, руками; растёт с размером базы |
-| Где данные | на соседней ноде | в объектном хранилище |
+| What saves you | a replica | a backup made before the mistake |
+| RPO | 0: a synchronous replica | up to moment T; if the whole cluster is lost, up to `archive_timeout`, 60 s |
+| RTO | 45–55 s, automatically | 79 s on this database, by hand; grows with the size of the database |
+| Where the data is | on a neighboring node | in object storage |
 
-## Повтор одной командой: отказ и плановое обслуживание
+## Repeating with one command: failure and planned maintenance
 
-Опыты 2–4 собирались руками: switchover на нужную ноду, перенос реплики Payments.Api, `node-failure.ps1`, проверки после. Теперь это сценарий `pg-primary` инструмента [load/Failover](../load/Failover): он сам ставит основной экземпляр на останавливаемую ноду (последним шагом, после всех cordon), убирает с неё одиночные сервисы, снимает замеры раз в 2 секунды и проверяет, что подтверждённые платежи на месте. Режим `--mode drain` вместо остановки ноды выводит её на обслуживание: `kubectl drain`, поды выселяются по одному в пределах PodDisruptionBudget, CloudNativePG видит закрытую ноду и сам переключает основной экземпляр.
+Experiments 2–4 were put together by hand: a switchover to the right node, moving a Payments.Api replica, `node-failure.ps1`, the checks afterwards. Now this is the `pg-primary` scenario of the [load/Failover](../load/Failover) tool: it puts the primary on the node to be stopped by itself (as the last step, after all cordons), moves single-copy services off it, takes measurements every 2 seconds and checks that the confirmed payments are in place. The mode `--mode drain`, instead of stopping the node, takes it out for maintenance: `kubectl drain`, the pods are evicted one by one within the PodDisruptionBudget, and CloudNativePG sees the cordoned node and switches the primary itself.
 
-| | Отказ ноды (`stop`) | Обслуживание (`drain`) |
+| | Node failure (`stop`) | Maintenance (`drain`) |
 |---|---|---|
-| Новый основной экземпляр | через 45 с | через 25 с |
-| Чем вызвано | нода NotReady на +15 с, затем failover | switchover оператора, как только нода закрыта для новых подов |
-| Ошибки у клиента | 2 820 из 7 323 (38,5 %) | 1 534 из 7 347 (20,9 %) |
-| Самый долгий запрос | 60 с | 15,6 с |
-| Outbox снова не копится | +62 с | +41 с |
-| Платежей в базе / успешных ответов | 4 521 / 4 503 | 5 877 / 5 813 |
+| New primary | after 45 s | after 25 s |
+| Caused by | the node is NotReady at +15 s, then a failover | the operator's switchover as soon as the node is closed to new pods |
+| Client errors | 2,820 of 7,323 (38.5%) | 1,534 of 7,347 (20.9%) |
+| The longest request | 60 s | 15.6 s |
+| The outbox stops building up | +62 s | +41 s |
+| Payments in the database / successful responses | 4,521 / 4,503 | 5,877 / 5,813 |
 
-RPO в обоих случаях — ноль. RTO отказа совпал с опытами 2–4 (45–55 с). Обслуживание вдвое короче, но не мгновенное: switchover на стенде занял ~20 секунд (куда они уходят — ниже), всё это время запись невозможна, и Payments.Api отвечает 500. Повтор с тем же `Idempotency-Key` превратил бы эти ошибки в задержку без риска двойного списания.
+RPO is zero in both cases. The RTO of a failure matched experiments 2–4 (45–55 s). Maintenance takes half as long but is not instant: the switchover on the stand took ~20 seconds (where they go is explained below), writing is impossible all that time, and Payments.Api answers 500. A retry with the same `Idempotency-Key` would turn these errors into a delay without the risk of a double charge.
 
 ```powershell
 dotnet run --project load\Failover -c Release -- --scenario pg-primary --node agent-1 --rate 50
 dotnet run --project load\Failover -c Release -- --scenario pg-primary --mode drain --node agent-1 --rate 50
 ```
 
-### Куда уходят 20 секунд switchover
+### Where the 20 seconds of a switchover go
 
-В сценарии `pg-primary` инструмент читает логи оператора CNPG, экземпляров PostgreSQL, sidecar плагина Barman Cloud и Payments.Api с начала нагрузки и складывает нужные строки по времени в `switchover.md` отчёта. Флаг `--pre-checkpoint` перед отказом выполняет `CHECKPOINT` на основном экземпляре.
+In the `pg-primary` scenario the tool reads the logs of the CNPG operator, the PostgreSQL instances, the Barman Cloud plugin sidecar and Payments.Api from the start of the load, and arranges the relevant lines by time in the report's `switchover.md`. The flag `--pre-checkpoint` runs a `CHECKPOINT` on the primary before the failure.
 
-Разбор одного drain (запись недоступна 28 с: от остановки старого основного до метки `pg-rw` на новом):
+The breakdown of one drain (writing is unavailable for 28 s: from the stop of the old primary to the `pg-rw` label on the new one):
 
-| Шаг | с | Что происходит |
+| Step | s | What happens |
 |---|---|---|
-| Shutdown checkpoint старого основного | 1,3 | |
-| Архивирование последнего сегмента WAL | 3,2 | `barman-cloud-wal-archive` в RustFS |
-| Передача lease, запуск повышения | 1,4 | |
-| Новый основной ищет следующий сегмент WAL в архиве | 4,5 | `restore_command`, сегмента нет |
-| Выбор номера timeline: есть ли `00000018.history` | 6,1 | дважды «does not exist» |
-| Чтение `00000017.history` | 2,4 | |
-| Конец восстановления, checkpoint | 3,3 | |
-| Оператор переставляет метку `pg-rw` | 3,1 | |
+| Shutdown checkpoint of the old primary | 1.3 | |
+| Archiving the last WAL segment | 3.2 | `barman-cloud-wal-archive` to RustFS |
+| Handing over the lease, starting the promotion | 1.4 | |
+| The new primary looks for the next WAL segment in the archive | 4.5 | `restore_command`, there is no such segment |
+| Choosing the timeline number: is there a `00000018.history` | 6.1 | "does not exist" twice |
+| Reading `00000017.history` | 2.4 | |
+| End of recovery, checkpoint | 3.3 | |
+| The operator moves the `pg-rw` label | 3.1 | |
 
-Около 16 из 28 секунд — вызовы архива. Каждый стоит 2,5–6 с, даже ответ «файла нет»: плагин на каждый вызов запускает процесс `barman-cloud` (Python, boto3), на ноутбуке это медленно. До остановки CNPG сам делает `CHECKPOINT` (2–8 с), но запись в это время ещё идёт — в окно недоступности он не входит. Поэтому `--pre-checkpoint` его сократил (7,6 → 1,7 с), а общее время — нет. Разброс между прогонами (20–32 с) — тоже от вызовов архива.
+About 16 of the 28 seconds are archive calls. Each costs 2.5–6 s, even a "no such file" answer: for every call the plugin starts a `barman-cloud` process (Python, boto3), which is slow on a laptop. Before the stop CNPG itself does a `CHECKPOINT` (2–8 s), but writing still goes on at that time, so it is not part of the unavailability window. That is why `--pre-checkpoint` shortened it (7.6 → 1.7 s) but not the total time. The spread between runs (20–32 s) also comes from the archive calls.
 
-Ожидания осознанные: PostgreSQL не завершается, пока последний WAL не ушёл в архив, иначе в PITR будет дыра; новый основной выбирает номер timeline, которого ещё нет в архиве. Это цена PITR при плановом переключении; при отказе ноды первого ожидания нет — основному уже некому архивировать. Ускорять вызовы на стенде не стали: настроек плагина, влияющих на задержку одного вызова, нет (`maxParallel` — про пропускную способность), а на быстром CPU с близким S3 вызов стоит доли секунды. Ошибки клиента на это время закрывает повтор с тем же `Idempotency-Key`.
+The waits are deliberate: PostgreSQL does not finish until the last WAL has gone to the archive, otherwise PITR would have a gap; the new primary chooses a timeline number that is not in the archive yet. This is the price of PITR in a planned switch; in a node failure the first wait does not exist, since there is no primary left to archive anything. We did not try to speed up the calls on the stand: the plugin has no settings that affect the latency of a single call (`maxParallel` is about throughput), and on a fast CPU with a nearby S3 a call costs a fraction of a second. The client errors during this time are covered by a retry with the same `Idempotency-Key`.
 
 ```powershell
 dotnet run --project load\Failover -c Release -- --scenario pg-primary --mode drain
 dotnet run --project load\Failover -c Release -- --scenario pg-primary --mode drain --pre-checkpoint
 ```
 
-### PgBouncer: опыт
+### PgBouncer: an experiment
 
-Гипотеза: PgBouncer перед основным экземпляром (`Pooler` CloudNativePG, режим transaction, две копии) смягчит переключение для клиентов. Их соединения к пулеру не рвутся, рвутся только соединения пулера к базе, и он сам подключается к новому основному. Проверили тем же `pg-primary`, и гипотеза не подтвердилась.
+The hypothesis: PgBouncer in front of the primary (the CloudNativePG `Pooler`, transaction mode, two copies) will soften the switch for clients. Their connections to the pooler do not break, only the pooler's connections to the database do, and it connects to the new primary by itself. We checked this with the same `pg-primary`, and the hypothesis was not confirmed.
 
-| | Без пулера | Пулер, настройки по умолчанию | Пулер с настройкой |
+| | Without a pooler | Pooler, default settings | Tuned pooler |
 |---|---|---|---|
-| drain: ошибки клиента | **20,9 %** | 65 % | 33,4 % |
-| drain: средний запрос | — | 3,7 с | 1,6 с |
-| stop: ошибки клиента | **38,5 %** | 48 % | — |
+| drain: client errors | **20.9%** | 65% | 33.4% |
+| drain: average request | — | 3.7 s | 1.6 s |
+| stop: client errors | **38.5%** | 48% | — |
 
-**Почему хуже.** Без пулера запрос к недоступной базе быстро падает и освобождает соединение Npgsql. С пулером он встаёт в очередь PgBouncer: по умолчанию `query_wait_timeout` 120 с. Очередь держит соединения клиентов, пул Npgsql (16) кончается, и падают уже все запросы, в том числе пришедшие, когда новый основной уже работал. В логах drain-прогона: 2 324 `connection pool has been exhausted`, 1 941 таймаут. Вторая причина — `server_login_retry`: после одной неудачной попытки войти в базу пулер 15 с отказывает всем клиентам, не пробуя снова (300 ошибок `server login has been failing, cached error`). Настройка (`query_wait_timeout` 3 с, `server_login_retry` 1 с, `server_connect_timeout` 3 с, `server_fast_close`) убрала половину вреда, но не весь: ожидание переехало из клиента в пулер со своей очередью и кэшем ошибок.
+**Why it is worse.** Without a pooler a request to an unavailable database fails quickly and releases its Npgsql connection. With a pooler it joins the PgBouncer queue: by default `query_wait_timeout` is 120 s. The queue holds client connections, the Npgsql pool (16) runs out, and then all requests fail, including those that arrived when the new primary was already working. In the logs of the drain run: 2,324 `connection pool has been exhausted`, 1,941 timeouts. The second reason is `server_login_retry`: after one failed attempt to log in to the database the pooler refuses all clients for 15 s without trying again (300 errors `server login has been failing, cached error`). Tuning (`query_wait_timeout` 3 s, `server_login_retry` 1 s, `server_connect_timeout` 3 s, `server_fast_close`) removed half of the harm but not all of it: the waiting moved from the client to a pooler with its own queue and error cache.
 
-**Вывод.** Пулер не средство отказоустойчивости. Он нужен, когда соединений к базе становится больше, чем она выдерживает: сотни реплик или serverless-функции. У стенда 2–4 реплики по 16 соединений, этого предела нет, поэтому сервисы снова ходят напрямую в `pg-rw`, а `Pooler` убран. Если он понадобится, его очередь нужно ограничить временем, которое клиент готов ждать, и мерить переключение заново.
+**Conclusion.** A pooler is not a means of fault tolerance. It is needed when there are more connections to the database than it can stand: hundreds of replicas or serverless functions. The stand has 2–4 replicas with 16 connections each and is nowhere near that limit, so the services go directly to `pg-rw` again, and the `Pooler` was removed. If it is ever needed, its queue has to be limited to the time a client is willing to wait, and the switch has to be measured again.
 
-**Блокировка лидера через пулер переживает своего владельца.** Сессионный advisory lock (выбор лидера OutboxRelay и PaymentRecovery) через пулер в режиме transaction принадлежит серверному соединению пулера, а не поду. Поэтому блокировки шли мимо пулера, напрямую в `pg-rw` (`ConnectionStrings__PaymentsLeader`, `LeaderDataSource`). При выкатке строки подключения пришли раньше нового образа, и старый код взял обе блокировки через пулер. Поды-владельцы ушли, а блокировки остались на соединении пулера: все четыре новых пода 2 мин 40 с ждали лидерства, и outbox стоял, пока пулер не перезапустили. `LeaderDataSource` остался в коде на случай пулера, сейчас строка не задана.
+**A leader lock taken through a pooler outlives its owner.** A session advisory lock (choosing the leader of OutboxRelay and PaymentRecovery) taken through a pooler in transaction mode belongs to the pooler's server connection, not to the pod. So the locks went past the pooler, directly to `pg-rw` (`ConnectionStrings__PaymentsLeader`, `LeaderDataSource`). During the rollout the connection strings arrived before the new image, and the old code took both locks through the pooler. The owner pods went away, but the locks stayed on the pooler's connection: all four new pods waited for the leadership for 2 min 40 s, and the outbox stood still until the pooler was restarted. `LeaderDataSource` stayed in the code in case a pooler comes back; the connection string is not set now.
 
-### Четвёртая нода: опыт
+### A fourth node: an experiment
 
-Гипотеза: третья рабочая нода (`k3d node create`) даст подам, вытесненным при отказе, место, куда уйти, и разгрузит остальные ноды. Сервисы перед этим получили вторые копии на разных нодах: Traefik (до этого единственный вход в кластер), Ledger.Service и antifraud. Хранилища остались на трёх нодах: тома PostgreSQL и Kafka привязаны к своим нодам.
+The hypothesis: a third worker node (`k3d node create`) will give the pods evicted during a failure a place to go and will relieve the other nodes. Before this the services got second copies on different nodes: Traefik (until then the only entry to the cluster), Ledger.Service and antifraud. The storage stayed on three nodes: the PostgreSQL and Kafka volumes are tied to their nodes.
 
-| drain основной базы | 3 ноды | 4 ноды |
+| drain of the primary | 3 nodes | 4 nodes |
 |---|---|---|
-| Новый основной | 25 с | 42 с |
-| Ошибки клиента | 20,9 % | 33,8 % |
-| Вызов архива WAL (barman-cloud) | 2,5–6 с | 5–8,5 с |
+| New primary | 25 s | 42 s |
+| Client errors | 20.9% | 33.8% |
+| A WAL archive call (barman-cloud) | 2.5–6 s | 5–8.5 s |
 
-Хуже, а не лучше. Узкое место то же, что в разделе «Куда уходят 20 секунд switchover»: переключение ждёт вызовов архива WAL, а каждый вызов — новый процесс `barman-cloud` на Python. Четвёртая нода — ещё один k3s, ещё один Traefik и копии сервисов на тех же четырёх ядрах ноутбука, и каждый такой вызов стал вдвое медленнее. Отказ брокера Kafka на четырёх нодах: outbox у новой реплики через 13 с, Kafka писала с двумя брокерами, но ошибок клиента 5,6 % против 0,9 % на трёх ([kafka-failover.md](kafka-failover.md)). По одному прогону: разброс здесь большой, но направление совпало в обоих опытах.
+Worse, not better. The bottleneck is the same as in the section "Where the 20 seconds of a switchover go": the switch waits for WAL archive calls, and every call is a new `barman-cloud` process in Python. A fourth node is one more k3s, one more Traefik and copies of the services on the same four laptop cores, and every such call became twice as slow. A Kafka broker failure on four nodes: the outbox was at a new replica after 13 s and Kafka kept writing with two brokers, but client errors were 5.6% against 0.9% on three ([kafka-failover.md](kafka-failover.md)). There was one run each: the spread here is large, but the direction was the same in both experiments.
 
-Ещё один прогон на четырёх нодах дал 69 % ошибок, но там была своя причина: копия Redis, переехавшая на новую ноду, стала вторым мастером, а её Sentinel крутился на целом ядре ([redis.md](redis.md), находка о втором мастере). Свободная нода сама её и вызвала: на трёх нодах выселенная копия ждала бы свою ноду.
+One more run on four nodes gave 69% errors, but it had a cause of its own: a Redis copy that had moved to the new node became a second master, and its Sentinel was spinning on a whole core ([redis.md](redis.md), the finding about the second master). The free node itself caused this: on three nodes an evicted copy would have waited for its node.
 
-**Вывод.** На одной машине нода — не новое железо, а ещё один слой на тех же ядрах. Отказоустойчивость дают вторые копии сервисов на разных нодах, а не число нод, поэтому стенд вернулся к трём; вторые копии остались. В продакшене четвёртая нода — это новые ядра и диски, и там её добавляют, когда ресурсов действительно не хватает.
+**Conclusion.** On one machine a node is not new hardware but one more layer on the same cores. Fault tolerance comes from second copies of the services on different nodes, not from the number of nodes, so the stand went back to three; the second copies stayed. In production a fourth node means new cores and disks, and there it is added when resources really are short.
 
-## Находки
+## Findings
 
-1. **Cordon ноды с основной базой — это switchover.** Перед первым опытом обе agent-ноды были на минуту закрыты для планирования, чтобы перенести metrics-server. Оператор тут же записал в события: `Current primary is running on unschedulable node k3d-highload-agent-0, switching over from pg-3 to pg-2` — и штатно, без потери данных, увёл основной экземпляр на открытую ноду. Это осознанное поведение: cordon обычно предшествует обслуживанию ноды. Для опытов правило: никаких cordon после выбора основного экземпляра.
-2. **Readiness на общей зависимости выключает здоровые реплики раньше мёртвой.** Readiness, проверяющая Postgres, выводит из балансировки все живые реплики, а реплика на мёртвой ноде остаётся «готовой» до NotReady — и получает весь трафик (опыт 3). Теперь readiness payments-api проверяет только сам процесс, база — на старте.
-3. **Новая реплика, стартующая во время отказа, падает.** HPA добавляет реплики как раз в момент отказа: нагрузка ложится на оставшиеся. Их повторы подключения при старте (20 с) короче переключения базы — `Error`, рестарт, после него поднимаются. Так было во всех трёх опытах с основной базой.
-4. **Клонирование реплики ждёт контрольную точку.** Сама копия пустой базы — 3 секунды, а `pg_basebackup` 112 секунд ждал контрольную точку основного: по умолчанию она растягивается во времени. После отказа это не важно — старый основной возвращается через `pg_rewind`, — но новую реплику кластер поднимает минуты две.
-5. **Switchover без плагина.** `kubectl cnpg promote` делает то же, что патч статуса кластера: новый `targetPrimary` и фаза `Switchover in progress`. Переключение заняло меньше 30 секунд.
-6. **Первые подключения нового пода отбрасываются.** Под, созданный при выкатке, три раза за ~3,5 с не смог подключиться к `pg-rw`, хотя база работала. Скорее всего, kube-router добавляет IP нового пода в разрешающие списки NetworkPolicy не мгновенно; повторы при старте это покрывают. Гипотеза не проверялась.
-7. **Bucket сам не создаётся.** Документация плагина обещает создать bucket при первом обращении, но архиватор WAL пишет в него сразу и падает с `NoSuchBucket` (`exit status 4`), а базовая копия падает следом: она требует работающего архива. Bucket теперь создаёт Job при каждой синхронизации Argo CD ([backup-bucket.yaml](../deploy/k8s/backup-bucket.yaml)).
-8. **Первая копия падает, пока экземпляры перезапускаются.** `immediate: true` запускает копию в момент создания расписания, а sidecar появляется в подах только после их перезапуска: `plugin is not available`. Сама она не повторяется — следующая по расписанию. Первую копию после включения плагина — руками.
-9. **Sidecar — в `initContainers`.** Плагин добавляет sidecar как нативный sidecar Kubernetes (`restartPolicy: Always` у init-контейнера), поэтому в `.spec.containers` его не видно.
-10. **RustFS не создаёт каталог данных**, а init-контейнер от root, как в примерах, namespace с профилем `restricted` не пропустит. Данные — в корне тома: local-path создаёт его доступным на запись всем.
-11. **Switchover ждёт архив WAL, а не checkpoint.** Подозрение было на контрольную точку медленного диска; логи показали, что из ~28 секунд без записи около 16 — вызовы `barman-cloud` при остановке старого основного и при выборе timeline новым (раздел «Куда уходят 20 секунд switchover»).
-12. **PgBouncer сделал переключение хуже.** Очередь пулера держит запросы к недоступной базе, пулы клиентов кончаются, а `server_login_retry` отказывает всем после одной неудачи. Блокировка лидера, взятая через пулер, пережила свой под (раздел «PgBouncer: опыт»).
-13. **Четвёртая нода на ноутбуке сделала переключение хуже**: 33,8 % ошибок против 20,9 % на трёх, вызовы архива WAL вдвое медленнее (раздел «Четвёртая нода: опыт»).
+1. **A cordon of the node with the primary is a switchover.** Before the first experiment both agent nodes were closed for scheduling for a minute to move metrics-server. The operator immediately wrote in the events: `Current primary is running on unschedulable node k3d-highload-agent-0, switching over from pg-3 to pg-2`, and moved the primary to an open node in an orderly way, without losing data. This is deliberate behavior: a cordon usually precedes node maintenance. The rule for experiments: no cordons after the primary has been chosen.
+2. **Readiness on a shared dependency turns healthy replicas off before the dead one.** Readiness that checks Postgres takes all live replicas out of the load balancing, while the replica on the dead node stays "ready" until NotReady and gets all the traffic (experiment 3). Now the readiness of payments-api checks only the process itself, and the database is checked at startup.
+3. **A new replica that starts during a failure crashes.** HPA adds replicas exactly at the moment of a failure, when the load falls on the remaining ones. Their connection retries at startup (20 s) are shorter than the database switch, so there is an `Error` and a restart, after which they come up. This happened in all three experiments with the primary.
+4. **Cloning a replica waits for a checkpoint.** The copy of an empty database itself takes 3 seconds, but `pg_basebackup` waited 112 seconds for the primary's checkpoint: by default it is spread over time. After a failure this does not matter, since the old primary comes back through `pg_rewind`, but the cluster takes about two minutes to bring up a new replica.
+5. **A switchover without the plugin.** `kubectl cnpg promote` does the same as a patch of the cluster's status: a new `targetPrimary` and the phase `Switchover in progress`. The switch took less than 30 seconds.
+6. **The first connections of a new pod are dropped.** A pod created during a rollout failed to connect to `pg-rw` three times in ~3.5 s, although the database was working. Most likely, kube-router does not add a new pod's IP to the NetworkPolicy allow lists instantly; the retries at startup cover this. The hypothesis was not checked.
+7. **The bucket does not create itself.** The plugin's documentation promises to create the bucket on first access, but the WAL archiver writes to it right away and fails with `NoSuchBucket` (`exit status 4`), and the base backup fails after it: it requires a working archive. The bucket is now created by a Job at every Argo CD synchronization ([backup-bucket.yaml](../deploy/k8s/backup-bucket.yaml)).
+8. **The first backup fails while the instances are restarting.** `immediate: true` starts a backup when the schedule is created, but the sidecar appears in the pods only after they restart: `plugin is not available`. It is not repeated by itself; the next one follows the schedule. After turning the plugin on, make the first backup by hand.
+9. **The sidecar is in `initContainers`.** The plugin adds the sidecar as a native Kubernetes sidecar (`restartPolicy: Always` on an init container), so it is not visible in `.spec.containers`.
+10. **RustFS does not create its data directory**, and a namespace with the `restricted` profile will not let through an init container running as root, as in the examples. The data is in the root of the volume: local-path creates it writable for everyone.
+11. **The switchover waits for the WAL archive, not for a checkpoint.** The suspicion was on the checkpoint of a slow disk; the logs showed that of ~28 seconds without writing about 16 are `barman-cloud` calls when the old primary stops and when the new one chooses a timeline (the section "Where the 20 seconds of a switchover go").
+12. **PgBouncer made the switch worse.** The pooler's queue holds requests to an unavailable database, the client pools run out, and `server_login_retry` refuses everyone after a single failure. A leader lock taken through the pooler outlived its pod (the section "PgBouncer: an experiment").
+13. **A fourth node on the laptop made the switch worse**: 33.8% errors against 20.9% on three, and WAL archive calls twice as slow (the section "A fourth node: an experiment").
 
-## Что упрощено по сравнению с продакшеном
+## What is simplified compared with production
 
-| На стенде | В продакшене |
+| On the stand | In production |
 |---|---|
-| Хранилище копий в том же кластере, на том же ноутбуке | Объектное хранилище в другом регионе или аккаунте; кластер может писать туда, но не удалять (Object Lock), — копию не уничтожит ни авария, ни взломанный кластер |
-| Восстановление проверено один раз, руками | Регулярные учения по расписанию: восстановить, сверить, замерить время. Непроверенная копия — не копия |
-| Алерты на архив WAL (`PostgresWalArchivingFailing`), на возраст последней базовой копии (`PostgresBackupTooOld`, 26 ч) и на упавшую копию (`PostgresBackupFailed`) приходят в один чат Telegram | Те же алерты уходят дежурному по расписанию, с эскалацией |
-| Тома на диске ноутбука, `fsync` 4,7 мс | NVMe, тысячи `fsync` в секунду |
-| Все экземпляры в одной «зоне» — на одном ноутбуке | Экземпляры в разных зонах доступности |
-| Сервисы ходят в базу напрямую: PgBouncer опробован и убран, переключение с ним хуже («PgBouncer: опыт») | Пулер — когда соединений больше, чем выдерживает база; его очередь ограничена временем ожидания клиента |
-| Версия PostgreSQL — по умолчанию у оператора | Явный образ, обновление — осознанным коммитом |
+| The backup store is in the same cluster, on the same laptop | Object storage in another region or account; the cluster can write there but not delete (Object Lock), so neither an accident nor a compromised cluster can destroy a backup |
+| Recovery was checked once, by hand | Regular scheduled drills: recover, reconcile, measure the time. An unchecked backup is not a backup |
+| Alerts on the WAL archive (`PostgresWalArchivingFailing`), on the age of the last base backup (`PostgresBackupTooOld`, 26 h) and on a failed backup (`PostgresBackupFailed`) go to one Telegram chat | The same alerts go to an on-call engineer by schedule, with escalation |
+| Volumes on the laptop's disk, `fsync` 4.7 ms | NVMe, thousands of `fsync` per second |
+| All instances are in one "zone", on one laptop | Instances in different availability zones |
+| The services go to the database directly: PgBouncer was tried and removed, the switch is worse with it ("PgBouncer: an experiment") | A pooler when there are more connections than the database can stand; its queue is limited by how long a client waits |
+| The PostgreSQL version is the operator's default | An explicit image, updated by a deliberate commit |
 
-## Как повторить
+## How to repeat
 
 ```powershell
-# Кластер и роли экземпляров
+# The cluster and the roles of the instances
 kubectl -n highload get cluster pg
 kubectl -n highload get pods -l cnpg.io/cluster=pg -o wide -L cnpg.io/instanceRole
 
-# Синхронная репликация: обе реплики streaming, quorum
+# Synchronous replication: both replicas streaming, quorum
 kubectl -n highload exec pg-1 -c postgres -- psql -U postgres -c "select application_name, state, sync_state, flush_lag from pg_stat_replication"
 
-# Чего ждут запросы под нагрузкой
+# What requests wait for under load
 kubectl -n highload exec pg-1 -c postgres -- psql -U postgres -At -c "select coalesce(wait_event_type,'CPU') || ':' || coalesce(wait_event,'-'), count(*) from pg_stat_activity where datname in ('payments','ledger') and state = 'active' group by 1 order by 2 desc"
 
-# Скорость fsync диска тома
+# The fsync speed of the volume's disk
 kubectl -n highload exec pg-1 -c postgres -- sh -c '$(ls /usr/lib/postgresql/*/bin/pg_test_fsync) -s 2 -f /var/lib/postgresql/data/pgdata/fsync-test.out'
 
-# Основной экземпляр — на agent-0 (там, где нет Kafka). После этого — никаких cordon.
+# The primary goes to agent-0 (where there is no Kafka). No cordons after this.
 $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 kubectl -n highload patch cluster pg --subresource=status --type=merge -p "{`"status`":{`"targetPrimary`":`"pg-3`",`"targetPrimaryTimestamp`":`"$ts`",`"phase`":`"Switchover in progress`",`"phaseReason`":`"Switching over to pg-3`"}}"
 
-# Отказ ноды с основной базой и проверка потерь
+# Failure of the node with the primary, and a check for losses
 $start = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss")
 .\load\node-failure.ps1 -Node k3d-highload-agent-0 -Rate 100 -Log node-failure-pg-primary.log
 Invoke-RestMethod http://localhost:8080/invariants
@@ -309,15 +311,15 @@ $p = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'
 kubectl -n highload exec $p -c postgres -- psql -U postgres -d payments -c "select status, count(*) from payments where created_at >= '$start' group by 1"
 ```
 
-Число платежей в базе должно быть не меньше числа успешных ответов k6 (`checks_succeeded`).
+The number of payments in the database must be at least the number of successful k6 responses (`checks_succeeded`).
 
-Резервные копии и учения:
+Backups and the drill:
 
 ```powershell
-# Архив WAL и последняя копия
+# The WAL archive and the last backup
 kubectl -n highload get cluster pg -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}'
 kubectl -n highload get backups
 
-# Учения: удаление всех платежей, восстановление на момент до него, перенос строк обратно
+# The drill: deleting all payments, recovery to the moment before it, moving the rows back
 .\load\backup-drill.ps1 -Cleanup
 ```

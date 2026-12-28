@@ -1,63 +1,65 @@
-# Объём первой версии React-фронтенда
+# Scope of the first version of the React frontend
 
-## Назначение
+**English** | [Русский](frontend-scope.ru.md)
 
-Учебный интерфейс для демонстрации и ручной проверки платёжной платформы. Пользователь — разработчик или тестировщик закрытого стенда. Фронтенд вызывает HTTP API и не обращается напрямую к PostgreSQL, Kafka или Redis.
+## Purpose
 
-Это не интерфейс для реального покупателя или продавца: в текущем API нет аутентификации и авторизации пользователей.
+A learning UI for demonstrating and manually checking the payments platform. The user is a developer or a tester of a private stand. The frontend calls the HTTP API and does not access PostgreSQL, Kafka or Redis directly.
 
-## Что входит в первую версию
+This is not a UI for a real buyer or merchant: the current API has no user authentication or authorization.
 
-### 1. Создать платёж и посмотреть результат
+## What the first version includes
 
-- Форма принимает ID продавца и сумму в рублях. Валюта фиксирована: RUB.
-- Данные банковской карты не запрашиваются: текущий API их не принимает.
-- Перед отправкой сумма переводится в копейки; API принимает положительную сумму до 1 млрд рублей.
-- Фронтенд отправляет `POST /payments` с новым уникальным `Idempotency-Key` и полями `merchantId`, `amount` (в копейках), `currency`.
-- После ответа показывает ID платежа, продавца, сумму, валюту, комиссию, время создания и статус.
-- При `202 Accepted` показывает «Обрабатывается» и опрашивает `GET /payments/{id}` до конечного статуса. Опрос прекращается при `captured`, `declined` или `voided`; для `created` и `authorized` платёж считается незавершённым.
-- Повторная отправка после сетевой ошибки использует тот же ключ идемпотентности, пока исход предыдущего запроса не выяснен. Новое намеренное создание платежа получает новый ключ.
+### 1. Create a payment and see the result
 
-### 2. Найти платёж по ID
+- The form takes a merchant ID and an amount in roubles. The currency is fixed: RUB.
+- Bank card details are not requested: the current API does not accept them.
+- Before sending, the amount is converted to kopecks; the API accepts a positive amount of up to 1 billion roubles.
+- The frontend sends `POST /payments` with a new unique `Idempotency-Key` and the fields `merchantId`, `amount` (in kopecks), `currency`.
+- After the response it shows the payment ID, the merchant, the amount, the currency, the fee, the creation time and the status.
+- On `202 Accepted` it shows "Обрабатывается" (Processing) and polls `GET /payments/{id}` until a final status. Polling stops at `captured`, `declined` or `voided`; with `created` and `authorized` the payment is considered unfinished.
+- A resend after a network error uses the same idempotency key until the outcome of the previous request is known. A new, intentional payment gets a new key.
 
-- Поле для UUID платежа и действие «Найти».
-- Запрос `GET /payments/{id}`.
-- Показ тех же сведений и статуса, что и после создания.
-- Отдельные состояния интерфейса: загрузка, платёж не найден (404), неверный ID и ошибка сети.
+### 2. Find a payment by ID
 
-### 3. Посмотреть баланс продавца
+- A field for the payment UUID and a "Найти" (Find) action.
+- The request `GET /payments/{id}`.
+- It shows the same details and status as after creation.
+- Separate UI states: loading, payment not found (404), invalid ID and network error.
 
-- Поле ID продавца и действие «Показать баланс».
-- Запрос `GET /balances/merchants/{merchantId}`.
-- Показ ID продавца и баланса в рублях с корректным переводом из копеек.
-- Если Ledger ещё не создал счёт, показать пустой баланс как отдельное понятное состояние (API может вернуть 404).
+### 3. See a merchant's balance
 
-### 4. Посмотреть комиссии платформы
+- A merchant ID field and a "Показать баланс" (Show balance) action.
+- The request `GET /balances/merchants/{merchantId}`.
+- It shows the merchant ID and the balance in roubles, correctly converted from kopecks.
+- If the Ledger has not created the account yet, show an empty balance as a separate, clear state (the API may return 404).
 
-- Действие «Показать комиссии» запрашивает `GET /balances/platform-fees` в Ledger.
-- Показать накопленный баланс комиссий в рублях.
-- При ошибке Ledger показать понятное сообщение и оставить возможность повторить запрос.
+### 4. See the platform fees
 
-### 5. Проверить целостность журнала Ledger
+- The "Показать комиссии" (Show fees) action requests `GET /balances/platform-fees` from the Ledger.
+- Show the accumulated fee balance in roubles.
+- On a Ledger error, show a clear message and let the user repeat the request.
 
-Ссылка «Диагностика Ledger» открывает страницу `/diagnostics`. Кнопка «Проверить журнал» запускает один запрос `GET /invariants`. Экран показывает число обработанных платежей, количество платежей с несбалансированными проводками и с количеством проводок не равным трём, число счетов с расхождениями, суммарный баланс и итог проверки. При старой версии Ledger без нового поля экран показывает, что данных о количестве проводок нет.
+### 5. Check the integrity of the Ledger journal
 
-## Общие требования
+The "Диагностика Ledger" (Ledger diagnostics) link opens the `/diagnostics` page. The "Проверить журнал" (Check the journal) button runs a single `GET /invariants` request. The screen shows the number of processed payments, the number of payments with unbalanced postings and with a number of postings other than three, the number of accounts with discrepancies, the total balance and the result of the check. With an old Ledger version that lacks the new field, the screen says that there is no data on the number of postings.
 
-- Показывать ошибки API понятным текстом; для ответа `429` учитывать `Retry-After`.
-- Не создавать повторный платёж автоматически после неоднозначной сетевой ошибки.
-- Суммы отображать в рублях с двумя знаками после запятой; внутренние значения хранить и передавать в копейках.
-- Адреса Payments API и Ledger задавать конфигурацией окружения, не вшивать в компоненты.
-- На локальной разработке разрешить в CORS только адрес dev-сервера фронтенда. В Kubernetes отдавать интерфейс через общий входной адрес и маршрутизировать API-запросы к соответствующим сервисам.
-- Интерфейс предназначен только для закрытого учебного стенда, пока у API нет проверки личности и прав пользователя.
+## General requirements
 
-## Не входит в первую версию
+- Show API errors as clear text; for a `429` response, take `Retry-After` into account.
+- Do not create a repeated payment automatically after an ambiguous network error.
+- Display amounts in roubles with two decimal places; store and pass internal values in kopecks.
+- Set the addresses of the Payments API and the Ledger through the environment configuration, do not hard-code them in components.
+- For local development, allow only the address of the frontend dev server in CORS. In Kubernetes, serve the UI through the common entry address and route API requests to the corresponding services.
+- The UI is intended only for a private learning stand as long as the API does not check the user's identity and permissions.
 
-- История или список платежей в интерфейсе. У Payments API список есть с этапа 5 — `GET /merchants/{id}/payments`, страницы по курсору `nextCursor`, — но первая версия интерфейса его не показывает. Не загружать историю обходом ID.
-- Регистрация, вход, роли пользователей и управление продавцами.
-- Ввод данных карты, возвраты и ручное управление статусами.
-- Административные дашборды с метриками Prometheus/Grafana; это отдельный интерфейс от телеметрии стенда.
+## Not included in the first version
 
-## Критерии готовности объёма
+- A history or list of payments in the UI. The Payments API has had a list since stage 5 (`GET /merchants/{id}/payments`, pages by the `nextCursor` cursor), but the first version of the UI does not show it. Do not load the history by iterating over IDs.
+- Registration, sign-in, user roles and merchant management.
+- Entering card details, refunds and manual status management.
+- Administrative dashboards with Prometheus/Grafana metrics; that is a UI separate from the telemetry of the stand.
 
-Интерфейс пяти сценариев реализован в `frontend/src/App.tsx` и `frontend/src/LedgerDiagnostics.tsx`. HTTP-вызовы собраны в `frontend/src/api.ts`. Локальный CORS настроен для адресов Vite в `appsettings.Development.json` обоих API. В Kubernetes UI и API доступны через общий входной адрес.
+## Definition of done for the scope
+
+The UI for the five scenarios is implemented in `frontend/src/App.tsx` and `frontend/src/LedgerDiagnostics.tsx`. The HTTP calls are collected in `frontend/src/api.ts`. Local CORS is configured for the Vite addresses in `appsettings.Development.json` of both APIs. In Kubernetes the UI and the API are available through a common entry address.

@@ -1,71 +1,73 @@
 # payments-platform
 
+**English** | [Русский](README.ru.md)
+
 [![Backend CI](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml)
 
-Высоконагруженная платёжная платформа на микросервисах: приём платежа с идемпотентностью, банк и антифрод, журнал двойной записи в Ledger и история платежей. Архитектура выведена из замеров на PostgreSQL ([пять экспериментов](docs/postgres-experiments.md)) и проверена нагрузкой на одном ноутбуке ([отчёт](docs/load-testing.md)). Стенд — ноутбук и локальный Kubernetes (k3d).
+A high-load payments platform built from microservices: idempotent payment intake, a bank and an antifraud service, a double-entry journal in the Ledger, and payment history. The architecture is derived from measurements on PostgreSQL ([five experiments](docs/postgres-experiments.md)) and verified under load on a single laptop ([report](docs/load-testing.md)). The test stand is a laptop and a local Kubernetes cluster (k3d).
 
-## Архитектура
+## Architecture
 
 ```mermaid
 flowchart LR
-    C["клиент / k6"] -->|"POST /payments + Idempotency-Key"| P["Payments.Api (C#)"]
-    P -->|HTTP| B["эмулятор банка (Go)"]
-    P -->|"HTTP или gRPC"| A["антифрод (Python)"]
-    P -->|"статус платежа + outbox"| PG[("БД payments")]
-    P -.->|"лимит на продавца"| R[("Redis")]
-    A -.->|счётчики| R
+    C["client / k6"] -->|"POST /payments + Idempotency-Key"| P["Payments.Api (C#)"]
+    P -->|HTTP| B["bank emulator (Go)"]
+    P -->|"HTTP or gRPC"| A["antifraud (Python)"]
+    P -->|"payment status + outbox"| PG[("payments DB")]
+    P -.->|"per-merchant limit"| R[("Redis")]
+    A -.->|counters| R
     PG -->|OutboxRelay| K{{"Kafka"}}
     K -->|"payments.captured"| L["Ledger.Service (C#)"]
-    L --> LG[("БД ledger")]
+    L --> LG[("ledger DB")]
     K -->|"payments.captured, payments.finalized"| H["History.Service (C#)"]
     H --> M[("MongoDB")]
-    K -->|"payments.captured, payments.finalized"| W["вебхуки продавцам (Go)"]
+    K -->|"payments.captured, payments.finalized"| W["merchant webhooks (Go)"]
 ```
 
-Платёж записывается до вызова банка, банк и антифрод вызываются без открытой транзакции, а статус и событие в outbox меняются одной SQL-командой. Подробности — в разделах «Статусы платежа» и «Ключевые решения» ниже. Диаграмма самого первого этапа — в [docs/stage-1.md](docs/stage-1.md).
+A payment is written before the bank is called, the bank and the antifraud are called with no open transaction, and the status and the outbox event change in a single SQL command. The details are in "Payment statuses" and "Key decisions" below. The diagram of the very first stage is in [docs/stage-1.md](docs/stage-1.md).
 
-## Этапы
+## Stages
 
-| Этап | Что добавлено | Статус | Подробности |
+| Stage | What was added | Status | Details |
 |---|---|---|---|
-| 1 | Payments.Api и Ledger.Service: идемпотентность, transactional outbox, двойная запись пачками, проверка инвариантов | готово | [stage-1](docs/stage-1.md) |
-| 2 | Эмулятор банка на Go; таймауты, повторы и circuit breaker; восстановление зависших платежей | готово | [stage-2](docs/stage-2.md) |
-| 3 | Горячий продавец: лимитер в Redis, квоты, свой конвейер банка, ключ с солью; хаос-тесты Ledger | готово | [stage-3](docs/stage-3.md) |
-| 4 | Антифрод на Python, сага с отменой авторизации (void) | завершён для учебного стенда; нагрузочные критерии не подтверждены | [stage-4](docs/stage-4.md) |
-| 5 | История платежей в MongoDB (History.Service), восстановление и сверка | завершён для учебного стенда | [stage-5](docs/stage-5.md) |
-| 6 | Уведомления продавцам на Go: вебхуки с ретраями и DLQ, на событии итогового статуса из этапа 5. | завершён для учебного стенда; нагрузочные критерии не подтверждены | [stage-6](docs/stage-6.md) |
-| 7 | Потолок приёма платежей: микропачки в Payments.Api, параллельная запись партиций в Ledger, сквозной трейс через Kafka | в работе | [stage-7](docs/stage-7.md) |
+| 1 | Payments.Api and Ledger.Service: idempotency, transactional outbox, batched double-entry bookkeeping, invariant checks | done | [stage-1](docs/stage-1.md) |
+| 2 | Bank emulator in Go; timeouts, retries and a circuit breaker; recovery of stuck payments | done | [stage-2](docs/stage-2.md) |
+| 3 | Hot merchant: a rate limiter in Redis, quotas, a dedicated bank pipeline, a salted key; Ledger chaos tests | done | [stage-3](docs/stage-3.md) |
+| 4 | Antifraud in Python, a saga that cancels the authorization (void) | complete for the learning stand; load criteria not confirmed | [stage-4](docs/stage-4.md) |
+| 5 | Payment history in MongoDB (History.Service), recovery and reconciliation | complete for the learning stand | [stage-5](docs/stage-5.md) |
+| 6 | Merchant notifications in Go: webhooks with retries and a DLQ, driven by the final-status event from stage 5. | complete for the learning stand; load criteria not confirmed | [stage-6](docs/stage-6.md) |
+| 7 | The ceiling of payment intake: micro-batches in Payments.Api, parallel partition writes in the Ledger, an end-to-end trace through Kafka | in progress | [stage-7](docs/stage-7.md) |
 
-Главный результат на ноутбуке (i5-8250U, 24 ГБ): приём платежей держит 1500 в секунду, медиана p99 по трём повторам — 168 мс ([отчёт, 26.12.2026](docs/load-testing.md#этап-7-параллельные-писатели-ledger)). Банк в этой серии — отдельный сервис-эмулятор, антифрод — заглушка. Колено на текущем коде не найдено: 1500 — верхняя ступень серии. На этапе 1, когда банк был заглушкой внутри Payments.Api, p99 на 1500 был 48 мс, а колено — между 1500 и 2000.
+The headline result on a laptop (i5-8250U, 24 GB): payment intake sustains 1500 per second with a median p99 of 168 ms over three repeats ([report, 26 Dec 2026](docs/load-testing.md#stage-7-parallel-ledger-writers)). In this series the bank is a separate emulator service and the antifraud is a stub. The knee has not been found on the current code: 1500 is the top step of the series. At stage 1, when the bank was a stub inside Payments.Api, p99 at 1500 was 48 ms and the knee was between 1500 and 2000.
 
-## Инфраструктура и эксплуатация
+## Infrastructure and operations
 
-| Тема | Документ |
+| Topic | Document |
 |---|---|
-| Стенд в Kubernetes (k3d) | [deploy/k8s/README.md](deploy/k8s/README.md) |
-| Выкатка через git (Argo CD); образы собирают [Backend CI](.github/workflows/backend-ci.yml) и [Frontend CI](.github/workflows/frontend-ci.yml) | [docs/gitops.md](docs/gitops.md) |
-| Метрики, дашборды, алерты, опыты с отказом нод | [docs/observability.md](docs/observability.md) |
-| Сетевые политики, ограничения подов, проверка образов | [docs/security.md](docs/security.md) |
-| PostgreSQL в кластере и отказ основной базы | [docs/postgres-failover.md](docs/postgres-failover.md) |
-| Kafka под оператором Strimzi и отказ брокера | [docs/kafka-failover.md](docs/kafka-failover.md) |
-| Redis с Sentinel | [docs/redis.md](docs/redis.md) |
-| React-интерфейс | [docs/frontend-scope.md](docs/frontend-scope.md), [frontend/README.md](frontend/README.md) |
+| The stand in Kubernetes (k3d) | [deploy/k8s/README.md](deploy/k8s/README.md) |
+| Deployment through git (Argo CD); the images are built by [Backend CI](.github/workflows/backend-ci.yml) and [Frontend CI](.github/workflows/frontend-ci.yml) | [docs/gitops.md](docs/gitops.md) |
+| Metrics, dashboards, alerts, node failure experiments | [docs/observability.md](docs/observability.md) |
+| Network policies, pod restrictions, image verification | [docs/security.md](docs/security.md) |
+| PostgreSQL in the cluster and failure of the primary | [docs/postgres-failover.md](docs/postgres-failover.md) |
+| Kafka under the Strimzi operator and broker failure | [docs/kafka-failover.md](docs/kafka-failover.md) |
+| Redis with Sentinel | [docs/redis.md](docs/redis.md) |
+| React UI | [docs/frontend-scope.md](docs/frontend-scope.md), [frontend/README.md](frontend/README.md) |
 
-## Быстрый старт
+## Quick start
 
-Нужны Docker Desktop, .NET 10 SDK, Go 1.25 для сервиса вебхуков (для эмулятора банка достаточно Go 1.24), Python 3.12 с [uv](https://docs.astral.sh/uv/) и PostgreSQL на порту 5433. Пароль Postgres сервисы берут из `pgpass.conf` — как его создать, см. шаг 2 в [docs/running.md](docs/running.md#запуск-стенда-windows-powershell). Первые две команды разовые, остальные запускаются каждая в своём окне PowerShell.
+You need Docker Desktop, the .NET 10 SDK, Go 1.25 for the webhook service (Go 1.24 is enough for the bank emulator), Python 3.12 with [uv](https://docs.astral.sh/uv/), and PostgreSQL on port 5433. The services take the Postgres password from `pgpass.conf`; step 2 in [docs/running.md](docs/running.md#running-the-stand-windows-powershell) shows how to create it. The first two commands are one-time; each of the others runs in its own PowerShell window.
 
 ```powershell
-docker compose up -d                                    # Kafka, Redis, MongoDB, дашборд телеметрии
-$env:PGPORT = "5433"; psql -U postgres -f db\create-databases.sql   # базы, один раз
-cd src\bank-emulator; go run .                          # эмулятор банка, порт 5300
+docker compose up -d                                    # Kafka, Redis, MongoDB, telemetry dashboard
+$env:PGPORT = "5433"; psql -U postgres -f db\create-databases.sql   # databases, once
+cd src\bank-emulator; go run .                          # bank emulator, port 5300
 cd src\antifraud-service; uv sync; uv run uvicorn antifraud.main:app --host 127.0.0.1 --port 5400 --workers 1
 dotnet run --project src\Ledger.Service
 dotnet run --project src\Payments.Api
-dotnet run --project src\History.Service                # этап 5, можно не запускать
+dotnet run --project src\History.Service                # stage 5, optional
 ```
 
-Первый платёж и баланс продавца:
+The first payment and the merchant's balance:
 
 ```powershell
 $body = '{"merchantId": 42, "amount": 150000, "currency": "RUB"}'
@@ -74,98 +76,98 @@ Invoke-RestMethod -Method Post -Uri http://localhost:5100/payments -Headers $hea
 Invoke-RestMethod http://localhost:5200/balances/merchants/42
 ```
 
-Телеметрия — http://localhost:18888. Тесты — `dotnet test` (нужен запущенный Docker). Заглушки банка и антифрода, нагрузка k6, второй экземпляр Ledger и остановка стенда — в [docs/running.md](docs/running.md); что покрыто тестами — в [docs/testing.md](docs/testing.md).
+Telemetry is at http://localhost:18888. The tests run with `dotnet test` (Docker must be running). Bank and antifraud stubs, k6 load, a second Ledger instance and stopping the stand are covered in [docs/running.md](docs/running.md); test coverage is described in [docs/testing.md](docs/testing.md).
 
-## Статусы платежа
+## Payment statuses
 
-Статус платежа — это и состояние саги ([`PaymentSaga`](src/Payments.Api/Payments/PaymentSaga.cs)): каждый шаг записывается раньше, чем начнётся следующий, поэтому упавший процесс оставляет платёж там, откуда восстановление его продолжит.
+The payment status is also the state of the saga ([`PaymentSaga`](src/Payments.Api/Payments/PaymentSaga.cs)): each step is recorded before the next one starts, so a crashed process leaves the payment at the point from which recovery will continue it.
 
 ```mermaid
 stateDiagram-v2
     [*] --> created: POST /payments
-    created --> authorized: банк одобрил
-    created --> voided: банк о платеже не знает (восстановление, void в банке) или уже отменил авторизацию
-    created --> declined: банк отклонил
-    authorized --> captured: антифрод разрешил или fail open
-    authorized --> voided: антифрод отказал, void в банке
+    created --> authorized: bank approved
+    created --> voided: bank does not know the payment (recovery, void at the bank) or has already cancelled the authorization
+    created --> declined: bank declined
+    authorized --> captured: antifraud allowed or fail open
+    authorized --> voided: antifraud refused, void at the bank
     captured --> [*]: outbox, Kafka, Ledger
     voided --> [*]
     declined --> [*]
 ```
 
-- **`created` и `authorized` — платёж в работе.** Он лежит в очереди восстановления `pending_payments`, клиент получил 202 и узнаёт итог через `GET /payments/{id}`. В `created` платёж остаётся, если банк не ответил. В `authorized` — если не ответил антифрод, а платёж от 500 ₽ или его проверяет восстановление, или если банк не ответил на void. На стенде в Kubernetes платёж, который в работе дольше 5 минут, поднимает алерт `PaymentsStuckInCreated` или `PaymentsStuckInAuthorized`.
-- **Восстановление продолжает с записанного статуса.** Из `created` оно спрашивает у банка решение, а не авторизует заново; если решения нет (404), платёж становится `voided`, и только после этого в банк уходит void: авторизация, которая дойдёт до банка позже, холда не поставит. Из `authorized` оно идёт к антифроду, и тот на повторную проверку отвечает сохранённым решением. Без проверки (fail open) проводится только платёж меньше 500 ₽ (`Antifraud:FailOpenBelowAmount`) и только в запросе: в фоне клиент не ждёт.
-- **`captured`, `declined` и `voided` — итоговые.** В outbox и дальше в Ledger попадает только `captured`. У `declined` и `voided` деньги не двигались: холд в банке снят или не ставился. Исключение на время: у платежа, отменённого восстановлением, void может ещё не дойти до банка, и до ответа банка платёж остаётся в очереди восстановления.
-- **`created` → `voided`** — редкий случай: авторизация не дошла до банка, и восстановление отменило платёж само, или банк ответил, что авторизацию этого платежа уже отменили.
+- **`created` and `authorized`: the payment is in progress.** It sits in the `pending_payments` recovery queue; the client got a 202 and learns the outcome through `GET /payments/{id}`. A payment stays in `created` if the bank did not answer. It stays in `authorized` if the antifraud did not answer and the payment is 500 ₽ or more or is being checked by recovery, or if the bank did not answer the void. On the Kubernetes stand, a payment that is in progress for more than 5 minutes raises the `PaymentsStuckInCreated` or `PaymentsStuckInAuthorized` alert.
+- **Recovery continues from the recorded status.** From `created` it asks the bank for its decision instead of authorizing again. If there is no decision (404), the payment becomes `voided`, and only then does a void go to the bank: an authorization that reaches the bank later will not place a hold. From `authorized` it goes to the antifraud, which answers a repeated check with its stored decision. Only a payment under 500 ₽ (`Antifraud:FailOpenBelowAmount`) is captured without a check (fail open), and only within the request: in the background no client is waiting.
+- **`captured`, `declined` and `voided` are final.** Only `captured` reaches the outbox and then the Ledger. With `declined` and `voided` no money has moved: the hold at the bank was released or never placed. There is one temporary exception: for a payment cancelled by recovery, the void may not have reached the bank yet, and until the bank answers the payment stays in the recovery queue.
+- **`created` → `voided`** is a rare case: either the authorization never reached the bank and recovery cancelled the payment itself, or the bank answered that the authorization of this payment had already been cancelled.
 
-## Гарантии и их цена
+## Guarantees and their cost
 
-- **Двойного списания нет.** *(этап 1)* Уникальный ключ `(merchant_id, idempotency_key)` решает, кто был первым, а отпечаток тела запроса отличает повтор от ошибки клиента.
-- **Без ответа банка платёж не отклоняется и не проводится вслепую.** *(этап 2)* Банк мог успеть одобрить платёж, а мог и не получить запрос, поэтому платёж остаётся в `created`, а клиент получает 202.
-- **Платёж не зависает в `created` и `authorized`.** *(этапы 2 и 4)* Восстановление берёт платежи старше 30 секунд и проходит раз в 10 секунд. Если банк и антифрод отвечают, итоговый статус появляется не позже чем через 40 секунд после создания платежа; если банк или антифрод лежит — в первом проходе после того, как он снова ответит. Исключение — платёж, разбор которого падает каждый раз (пункт 7 в [«Задачах на доработку»](docs/backlog.md)). Цена — всё это время клиент видит 202 и узнаёт итог через `GET /payments/{id}`.
-- **Отказ антифрода не оставляет деньги покупателя под холдом.** *(этап 4)* Сага отменяет авторизацию в банке (void). Если банк на void не ответил, платёж ждёт в `authorized`, и восстановление повторяет void. Цена — холд держится, пока банк не ответит.
-- **Событие о платеже не теряется.** *(этап 1)* Строка outbox пишется в той же команде, что и смена статуса. Relay удаляет её только после подтверждения Kafka (`acks=all`).
-- **Платёж не учитывается дважды.** *(этап 1)* Повторная доставка и повторная пачка после сбоя ничего не меняют: `processed_payments` пропускает уже учтённые платежи.
-- **Деньги сходятся.** *(этап 1)* `/invariants` проверяет двойную запись, совпадение балансов с проводками и нулевую сумму всех балансов. Каждая из трёх проверок ловит поломку, которую две другие пропускают (тесты журнала): проводку, записанную на чужой платёж, — только первая; деньги, переложенные между балансами без проводок, — только вторая; проводки счёта, у которого нет строки в `accounts`, — только третья: внешнего ключа на `accounts` у проводок нет намеренно. Чего проверки не видят — двойной проводки платежа: у шести проводок сумма тоже ноль, и балансы с ними совпадают. От неё защищают `processed_payments` и `DISTINCT ON` в пачке, а заметить её может только сверка с Payments.Api, как в сквозных тестах (пункт 2 в [«Задачах на доработку»](docs/backlog.md)).
-- **Горячий продавец не мешает остальным.** *(этап 3)* Сверх своего лимита он получает 429 с `Retry-After`, остальные продавцы — ни одного 429, и их p99 такой же, как при равномерной нагрузке того же объёма: 209 мс против 202 на 1000 платежах в секунду, из которых 90 % у горячего продавца с квотой 1000 в секунду. Журнал от него тоже не отстаёт: lag прочих партиций — до 92 сообщений, как без перекоса, и после нагрузки журнал догоняет за секунду ([итог этапа 3](docs/load-testing.md)). Если банк откажет крупному продавцу, разомкнётся только его circuit breaker: у остальных 0 % ответов 202, а с общим breaker было 99,9 %. Цена — 429 сверх квоты: клиент продавца должен повторять по `Retry-After`. И пока Redis не отвечает, лимит считает каждый экземпляр сам (см. [«Известные ограничения»](docs/limitations.md)).
-- **История платежей в MongoDB не держит ни одной гарантии** (этап 5). В ней лежит копия итоговых платежей для чтения списка продавца: документ на платёж, с `_id` = id платежа, из событий `payments.captured` и `payments.finalized`. Двойное списание, outbox, переходы статусов и проводки журнала остаются в PostgreSQL. Отстала или потеряна история — платежи принимаются и проводятся как прежде, а история заполняется заново: повтор события пишет тот же документ, а дозаливка из PostgreSQL возвращает платежи, которых в Kafka уже нет (она хранит события час). Цена — согласованность в конечном счёте: только что проведённый платёж появляется в истории с отставанием; его мерит History.Service. Профиль 5 POST/с и 10 чтений/с принят как достаточный для учебного этапа: оценка p99 ниже 5 с получена в трёх повторных прогонах. Другие нагрузки не подтверждены ([stage-5](docs/stage-5.md)).
-- **Медленная партиция Ledger не задерживает соседей.** *(этап 7)* У каждой партиции свой писатель, поэтому застрявшая запись держит только свою партицию, а остальные пишутся и коммитятся дальше. На 1500 платежах в секунду, из которых 90 % шли в одну нарочно медленную партицию, прочие отставали на 7 сообщений вместо 1399 ([отчёт, 26.12.2026](docs/load-testing.md#этап-7-параллельные-писатели-ledger), по одному повтору). Цена: до 40 000 незаписанных сообщений в памяти и, в обычной работе, до восьми соединений с базой на экземпляр. Если база молчит, а партиции отзывают снова и снова, их бывает больше ([ограничения](docs/limitations.md)). Коммит смещений один на все партиции, и пока Kafka на него не отвечает, новое не читается. При ребалансировке уходящая партиция обычно успевает дописать и закоммитить свою пачку, и тогда её не читают заново. Если не успела за 2 с, команда прерывается (если база не отвечает и на отмену, партиция ждёт ещё до 3 с), и то, что не записано, пишет следующий владелец. Всё это время и пока коммитятся смещения группа не читает новые сообщения.
-- **Баланс в Ledger отстаёт от платежа**: *(этап 1)* в обычном режиме на десятки миллисекунд (relay плюс набор пачки). Это осознанная согласованность в конечном счёте: для баланса продавца это нормально. Под перегрузкой отставание растёт — на стенде до сотен тысяч событий, — а outbox работает как буфер и разбирается после пика без потерь ([отчёт](docs/load-testing.md)).
+- **No double charge.** *(stage 1)* The unique key `(merchant_id, idempotency_key)` decides who was first, and a fingerprint of the request body tells a retry from a client error.
+- **Without an answer from the bank a payment is neither declined nor captured blindly.** *(stage 2)* The bank may have approved the payment, or may never have received the request, so the payment stays in `created` and the client gets a 202.
+- **A payment does not get stuck in `created` or `authorized`.** *(stages 2 and 4)* Recovery picks up payments older than 30 seconds and runs every 10 seconds. If the bank and the antifraud are answering, the final status appears no later than 40 seconds after the payment was created; if the bank or the antifraud is down, it appears in the first pass after the service answers again. The exception is a payment whose processing fails every time (item 7 in the [backlog](docs/backlog.md)). The cost: all this time the client sees a 202 and learns the outcome through `GET /payments/{id}`.
+- **An antifraud refusal does not leave the buyer's money on hold.** *(stage 4)* The saga cancels the authorization at the bank (void). If the bank did not answer the void, the payment waits in `authorized` and recovery repeats the void. The cost: the hold stays until the bank answers.
+- **A payment event is not lost.** *(stage 1)* The outbox row is written in the same command as the status change. The relay deletes it only after Kafka has acknowledged it (`acks=all`).
+- **A payment is not counted twice.** *(stage 1)* A redelivery, or a batch repeated after a failure, changes nothing: `processed_payments` skips payments that are already accounted for.
+- **The money adds up.** *(stage 1)* `/invariants` checks the double entry, that balances match the postings, and that all balances sum to zero. Each of the three checks catches a fault that the other two miss (journal tests): a posting recorded against someone else's payment is caught only by the first; money moved between balances without postings, only by the second; postings of an account that has no row in `accounts`, only by the third, because the postings deliberately have no foreign key to `accounts`. What the checks do not see is a payment posted twice: six postings also sum to zero, and the balances match them. `processed_payments` and `DISTINCT ON` in the batch protect against that, and only a reconciliation with Payments.Api can detect it, as in the end-to-end tests (item 2 in the [backlog](docs/backlog.md)).
+- **A hot merchant does not disturb the others.** *(stage 3)* Above its limit it gets a 429 with `Retry-After`, while the other merchants get no 429 at all, and their p99 is the same as under an even load of the same volume: 209 ms against 202 at 1000 payments per second, of which 90% belong to a hot merchant with a quota of 1000 per second. The journal does not fall behind because of it either: the lag of the other partitions is at most 92 messages, as without the skew, and after the load the journal catches up within a second ([stage 3 results](docs/load-testing.md)). If the bank fails for a large merchant, only that merchant's circuit breaker opens: the others get 0% of 202 responses, whereas with a shared breaker it was 99.9%. The cost is a 429 above the quota: the merchant's client must retry according to `Retry-After`. And while Redis is not answering, each instance counts the limit on its own (see [Known limitations](docs/limitations.md)).
+- **The payment history in MongoDB does not uphold any guarantee** (stage 5). It holds a copy of finalized payments for reading a merchant's list: one document per payment, with `_id` = payment id, built from the `payments.captured` and `payments.finalized` events. Double-charge protection, the outbox, status transitions and journal postings stay in PostgreSQL. If the history lags behind or is lost, payments are accepted and captured as before and the history is filled in again: a repeated event writes the same document, and a backfill from PostgreSQL brings back payments that are no longer in Kafka (it keeps events for an hour). The cost is eventual consistency: a newly captured payment appears in the history with a lag, which History.Service measures. A profile of 5 POST/s and 10 reads/s was accepted as sufficient for a learning stage: an estimated p99 below 5 s was obtained in three repeated runs. Other loads are not confirmed ([stage-5](docs/stage-5.md)).
+- **A slow Ledger partition does not delay its neighbours.** *(stage 7)* Each partition has its own writer, so a stuck write holds up only its own partition while the others keep writing and committing. At 1500 payments per second, 90% of which went to one deliberately slowed partition, the others were 7 messages behind instead of 1399 ([report, 26 Dec 2026](docs/load-testing.md#stage-7-parallel-ledger-writers), one repeat each). The cost: up to 40,000 unwritten messages in memory and, in normal operation, up to eight database connections per instance. If the database is silent while partitions are revoked again and again, there can be more ([limitations](docs/limitations.md)). There is one offset commit for all partitions, and until Kafka answers it nothing new is read. During a rebalance a partition that is being revoked usually manages to finish writing and commit its batch, and then the batch is not read again. If it does not manage within 2 s, the command is aborted (if the database does not respond to the cancellation either, the partition waits up to 3 s more), and whatever was not written is written by the next owner. All this time, and while the offsets are being committed, the group reads no new messages.
+- **The Ledger balance lags behind the payment**: *(stage 1)* by tens of milliseconds in normal operation (the relay plus filling a batch). This is deliberate eventual consistency, which is fine for a merchant balance. Under overload the lag grows, on the stand up to hundreds of thousands of events, while the outbox works as a buffer and drains after the peak without losses ([report](docs/load-testing.md)).
 
-## Как читать код
+## How to read the code
 
-1. [`src/Contracts`](src/Contracts) — событие `PaymentCaptured` и топик. Ключ сообщения — merchantId: все платежи продавца попадают в одну партицию. У крупного продавца к ключу добавлена соль из paymentId, и его платежи расходятся по всем партициям (`Topics.PaymentsCapturedKey`).
-2. [`Payments.Api/Payments/PaymentEndpoints.cs`](src/Payments.Api/Payments/PaymentEndpoints.cs) — приём платежа: запись в `created`, сага, ответ 201 или 202; обработка повтора по ключу идемпотентности.
-3. [`Payments.Api/Payments/PaymentSaga.cs`](src/Payments.Api/Payments/PaymentSaga.cs) — сага платежа: банк, антифрод, проводка или отмена авторизации. Один код для запроса и для восстановления (раздел «Статусы платежа»).
-4. [`Payments.Api/Payments/PaymentStore.cs`](src/Payments.Api/Payments/PaymentStore.cs) — весь SQL сервиса. Каждый метод — одна команда: одно обращение к базе и одна неявная транзакция.
-5. [`Payments.Api/Outbox/OutboxRelay.cs`](src/Payments.Api/Outbox/OutboxRelay.cs) — публикация в Kafka без открытой транзакции, лидер через advisory lock.
-6. [`Payments.Api/Recovery/PaymentRecovery.cs`](src/Payments.Api/Recovery/PaymentRecovery.cs) — восстановление зависших платежей: продолжает сагу с записанного статуса (`PaymentSaga.ContinueAsync`) — тот же код, что у эндпоинта.
-7. [`Ledger.Service/Consuming/PaymentsConsumer.cs`](src/Ledger.Service/Consuming/PaymentsConsumer.cs) и [`PartitionWriter.cs`](src/Ledger.Service/Consuming/PartitionWriter.cs) — один консьюмер и свой писатель у каждой партиции: пачки, пауза отставшей партиции, коммит смещений после записи, поведение при ребалансировке.
-8. [`Ledger.Service/Ledger/LedgerWriter.cs`](src/Ledger.Service/Ledger/LedgerWriter.cs) — одна SQL-команда на пачку: дедупликация, проводки, балансы.
-9. [`Ledger.Service/Ledger/LedgerQueries.cs`](src/Ledger.Service/Ledger/LedgerQueries.cs) — инварианты: деньги не появились и не исчезли.
-10. [`src/Platform`](src/Platform) — телеметрия, схема БД, создание топика.
+1. [`src/Contracts`](src/Contracts): the `PaymentCaptured` event and the topic. The message key is merchantId, so all payments of a merchant land in one partition. For a large merchant, a salt taken from paymentId is added to the key, and its payments spread over all partitions (`Topics.PaymentsCapturedKey`).
+2. [`Payments.Api/Payments/PaymentEndpoints.cs`](src/Payments.Api/Payments/PaymentEndpoints.cs): payment intake: the write in `created`, the saga, the 201 or 202 response, and handling of a retry by idempotency key.
+3. [`Payments.Api/Payments/PaymentSaga.cs`](src/Payments.Api/Payments/PaymentSaga.cs): the payment saga: bank, antifraud, capture or cancellation of the authorization. The same code serves the request and recovery (see "Payment statuses").
+4. [`Payments.Api/Payments/PaymentStore.cs`](src/Payments.Api/Payments/PaymentStore.cs): all of the service's SQL. Each method is one command: one round trip to the database and one implicit transaction.
+5. [`Payments.Api/Outbox/OutboxRelay.cs`](src/Payments.Api/Outbox/OutboxRelay.cs): publishing to Kafka without an open transaction, with a leader chosen through an advisory lock.
+6. [`Payments.Api/Recovery/PaymentRecovery.cs`](src/Payments.Api/Recovery/PaymentRecovery.cs): recovery of stuck payments: it continues the saga from the recorded status (`PaymentSaga.ContinueAsync`), the same code the endpoint uses.
+7. [`Ledger.Service/Consuming/PaymentsConsumer.cs`](src/Ledger.Service/Consuming/PaymentsConsumer.cs) and [`PartitionWriter.cs`](src/Ledger.Service/Consuming/PartitionWriter.cs): one consumer and a separate writer for each partition: batches, pausing a partition that falls behind, committing offsets after the write, behaviour during a rebalance.
+8. [`Ledger.Service/Ledger/LedgerWriter.cs`](src/Ledger.Service/Ledger/LedgerWriter.cs): one SQL command per batch: deduplication, postings, balances.
+9. [`Ledger.Service/Ledger/LedgerQueries.cs`](src/Ledger.Service/Ledger/LedgerQueries.cs): the invariants: money neither appeared nor disappeared.
+10. [`src/Platform`](src/Platform): telemetry, the database schema, topic creation.
 
-## Ключевые решения
+## Key decisions
 
-Одиннадцать главных. Все решения с указанием места в коде — в [docs/decisions.md](docs/decisions.md).
+The eleven main ones. All decisions, with their place in the code, are in [docs/decisions.md](docs/decisions.md).
 
-| Этап | Решение | Почему |
+| Stage | Decision | Why |
 |---|---|---|
-| 1 | Платёж записывается до вызова банка | Если процесс упадёт, платёж останется в `created`, и его можно довести до конца |
-| 1 | Банк и антифрод вызываются без открытой транзакции | Ждущая транзакция держит горизонт и тормозит всех (эксперимент 2) |
-| 1 | Статус и outbox — одной командой | Атомарно, одно обращение к базе; событие пишется, только если статус действительно сменился |
-| 1 | Один писатель на партицию, суб-счета продавцов, клиринга и комиссий на партицию | Нет очередей к горячим строкам (эксперименты 4 и 5). Баланс продавца — сумма его суб-счетов, `merchant:{id}:p{партиция}`; запрос баланса учитывает и счёт `merchant:{id}`, куда журнал писал раньше: проводки не переписываются |
-| 7 | Партиции экземпляра Ledger пишутся параллельно, а смещения коммитит один цикл чтения | Раньше отставшая партиция задерживала все. Партиция уходит к другому экземпляру с дописанной и закоммиченной пачкой или, если пачка не успела за 2 с, с прерванной командой, а опоздавший писатель своё смещение отдать не может, поэтому назад оно не уйдёт. Проверка владения перед записью не нужна: повтор отсекает `processed_payments` |
-| 3 | Ключ сообщения у крупного продавца — с солью: `merchantId:n`, где n — последний байт paymentId по модулю 8 | Партиция целиком у одного экземпляра Ledger, и второй экземпляр горячему продавцу не помогает (этап 3, шаг 7). С солью его поток делят все партиции и все экземпляры. Восемь ключей продавца попадают в восемь разных партиций: партиционер librdkafka берёт CRC32 ключа по модулю 8, а ключи отличаются только младшими тремя битами последнего байта. Цена — порядок событий продавца между партициями: журналу он не нужен, балансы — суммы. Крупный — тот, у кого своя квота, как и для отдельного конвейера банка |
-| 1 | Смещения коммитятся после записи, повторы отсекает `processed_payments` | Kafka доставляет хотя бы один раз, а учитывается платёж ровно один раз |
-| 2 | Без ответа банка платёж остаётся в `created`, клиент получает 202 | Банк мог успеть одобрить платёж: отказ оставил бы деньги клиента заблокированными, а проводка вслепую могла бы провести отклонённый платёж |
-| 4 | Сага — оркестрация в Payments.Api, а не хореография через Kafka | Все шаги принадлежат одному платежу, и его статус сразу показывает, где сага остановилась. Банк — HTTP API, на наши события он не подпишется. Хореография понадобится для возвратов: Ledger будет делать обратные проводки по событию |
-| 4 | Антифрод проверяет платёж после одобрения банком, а не до него: сознательный учебный компромисс | Так у саги есть компенсация: шаг, который уже изменил чужую систему (холд в банке), откатывается void, и на стенде видны все её ветки: отказ, void без ответа, продолжение при восстановлении. В реальных системах быстрые правила обычно стоят до банка: их отказ ничего не стоит и холда не оставляет. Проверка после авторизации там тоже бывает, для медленных проверок вроде ручного разбора или тяжёлой модели: деньги зарезервированы, а списание ждёт решения. Отсюда направление, когда в антифроде появится модель ([«Что дальше»](src/antifraud-service/README.md)): правила до банка, модель после него, с той же компенсацией. Цена нынешнего порядка — в «Известных ограничениях» |
-| 3 | Лимит на продавца — token bucket в Redis, общий для всех экземпляров: 200 платежей в секунду, всплеск 400; сверх лимита — 429 с `Retry-After` | Без лимита горячий продавец с 90 % из 1500 платежей в секунду поднимал p99 остальных до 758 мс, и k6 не отправлял 15 % платежей; с лимитом — 126 мс ([отчёт, этап 3](docs/load-testing.md)). Скрипт Lua берёт время у Redis, а не у экземпляров. 429, а не очередь: клиент знает, когда повторить, а стенд не копит ожидающих |
+| 1 | The payment is written before the bank is called | If the process crashes, the payment stays in `created` and can be carried through to the end |
+| 1 | The bank and the antifraud are called with no open transaction | A waiting transaction holds back the xmin horizon and slows everyone down (experiment 2) |
+| 1 | The status and the outbox change in one command | Atomic, one round trip to the database; the event is written only if the status actually changed |
+| 1 | One writer per partition; per-partition sub-accounts for merchants, clearing and fees | No queues for hot rows (experiments 4 and 5). A merchant's balance is the sum of its sub-accounts, `merchant:{id}:p{partition}`; the balance query also includes the `merchant:{id}` account, where the journal used to write: postings are not rewritten |
+| 7 | The partitions of a Ledger instance are written in parallel, while the offsets are committed by a single read loop | Previously one lagging partition delayed all of them. A partition moves to another instance with its batch written and committed or, if the batch did not finish within 2 s, with its command aborted. A late writer cannot hand over its offset, so the offset will not move backwards. An ownership check before the write is not needed: `processed_payments` filters out the repeat |
+| 3 | A large merchant's message key is salted: `merchantId:n`, where n is the last byte of paymentId modulo 8 | A partition belongs entirely to one Ledger instance, so a second instance does not help a hot merchant (stage 3, step 7). With the salt, its flow is shared by all partitions and all instances. The merchant's eight keys land in eight different partitions: the librdkafka partitioner takes the CRC32 of the key modulo 8, and the keys differ only in the three lowest bits of the last byte. The cost is the order of the merchant's events across partitions: the journal does not need it, since balances are sums. A large merchant is one that has its own quota, the same rule as for the dedicated bank pipeline |
+| 1 | Offsets are committed after the write, and `processed_payments` filters out repeats | Kafka delivers at least once, but a payment is counted exactly once |
+| 2 | Without an answer from the bank the payment stays in `created` and the client gets a 202 | The bank may have approved the payment: a decline would leave the client's money blocked, and a blind capture could capture a declined payment |
+| 4 | The saga is orchestrated in Payments.Api rather than choreographed through Kafka | All steps belong to one payment, and its status shows at once where the saga stopped. The bank is an HTTP API and will not subscribe to our events. Choreography will be needed for refunds: the Ledger will make reversing postings in response to an event |
+| 4 | The antifraud checks the payment after the bank's approval, not before it: a deliberate learning trade-off | This gives the saga a compensation: a step that has already changed an external system (the hold at the bank) is rolled back with a void, and the stand shows all of its branches: a refusal, a void without an answer, continuation during recovery. In real systems fast rules usually run before the bank: their refusal costs nothing and leaves no hold. Checking after the authorization also exists there, for slow checks such as manual review or a heavy model: the money is reserved and the capture waits for the decision. Hence the direction for when the antifraud gets a model (["What is next"](src/antifraud-service/README.md)): rules before the bank, the model after it, with the same compensation. The cost of the current order is in "Known limitations" |
+| 3 | The per-merchant limit is a token bucket in Redis shared by all instances: 200 payments per second with a burst of 400; above the limit, a 429 with `Retry-After` | Without a limit, a hot merchant with 90% of 1500 payments per second raised the p99 of the others to 758 ms, and k6 failed to send 15% of the payments; with the limit it is 126 ms ([report, stage 3](docs/load-testing.md)). The Lua script takes the time from Redis, not from the instances. A 429 rather than a queue: the client knows when to retry, and the stand does not accumulate waiting requests |
 
-## Известные ограничения
+## Known limitations
 
-- Схема базы меняется тем же скриптом, что создаёт её при старте (`schema.sql`), без Flyway или EF Migrations: нет версий схемы и истории применённых шагов.
-- Поддерживается одна валюта (RUB).
-- Антифрод проверяет платёж после одобрения банком, и каждый отклонённый им платёж стоит двух вызовов банка: авторизации и void.
-- Крупные продавцы задаются в конфигурации вручную: горячих продавцов система сама не находит.
-- Retention Kafka на стенде — 1 час и 64 МБ на партицию: если Ledger отстанет сильнее, события удалятся непрочитанными. Таблица `processed_payments` растёт без очистки.
+- The database schema is changed by the same script that creates it at startup (`schema.sql`), without Flyway or EF Migrations: there are no schema versions and no history of applied steps.
+- Only one currency is supported (RUB).
+- The antifraud checks a payment after the bank's approval, so every payment it refuses costs two bank calls: an authorization and a void.
+- Large merchants are set in the configuration by hand: the system does not find hot merchants on its own.
+- Kafka retention on the stand is 1 hour and 64 MB per partition: if the Ledger falls further behind than that, events are deleted unread. The `processed_payments` table grows without cleanup.
 
-Полный список — [docs/limitations.md](docs/limitations.md), задачи на доработку — [docs/backlog.md](docs/backlog.md).
+The full list is in [docs/limitations.md](docs/limitations.md), and the improvement tasks are in [docs/backlog.md](docs/backlog.md).
 
-## Документация
+## Documentation
 
-| Документ | О чём |
+| Document | About |
 |---|---|
-| [docs/running.md](docs/running.md) | Полный порядок локального запуска, нагрузка, матрица этапа 3 |
-| [docs/history-service.md](docs/history-service.md) | API истории, восстановление (`--backfill`) и сверка (`--verify`) |
-| [docs/testing.md](docs/testing.md) | Что покрыто тестами и как они устроены |
-| [docs/decisions.md](docs/decisions.md) | Все решения: где в коде и почему |
-| [docs/limitations.md](docs/limitations.md), [docs/backlog.md](docs/backlog.md) | Ограничения и задачи на доработку |
-| [docs/load-testing.md](docs/load-testing.md) | Нагрузочные прогоны всех этапов |
-| [docs/postgres-experiments.md](docs/postgres-experiments.md) | Пять экспериментов на PostgreSQL |
-| [docs/antifraud-grpc-plan.md](docs/antifraud-grpc-plan.md) | Сравнение HTTP и gRPC в антифроде |
-| [docs/stage-1.md](docs/stage-1.md) … [stage-5.md](docs/stage-5.md), [stage-6.md](docs/stage-6.md) | Что сделано и измерено на каждом этапе; для этапа 6 — план |
-| [docs/stage-6-exercises.md](docs/stage-6-exercises.md) | Результаты стендовых учений и команды сверки вебхуков |
+| [docs/running.md](docs/running.md) | The full local startup procedure, load runs, the stage 3 matrix |
+| [docs/history-service.md](docs/history-service.md) | The history API, recovery (`--backfill`) and reconciliation (`--verify`) |
+| [docs/testing.md](docs/testing.md) | What the tests cover and how they are built |
+| [docs/decisions.md](docs/decisions.md) | All decisions: where in the code and why |
+| [docs/limitations.md](docs/limitations.md), [docs/backlog.md](docs/backlog.md) | Limitations and improvement tasks |
+| [docs/load-testing.md](docs/load-testing.md) | Load runs of all stages |
+| [docs/postgres-experiments.md](docs/postgres-experiments.md) | Five experiments on PostgreSQL |
+| [docs/antifraud-grpc-plan.md](docs/antifraud-grpc-plan.md) | Comparison of HTTP and gRPC in the antifraud |
+| [docs/stage-1.md](docs/stage-1.md) … [stage-5.md](docs/stage-5.md), [stage-6.md](docs/stage-6.md) | What was done and measured at each stage; for stage 6, the plan |
+| [docs/stage-6-exercises.md](docs/stage-6-exercises.md) | Results of the drills on the stand and the webhook reconciliation commands |
 
-Новый этап: одна строка в таблицу «Этапы» и ссылка на документ этапа. Остальное — в `docs/`.
+A new stage means one row in the "Stages" table and a link to the stage document. Everything else goes into `docs/`.

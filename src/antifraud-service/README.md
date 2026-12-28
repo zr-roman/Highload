@@ -1,8 +1,10 @@
-# Антифрод (Python)
+# Antifraud (Python)
 
-Проверка платежа после авторизации в банке: пропустить или отклонить. Payments.Api вызывает его на синхронном пути платежа, поэтому главное здесь — бюджет задержки и поведение при сбоях. Отказ антифрода отменяет авторизацию в банке — это сага этапа 4.
+**English** | [Русский](README.ru.md)
 
-Python 3.12, FastAPI + uvicorn, Pydantic, `redis.asyncio`; тесты — pytest, линтер — ruff, зависимости — uv.
+A check of a payment after its authorization at the bank: let it through or refuse it. Payments.Api calls it on the synchronous payment path, so what matters most here is the latency budget and the behaviour under failures. An antifraud refusal cancels the authorization at the bank: this is the stage 4 saga.
+
+Python 3.12, FastAPI + uvicorn, Pydantic, `redis.asyncio`; tests with pytest, linting with ruff, dependencies with uv.
 
 ## API
 
@@ -16,60 +18,60 @@ Python 3.12, FastAPI + uvicorn, Pydantic, `redis.asyncio`; тесты — pytest
 {"paymentId": "0192f0c8-0000-7000-8000-000000000001", "decision": "allow", "score": 0.0, "reasons": [], "modelVersion": "rules-2"}
 ```
 
-`decision` — `allow` или `deny`; `score` — риск от 0 до 1; `reasons` — коды сработавших правил; `modelVersion` — какие правила или модель приняли решение. Сумма — в копейках, `createdAt` — обязательно со смещением.
+`decision` is `allow` or `deny`; `score` is the risk from 0 to 1; `reasons` are the codes of the rules that fired; `modelVersion` says which rules or model made the decision. The amount is in kopecks, and `createdAt` must have an offset.
 
-Крупный продавец — тот, у кого в Payments.Api своя квота лимита запросов, — приходит со своим классом и квотой:
+A large merchant, one that has its own rate limit quota in Payments.Api, comes with its class and quota:
 
 ```json
 {"paymentId": "...", "merchantId": 1, "amount": 150000, "currency": "RUB", "createdAt": "2026-10-28T12:00:00Z", "merchantClass": "large", "quotaPerSecond": 1000}
 ```
 
-`merchantClass` — `standard` (по умолчанию) или `large`; `quotaPerSecond` обязателен для `large` и запрещён для `standard`. Квоты хранятся только в Payments.Api, здесь они не дублируются.
+`merchantClass` is `standard` (default) or `large`; `quotaPerSecond` is required for `large` and forbidden for `standard`. Quotas are stored only in Payments.Api and are not duplicated here.
 
-Проверка идемпотентна по `paymentId`: решение хранится в Redis, и повтор получает его как есть, даже если правила теперь ответили бы иначе. Поэтому Payments.Api может безопасно повторять запрос после таймаута.
+The check is idempotent by `paymentId`: the decision is stored in Redis, and a repeat gets it as is, even if the rules would now answer differently. So Payments.Api can safely retry a request after a timeout.
 
-Ошибки — с телом `{"error": "..."}`, как у эмулятора банка:
+Errors have the body `{"error": "..."}`, like those of the bank emulator:
 
-- 400 — неверный запрос, ошибка на стороне Payments.Api;
-- 503 с `{"error": "overloaded"}` — процесс уже работает над `ANTIFRAUD_MAX_IN_FLIGHT` проверками; эта отклонена сразу, без Redis. Для Payments.Api это тоже «исход неизвестен».
-- 503 — Redis недоступен или не ответил за `ANTIFRAUD_REDIS_TIMEOUT_MS`. Без Redis нет ни сохранённого решения, ни счётчика, поэтому ответу доверять нельзя. Для Payments.Api это «исход неизвестен».
+- 400: an invalid request, an error on the Payments.Api side;
+- 503 with `{"error": "overloaded"}`: the process is already working on `ANTIFRAUD_MAX_IN_FLIGHT` checks; this one is rejected at once, without Redis. For Payments.Api this is an "unknown outcome" too.
+- 503: Redis is unavailable or did not answer within `ANTIFRAUD_REDIS_TIMEOUT_MS`. Without Redis there is neither a stored decision nor a counter, so an answer could not be trusted. For Payments.Api this is an "unknown outcome".
 
-**`GET /healthz`** — 200 и `ok`.
+**`GET /healthz`**: 200 and `ok`.
 
-## Правило частоты
+## The velocity rule
 
-Не больше N платежей одного продавца за окно, иначе `deny` с причиной `velocity`.
+At most N payments of one merchant per window, otherwise `deny` with the reason `velocity`.
 
-- **Лимит.** Обычный продавец — `ANTIFRAUD_VELOCITY_LIMIT` за `ANTIFRAUD_VELOCITY_WINDOW_SECONDS`. Крупный — квота × длина окна: правило не режет темп, который пропускает лимитер Payments.Api. Нулевой лимит отклоняет всё — так проверяется отмена авторизации.
-- **Окно** фиксированное, по `createdAt` платежа, а не по времени проверки. Платежи, которые ждали перепроверки, пока антифрод лежал, считаются в своих окнах и не сваливаются в текущее. На стыке окон пройдёт до двух лимитов — для первого правила допустимо.
-- **Один платёж — одно увеличение счётчика.** Lua-скрипт за один шаг ставит платежу отметку с его номером в окне и увеличивает счётчик. Дубль, который не застал сохранённого решения, получает тот же номер и ничего не добавляет. Поэтому решение по платежу не зависит от того, сколько раз его проверили.
-- **Ключи:** `af:velocity:{merchantId}:{номер окна}` — счётчик, `af:counted:{paymentId}` — отметка; живут два окна. Решение — `af:decision:{paymentId}`, живёт `ANTIFRAUD_DECISION_TTL_SECONDS`.
+- **The limit.** An ordinary merchant gets `ANTIFRAUD_VELOCITY_LIMIT` per `ANTIFRAUD_VELOCITY_WINDOW_SECONDS`. A large one gets quota × window length: the rule does not cut a rate that the Payments.Api limiter lets through. A zero limit refuses everything, which is how cancelling an authorization is tested.
+- **The window** is fixed and based on the payment's `createdAt`, not on the time of the check. Payments that waited for a repeated check while the antifraud was down are counted in their own windows and do not pile up in the current one. At the boundary of two windows up to two limits can pass, which is acceptable for a first rule.
+- **One payment is one increment of the counter.** In one step a Lua script marks the payment with its number in the window and increments the counter. A duplicate that did not find a stored decision gets the same number and adds nothing. So the decision on a payment does not depend on how many times it was checked.
+- **Keys:** `af:velocity:{merchantId}:{window number}` is the counter and `af:counted:{paymentId}` is the mark; both live for two windows. The decision is `af:decision:{paymentId}` and lives for `ANTIFRAUD_DECISION_TTL_SECONDS`.
 
-## Настройки
+## Settings
 
-| Переменная | По умолчанию | Что делает |
+| Variable | Default | What it does |
 |---|---|---|
-| `ANTIFRAUD_REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis для счётчиков и сохранённых решений |
-| `ANTIFRAUD_VELOCITY_LIMIT` | 100 | не больше стольких платежей одного обычного продавца… |
-| `ANTIFRAUD_VELOCITY_WINDOW_SECONDS` | 60 | …за такое окно |
-| `ANTIFRAUD_DECISION_TTL_SECONDS` | 86400 | сколько хранится решение для повторов |
-| `ANTIFRAUD_MAX_IN_FLIGHT` | 8 | сколько проверок процесс берёт одновременно; следующая получает 503 сразу. 0 — без лимита. Без него перегруженный процесс берёт всё, проверки выходят за таймаут Redis, и решений становится почти ноль ([docs/load-testing.md](../../docs/load-testing.md), «Обвал за пределом мощности») |
-| `ANTIFRAUD_REDIS_TIMEOUT_MS` | 20 | Redis, не ответивший за это время, считается недоступным: ответ 503. Попытка Payments.Api — 50 мс |
-| `ANTIFRAUD_DENY_MERCHANTS` | пусто | диапазон продавцов `FROM-TO` (включительно), которых проверка всегда отклоняет с причиной `test_merchant`; пусто — такого нет. В k3d диапазон `9900000000-9999999999` закреплён за smoke: банк одобряет платёж, а сага отменяет авторизацию и получает `voided` |
+| `ANTIFRAUD_REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis for the counters and stored decisions |
+| `ANTIFRAUD_VELOCITY_LIMIT` | 100 | at most this many payments of one ordinary merchant… |
+| `ANTIFRAUD_VELOCITY_WINDOW_SECONDS` | 60 | …per this window |
+| `ANTIFRAUD_DECISION_TTL_SECONDS` | 86400 | how long a decision is kept for repeats |
+| `ANTIFRAUD_MAX_IN_FLIGHT` | 8 | how many checks a process takes at a time; the next one gets a 503 at once. 0 means no limit. Without it an overloaded process takes everything, checks run past the Redis timeout, and the number of decisions drops to almost zero ([docs/load-testing.md](../../docs/load-testing.md), "Collapse beyond capacity") |
+| `ANTIFRAUD_REDIS_TIMEOUT_MS` | 20 | a Redis that did not answer within this time is considered unavailable: a 503 response. A Payments.Api attempt is 50 ms |
+| `ANTIFRAUD_DENY_MERCHANTS` | empty | the merchant range `FROM-TO` (inclusive) that the check always refuses with the reason `test_merchant`; empty means there is none. In k3d the range `9900000000-9999999999` is reserved for the smoke test: the bank approves the payment, and the saga cancels the authorization and gets `voided` |
 
-Неверное значение — сервис не стартует.
+With an invalid value the service does not start.
 
-На Windows таймаут Redis в 20 мс даёт ложные 503 даже без нагрузки: таймауты `asyncio` там огрубляются часами с шагом около 15,6 мс. Для локальных замеров ставьте `ANTIFRAUD_REDIS_TIMEOUT_MS=500` ([docs/load-testing.md](../../docs/load-testing.md), «Этап 4: антифрод, первый замер»).
+On Windows a Redis timeout of 20 ms gives false 503s even without load: `asyncio` timeouts there are coarsened by a clock with a step of about 15.6 ms. For local measurements set `ANTIFRAUD_REDIS_TIMEOUT_MS=500` ([docs/load-testing.md](../../docs/load-testing.md), "Stage 4: antifraud, first measurement").
 
-## Запуск
+## Running
 
-Один раз — uv (он же поставит Python 3.12):
+Once, install uv (it will also install Python 3.12):
 
 ```powershell
 winget install --id=astral-sh.uv -e
 ```
 
-Redis поднимается вместе с Kafka: `docker compose up -d` в корне репозитория.
+Redis comes up together with Kafka: `docker compose up -d` in the repository root.
 
 ```powershell
 cd src\antifraud-service
@@ -77,18 +79,18 @@ uv sync
 uv run uvicorn antifraud.main:app --host 127.0.0.1 --port 5400 --workers 4
 ```
 
-`--workers` — несколько процессов: из-за GIL один процесс Python занимает одно ядро.
+`--workers` sets several processes: because of the GIL one Python process occupies one core.
 
-Проверка:
+Check:
 
 ```powershell
 $body = '{"paymentId":"0192f0c8-0000-7000-8000-000000000001","merchantId":42,"amount":150000,"currency":"RUB","createdAt":"2026-10-28T12:00:00Z"}'
 Invoke-RestMethod -Method Post -Uri http://localhost:5400/v1/checks -ContentType "application/json" -Body $body
 ```
 
-### Проверка по gRPC
+### Checking over gRPC
 
-Для сравнения транспортов запустите антифрод с двумя портами. В PowerShell из корня репозитория:
+To compare the transports, start the antifraud with two ports. In PowerShell from the repository root:
 
 ```powershell
 cd src\antifraud-service
@@ -97,24 +99,24 @@ $env:ANTIFRAUD_GRPC_BIND = "127.0.0.1:5401"
 uv run uvicorn antifraud.main:app --host 127.0.0.1 --port 5400 --workers 1
 ```
 
-В другом окне из корня репозитория запустите Payments.Api:
+In another window, start Payments.Api from the repository root:
 
 ```powershell
 $env:Antifraud__Mode = "Grpc"
 dotnet run --project src\Payments.Api
 ```
 
-Оба транспорта используют один Redis, одни правила и общий лимит одновременных проверок. Для сравнения с HTTP задайте
-`$env:Antifraud__Mode = "Http"` и перезапустите только Payments.Api. `Http` — режим по умолчанию. Адрес gRPC задаётся
-через `Antifraud__GrpcAddress` (локально `http://localhost:5401`, в Kubernetes `http://antifraud:5401`).
-Для проверки через `POST /payments` запускайте банк и остальной стенд как в [docs/running.md](../../docs/running.md). Используйте новый
-`Idempotency-Key` для каждого нового платежа. Метрика `payments.antifraud.decisions` показывает исход проверки.
+Both transports use one Redis, the same rules and a common limit on concurrent checks. To compare with HTTP, set
+`$env:Antifraud__Mode = "Http"` and restart only Payments.Api. `Http` is the default mode. The gRPC address is set
+with `Antifraud__GrpcAddress` (`http://localhost:5401` locally, `http://antifraud:5401` in Kubernetes).
+To check through `POST /payments`, start the bank and the rest of the stand as in [docs/running.md](../../docs/running.md). Use a new
+`Idempotency-Key` for every new payment. The `payments.antifraud.decisions` metric shows the outcome of the check.
 
-Контракт — [antifraud_v1.proto](antifraud/antifraud_v1.proto), метод `highload.antifraud.v1.Antifraud/CheckPayment`.
-Оба решения, `allow` и `deny`, приходят с успешным статусом RPC. Ошибка входных данных даёт `INVALID_ARGUMENT`,
-отказ Redis — `UNAVAILABLE`, перегрузка — `RESOURCE_EXHAUSTED`. Повтор использует тот же `paymentId`.
+The contract is [antifraud_v1.proto](antifraud/antifraud_v1.proto), method `highload.antifraud.v1.Antifraud/CheckPayment`.
+Both decisions, `allow` and `deny`, come with a successful RPC status. An input data error gives `INVALID_ARGUMENT`,
+a Redis failure gives `UNAVAILABLE`, and an overload gives `RESOURCE_EXHAUSTED`. A retry uses the same `paymentId`.
 
-## Тесты и линтер
+## Tests and linter
 
 ```powershell
 uv run pytest
@@ -122,47 +124,47 @@ uv run ruff check .
 uv run ruff format .
 ```
 
-Тестам не нужен запущенный Redis: вместо него — fakeredis, Redis в памяти с тем же API. Lua-скрипты он выполняет через lupa — её ставит `fakeredis[lua]` из dev-зависимостей.
+The tests do not need a running Redis: they use fakeredis instead, an in-memory Redis with the same API. It runs Lua scripts through lupa, which is installed by `fakeredis[lua]` from the dev dependencies.
 
-## Телеметрия
+## Telemetry
 
-Если задан `OTEL_EXPORTER_OTLP_ENDPOINT`, каждый процесс отправляет метрики и спаны по OTLP/gRPC. Без этой переменной экспорт выключен. В Kubernetes адрес коллектора и имя сервиса заданы в Deployment, имя пода передаётся как `service.instance.id`. Для локального запуска рядом с Compose dashboard в PowerShell:
+If `OTEL_EXPORTER_OTLP_ENDPOINT` is set, every process sends metrics and spans over OTLP/gRPC. Without this variable the export is off. In Kubernetes the collector address and the service name are set in the Deployment, and the pod name is passed as `service.instance.id`. For a local run next to the Compose dashboard in PowerShell:
 
 ```powershell
 $env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4317"
 $env:OTEL_SERVICE_NAME = "antifraud"
 ```
 
-`antifraud.checks` и `antifraud.check.duration` учитывают входящие проверки по транспорту и исходу обработки, `antifraud.decisions` — возвращённые решения `allow` и `deny`, `antifraud.failures` — перегрузку и ошибки Redis. Метки не содержат ID платежей и продавцов. Счётчики учитывают вызовы, включая повторы одного платежа. Спан `antifraud.check` наследует W3C `traceparent` из HTTP или gRPC, а вложенные спаны `redis.decision.get`, `redis.decision.set` и `redis.velocity` показывают время Redis. `/healthz` не создаёт спан проверки. Корневые трассы выбираются с вероятностью `OTEL_TRACES_SAMPLER_ARG` (по умолчанию 0,01); решение родительской трассы сохраняется. При недоступности коллектора проверки продолжают работать, однако телеметрия может потеряться.
+`antifraud.checks` and `antifraud.check.duration` count incoming checks by transport and processing outcome, `antifraud.decisions` counts the returned `allow` and `deny` decisions, and `antifraud.failures` counts overloads and Redis errors. The labels contain no payment or merchant IDs. The counters count calls, including repeats of one payment. The `antifraud.check` span inherits the W3C `traceparent` from HTTP or gRPC, and the nested spans `redis.decision.get`, `redis.decision.set` and `redis.velocity` show the Redis time. `/healthz` does not create a check span. Root traces are sampled with the probability `OTEL_TRACES_SAMPLER_ARG` (0.01 by default); the decision of a parent trace is preserved. If the collector is unavailable, checks keep working, but telemetry may be lost.
 
-Счётчик `antifraud.redis.errors` (в Prometheus `antifraud_redis_errors_total`) уточняет ошибки Redis по меткам `transport` (`http`, `grpc`), `operation` (`decision_get`, `decision_set`, `velocity`) и `error_type` (`timeout`, `connection`, `response`, `other`). Он дополняет, а не заменяет `antifraud.failures`: одну ошибку можно увидеть в обоих счётчиках, их нельзя складывать. Сообщения исключений, адреса и ключи Redis в метки не попадают. Тип `timeout` включает как таймаут подключения, так и таймаут чтения; операция обозначает этап проверки, а не обязательно точную команду Redis или фазу сетевого соединения. Для `velocity` внутрь одного этапа входят выполнение и возможная загрузка Lua-скрипта.
+The `antifraud.redis.errors` counter (`antifraud_redis_errors_total` in Prometheus) details Redis errors by the labels `transport` (`http`, `grpc`), `operation` (`decision_get`, `decision_set`, `velocity`) and `error_type` (`timeout`, `connection`, `response`, `other`). It complements `antifraud.failures` rather than replacing it: one error can appear in both counters, and they must not be added up. Exception messages, addresses and Redis keys do not get into the labels. The `timeout` type includes both a connect timeout and a read timeout; the operation denotes the stage of the check, not necessarily an exact Redis command or a phase of the network connection. For `velocity`, a single stage includes both running the Lua script and possibly loading it.
 
-Например, после развёртывания нового образа распределение ошибок за пять минут можно посмотреть в Prometheus:
+For example, after a new image is deployed, the distribution of errors over five minutes can be viewed in Prometheus:
 
 ```promql
 sum by (transport, operation, error_type) (increase(antifraud_redis_errors_total[5m]))
 ```
 
-Отсутствие серии до первой ошибки не означает отсутствие телеметрии: отдельно проверяйте поступление `antifraud_checks_total`. Новая серия появляется только после первой ошибки; если первый экспорт уже содержит несколько ошибок, `increase` не увидит их до первой сохранённой точки и может показать ноль. Для новой серии дополнительно смотрите абсолютное значение `antifraud_redis_errors_total` и время первого появления. Абсолютный счётчик действует с запуска процесса, а не за выбранный интервал; при перезапусках и задержках экспорта его нельзя без проверки считать точным числом ошибок прогона.
+The absence of a series before the first error does not mean the absence of telemetry: check separately that `antifraud_checks_total` is arriving. A new series appears only after the first error; if the first export already contains several errors, `increase` will not see those from before the first stored point and may show zero. For a new series, also look at the absolute value of `antifraud_redis_errors_total` and the time it first appeared. The absolute counter covers the time since the process started, not the chosen interval; with restarts and export delays it cannot be taken as the exact number of errors in a run without checking.
 
-В Aspire Dashboard откройте `http://localhost:18888`, раздел Metrics, источник `antifraud`; в Traces найдите `antifraud.check` или идентификатор родительского запроса. На Kubernetes-стенде данные также проходят через существующий OpenTelemetry Collector в Prometheus. Сбор и влияние телеметрии на нагрузку зависят от конфигурации стенда и требуют отдельного измерения.
+In the Aspire Dashboard open `http://localhost:18888`, section Metrics, source `antifraud`; in Traces find `antifraud.check` or the identifier of the parent request. On the Kubernetes stand the data also goes through the existing OpenTelemetry Collector to Prometheus. Collection and the effect of telemetry on the load depend on the configuration of the stand and need a separate measurement.
 
-## Структура
+## Structure
 
-- `antifraud/main.py` — приложение FastAPI, маршруты, Redis и настройки на старте процесса, ответы 400 и 503.
-- `antifraud/models.py` — контракт: запрос и ответ, JSON в camelCase.
-- `antifraud/checker.py` — решение по платежу: идемпотентность по `paymentId` и правила.
-- `antifraud/velocity.py` — правило частоты: лимит по классу продавца, окно, Lua-скрипт счётчика.
-- `antifraud/features.py` — признаки платежа, общие для сервиса и обучения модели.
-- `antifraud/settings.py` — настройки из переменных окружения.
-- `tests/conftest.py` — общие фикстуры: настройки, Redis в памяти, приложение с подменённым Redis.
-- `tests/test_api.py` — контракт через HTTP: ответ в camelCase, повтор, 400 на неверный запрос, 503 без Redis.
-- `tests/test_checker.py` — идемпотентность: повтор, одновременные дубли, срок хранения решения.
-- `tests/test_velocity.py` — правило частоты: лимиты обычного и крупного продавца, дубли, окна.
-- `tests/test_settings.py` — значения по умолчанию и отказ стартовать с неверными.
+- `antifraud/main.py`: the FastAPI application, routes, Redis and settings at process start, 400 and 503 responses.
+- `antifraud/models.py`: the contract: request and response, JSON in camelCase.
+- `antifraud/checker.py`: the decision on a payment: idempotency by `paymentId` and the rules.
+- `antifraud/velocity.py`: the velocity rule: the limit by merchant class, the window, the Lua counter script.
+- `antifraud/features.py`: payment features shared by the service and model training.
+- `antifraud/settings.py`: settings from environment variables.
+- `tests/conftest.py`: common fixtures: settings, in-memory Redis, the application with a substituted Redis.
+- `tests/test_api.py`: the contract over HTTP: a camelCase response, a repeat, 400 for an invalid request, 503 without Redis.
+- `tests/test_checker.py`: idempotency: a repeat, simultaneous duplicates, the retention of a decision.
+- `tests/test_velocity.py`: the velocity rule: limits of an ordinary and a large merchant, duplicates, windows.
+- `tests/test_settings.py`: default values and refusing to start with invalid ones.
 
-## Что дальше
+## What is next
 
-1. Замер k6: p99 не больше 20 мс при 1000 RPS.
-2. Сравнить нагрузку с телеметрией и без неё, проверить данные в Prometheus после выкатки.
-3. Модель поверх правил — отдельным этапом.
+1. A k6 measurement: p99 of at most 20 ms at 1000 RPS.
+2. Compare the load with and without telemetry, and check the data in Prometheus after the rollout.
+3. A model on top of the rules, as a separate stage.

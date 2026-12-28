@@ -1,28 +1,30 @@
-# Тестовый получатель вебхуков
+# Test webhook receiver
 
-`webhook-sink` — учебный HTTP-получатель для испытания будущего доставщика. Он проверяет подпись по исходным байтам и временное окно по [контракту](../../../../docs/webhooks-contract.md). Состояние хранится в памяти одного процесса и теряется при перезапуске; это не промышленный сервис. Доступ к `GET /received` не защищён, поэтому использовать получатель следует только на закрытом тестовом стенде.
+**English** | [Русский](README.ru.md)
 
-## Настройки
+`webhook-sink` is a learning HTTP receiver for testing the future deliverer. It checks the signature against the original bytes and the time window according to the [contract](../../../../docs/webhooks-contract.md). The state is kept in the memory of one process and is lost on a restart; this is not a production service. Access to `GET /received` is not protected, so the receiver should be used only on a private test stand.
 
-| Переменная | Назначение |
+## Settings
+
+| Variable | Purpose |
 |---|---|
-| `SINK_SECRET` | Обязательный тестовый секрет подписи. Он не возвращается в ответах и не записывается в журнал. |
-| `SINK_ADDR` | Адрес HTTP-сервера, по умолчанию `:5600`. |
-| `SINK_MODE` | `normal` (по умолчанию), `delay`, `status`, `hang`, `disconnect` или `every`. |
-| `SINK_DELAY` | Задержка в режиме `delay`, например `500ms` или `2s`; по умолчанию `100ms`, максимум 1 час. |
-| `SINK_STATUS` | Код ответа в режиме `status`, от 400 до 599; по умолчанию 503. |
-| `SINK_RETRY_AFTER` | Необязательное значение заголовка `Retry-After` для ответов 429 и 503. |
-| `SINK_FAIL_EVERY` | В режиме `every` каждый k-й проверенный запрос получает 503; по умолчанию k = 2. |
+| `SINK_SECRET` | The required test secret for the signature. It is not returned in responses and not written to the log. |
+| `SINK_ADDR` | The HTTP server address, `:5600` by default. |
+| `SINK_MODE` | `normal` (default), `delay`, `status`, `hang`, `disconnect` or `every`. |
+| `SINK_DELAY` | The delay in `delay` mode, for example `500ms` or `2s`; `100ms` by default, 1 hour at most. |
+| `SINK_STATUS` | The response code in `status` mode, from 400 to 599; 503 by default. |
+| `SINK_RETRY_AFTER` | An optional `Retry-After` header value for 429 and 503 responses. |
+| `SINK_FAIL_EVERY` | In `every` mode, every k-th verified request gets a 503; k = 2 by default. |
 
-`normal` возвращает 204; `delay` откладывает успешный ответ; `status` возвращает заданную ошибку; `hang` ждёт отмены запроса; `disconnect` закрывает соединение без ответа. В неуспешных режимах событие не сохраняется как принятое. При `every` счётчик общий для всех корректно подписанных запросов, а не отдельный для продавца.
+`normal` returns 204; `delay` postpones the successful response; `status` returns the given error; `hang` waits for the request to be cancelled; `disconnect` closes the connection without a response. In the failing modes the event is not stored as accepted. With `every`, the counter is common to all correctly signed requests, not separate per merchant.
 
-`POST /webhook` принимает JSON размером до 1 МиБ и требует три заголовка подписи. `eventId` в теле должен совпадать с `Webhook-Id`. Неверная подпись или старая метка времени дают 401, неверное тело — 400. `GET /received` возвращает число корректных подписанных попыток и принятые события с числом доставок и дублей; неверные подписи в счётчик попыток не входят. Порядок событий в ответе не гарантируется. `GET /healthz` проверяет работу HTTP-сервера.
+`POST /webhook` accepts JSON of up to 1 MiB and requires the three signature headers. The `eventId` in the body must match `Webhook-Id`. An invalid signature or an old timestamp gives a 401, an invalid body a 400. `GET /received` returns the number of correctly signed attempts and the accepted events with the number of deliveries and duplicates; invalid signatures are not included in the attempt counter. The order of events in the response is not guaranteed. `GET /healthz` checks that the HTTP server is working.
 
-Для smoke на закрытом учебном стенде настройка `SINK_ALLOW_TEST_SECRETS=true` включает тестовые `PUT` и `DELETE /__test__/secrets/{merchantId}`. PUT принимает JSON с полем `secret`: sink проверяет события этого продавца отдельным секретом, не меняя общий `SINK_SECRET`; DELETE удаляет запись из памяти. Секреты не возвращаются в ответах. Эти методы не имеют аутентификации, поэтому режим выключен по умолчанию и разрешён только для тестового sink внутри доверенного стенда; открывать его наружу нельзя.
+For the smoke test on a private learning stand, the setting `SINK_ALLOW_TEST_SECRETS=true` enables the test methods `PUT` and `DELETE /__test__/secrets/{merchantId}`. PUT accepts JSON with a `secret` field: the sink then checks this merchant's events with a separate secret, without changing the common `SINK_SECRET`; DELETE removes the record from memory. Secrets are not returned in responses. These methods have no authentication, so the mode is off by default and allowed only for a test sink inside a trusted stand; it must not be exposed to the outside.
 
-## Локальный запуск
+## Running locally
 
-Из корня репозитория в PowerShell:
+From the repository root in PowerShell:
 
 ```powershell
 cd E:\Projects\Highload\src\webhook-service
@@ -30,7 +32,7 @@ $env:SINK_SECRET = "whsec_local_test"
 go run ./cmd/webhook-sink
 ```
 
-Оставьте это окно открытым. В другом окне создайте и отправьте подписанное событие:
+Leave this window open. In another window, create and send a signed event:
 
 ```powershell
 $secret = "whsec_local_test"
@@ -45,9 +47,9 @@ Invoke-WebRequest http://localhost:5600/webhook -Method Post -Headers $headers -
 Invoke-RestMethod http://localhost:5600/received
 ```
 
-Ожидается ответ 204 и одно событие. Повторите `Invoke-WebRequest` в пределах пяти минут и снова запросите `/received`: `duplicates` увеличится. Через пять минут нужно заново сформировать метку времени и подпись. Остановите получатель через `Ctrl+C`.
+The expected result is a 204 response and one event. Repeat `Invoke-WebRequest` within five minutes and request `/received` again: `duplicates` will increase. After five minutes the timestamp and the signature have to be generated again. Stop the receiver with `Ctrl+C`.
 
-Для другого режима задайте переменные перед запуском. Например:
+For another mode, set the variables before starting. For example:
 
 ```powershell
 $env:SINK_MODE = "status"
@@ -63,11 +65,11 @@ docker build -f src/webhook-service/cmd/webhook-sink/Dockerfile -t webhook-sink:
 docker run --rm -p 5600:5600 -e SINK_SECRET=whsec_local_test webhook-sink:dev
 ```
 
-Образ запускается без root. Backend CI собирает и публикует `ghcr.io/zr-roman/webhook-sink` после успешных проверок, а затем обновляет тег в Kustomize. Публикация также включает проверку Trivy, подпись и SBOM.
+The image runs without root. Backend CI builds and publishes `ghcr.io/zr-roman/webhook-sink` after the checks succeed, and then updates the tag in Kustomize. Publishing also includes a Trivy check, a signature and an SBOM.
 
-## Проверка в k3d
+## Checking in k3d
 
-После отправки изменений и завершения Backend CI дождитесь коммита CI с тегом образа и синхронизации Argo CD. Пока опубликованного тега нет, pod может находиться в `ImagePullBackOff`.
+After pushing the changes and once Backend CI has finished, wait for the CI commit with the image tag and for Argo CD to synchronize. Until there is a published tag, the pod may be in `ImagePullBackOff`.
 
 ```powershell
 kubectl -n argocd get application highload
@@ -78,11 +80,11 @@ kubectl -n highload get deployment webhook-sink -o jsonpath='{.spec.template.spe
 kubectl -n highload port-forward service/webhook-sink 15600:5600
 ```
 
-В другом окне:
+In another window:
 
 ```powershell
 Invoke-WebRequest http://localhost:15600/healthz
 Invoke-RestMethod http://localhost:15600/received
 ```
 
-Для проверки подписи используйте команды из раздела «Локальный запуск», заменив порт `5600` на `15600`. Настройка в манифесте использует публичное тестовое значение `whsec_local_test`; это не секрет продавца, и для реальных уведомлений его использовать нельзя. Сетевые политики разрешают доступ к получателю только из `webhook-service`; тест через `kubectl port-forward` проходит отдельно. Получатель хранит события в памяти одной реплики и при перезапуске теряет их.
+To check the signature, use the commands from "Running locally", replacing port `5600` with `15600`. The configuration in the manifest uses the public test value `whsec_local_test`; it is not a merchant's secret and must not be used for real notifications. The network policies allow access to the receiver only from `webhook-service`; a test through `kubectl port-forward` goes separately. The receiver keeps events in the memory of a single replica and loses them on a restart.

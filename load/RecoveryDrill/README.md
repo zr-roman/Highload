@@ -1,42 +1,44 @@
-# Учение по восстановлению платежа
+# Payment recovery drill
 
-`load/recovery-drill.ps1` проверяет переход платежа на ручной разбор после пяти ошибок восстановления и возвращение в обработку. Скрипт предназначен только для отдельного учебного стенда `k3d-highload`. Он не запускает эмулятор банка заново.
+**English** | [Русский](README.ru.md)
 
-Учение создаёт **синтетическую запись непосредственно в PostgreSQL**, а не отправляет запрос на авторизацию. Перед созданием и возвратом в обработку оно проверяет, что банк отвечает 404 для случайного ID: решения и удержания по нему нет. После устранения сбоя обычное восстановление должно присвоить статус `declined`. Запись и событие итогового статуса остаются на стенде; настоящие данные или продакшен для этого сценария не подходят.
+`load/recovery-drill.ps1` checks that a payment goes to manual review after five recovery errors and can be returned to processing. The script is intended only for the separate learning stand `k3d-highload`. It does not restart the bank emulator.
 
-## Требования
+The drill creates a **synthetic record directly in PostgreSQL** rather than sending an authorization request. Before creating the record and before returning it to processing, it checks that the bank answers 404 for the random ID: there is no decision and no hold for it. After the fault is removed, ordinary recovery must assign the status `declined`. The record and the final-status event stay on the stand; real data or production is not suitable for this scenario.
 
-- PowerShell 7, `kubectl`, доступ к кластеру `k3d-highload`, к PostgreSQL через `kubectl exec`, Prometheus и эмулятору банка через `port-forward`.
-- В кластере развёрнут образ Payments API с поддержкой `Recovery:DrillPaymentId`. Изменения исходного кода сами по себе не обновляют работающие поды: образ требуется собрать, опубликовать и развернуть до запуска.
-- Argo CD должен показывать `Synced` и `Healthy`, Payments API должен быть готов. Аннотация `argocd.argoproj.io/skip-reconcile` и переменные `ASPNETCORE_ENVIRONMENT`, `DOTNET_ENVIRONMENT`, `Recovery__DrillPaymentId` в Deployment Payments API до запуска должны отсутствовать.
-- Нет других учений или нагрузочных прогонов; в очереди нет платежей с ошибками восстановления или на ручном разборе. Метрика ручного разбора равна нулю, правило `PaymentsRecoveryManualReview` загружено и не активно. Учение может вызвать критический алерт и внешние уведомления.
-- Нужны разрешения на создание ConfigMap `recovery-drill-lock`, изменение Deployment и аннотации приложения Argo CD, чтение Prometheus и создание записи в базе. Блокировка предотвращает одновременный запуск этого скрипта, но другие инструменты учений о ней не знают.
+## Requirements
 
-Запускайте из корня репозитория. Предварительная проверка открывает временные подключения и создаёт локальный отчёт, но не меняет стенд и не создаёт платёж:
+- PowerShell 7, `kubectl`, access to the `k3d-highload` cluster, to PostgreSQL through `kubectl exec`, and to Prometheus and the bank emulator through `port-forward`.
+- A Payments API image with `Recovery:DrillPaymentId` support is deployed in the cluster. Source changes by themselves do not update running pods: the image has to be built, published and deployed before the run.
+- Argo CD must show `Synced` and `Healthy`, and the Payments API must be ready. Before the run, the annotation `argocd.argoproj.io/skip-reconcile` and the variables `ASPNETCORE_ENVIRONMENT`, `DOTNET_ENVIRONMENT` and `Recovery__DrillPaymentId` in the Payments API Deployment must be absent.
+- There are no other drills or load runs; the queue has no payments with recovery errors or under manual review. The manual review metric is zero, and the `PaymentsRecoveryManualReview` rule is loaded and not active. The drill may trigger a critical alert and external notifications.
+- You need permissions to create the ConfigMap `recovery-drill-lock`, change the Deployment and the annotation of the Argo CD application, read Prometheus and create a record in the database. The lock prevents this script from running twice at once, but other drill tools do not know about it.
+
+Run it from the repository root. The preflight check opens temporary connections and creates a local report but does not change the stand and does not create a payment:
 
 ```powershell
 cd E:\Projects\Highload
 pwsh -File load/recovery-drill.ps1 -Preflight
 ```
 
-Полное учение занимает не менее нескольких минут: реальные интервалы повторов — 30, 60, 120 и 240 секунд, к ним добавляется время ожидания очередного прохода и алерта.
+The full drill takes at least several minutes: the real retry intervals are 30, 60, 120 and 240 seconds, plus the time to wait for the next pass and the alert.
 
 ```powershell
 cd E:\Projects\Highload
 pwsh -File load/recovery-drill.ps1
 ```
 
-Скрипт записывает отчёт и журналы подключений в `load/reports/recovery-drill-<время>-<ID>/`. Если проверка не прошла, он завершится с ненулевым кодом; текст ошибки и ID платежа будут в отчёте.
+The script writes a report and connection logs to `load/reports/recovery-drill-<time>-<ID>/`. If a check fails, it exits with a non-zero code; the error text and the payment ID will be in the report.
 
-## Как это работает
+## How it works
 
-Скрипт приостанавливает согласование приложения Argo CD и временно задаёт Deployment Payments API окружение `RecoveryDrill` и `Recovery__DrillPaymentId`. Поды проходят обычную выкатку. Исключение вызывается только при восстановлении платежа с указанным UUID; в остальных окружениях при настройке приложения UUID сбрасывается, а по умолчанию не задан. Инструмент ожидает пятую ошибку, отметку `manual_review` и алерт. Затем он отключает сбой, дожидается выкатки и повторно проверяет 404 в банке. Только после этого он сбрасывает поля очереди у своего ID и ждёт `declined`, нулевую метрику и исчезновение алерта. После завершения проверяет, что на момент запроса в Ledger нет проводок и отметки обработки этого отклонённого платежа.
+The script suspends reconciliation of the Argo CD application and temporarily gives the Payments API Deployment the `RecoveryDrill` environment and `Recovery__DrillPaymentId`. The pods go through a normal rollout. The exception is thrown only when recovering the payment with the given UUID; in other environments the UUID is cleared when the application is configured, and by default it is not set. The tool waits for the fifth error, the `manual_review` mark and the alert. Then it turns the fault off, waits for the rollout and checks for the bank's 404 again. Only after that does it reset the queue fields of its own ID and wait for `declined`, a zero metric and the alert to disappear. After completion it checks that at the moment of the query the Ledger has no postings and no processing mark for this declined payment.
 
-В отчёте фиксируются наблюдаемые значения `recovery_attempts` и `retry_after`. Время, когда инструмент увидел попытку, отличается от фактического времени самой попытки из-за интервала опроса; отчёт не устанавливает точную длительность между всеми попытками. Восстановление срабатывает по своему расписанию, поэтому интервалы могут быть длиннее заданной задержки. После выкатки старые ряды метрик завершённых подов могут оставаться в Prometheus до пяти минут: пока в них сохранилась единица, алерт остаётся активным. Скрипт ждёт его погашения до восьми минут после завершения платежа и сообщает последние значения при таймауте.
+The report records the observed values of `recovery_attempts` and `retry_after`. The time at which the tool saw an attempt differs from the actual time of the attempt because of the polling interval; the report does not establish the exact duration between all attempts. Recovery runs on its own schedule, so the intervals may be longer than the configured delay. After a rollout, old metric series of finished pods may remain in Prometheus for up to five minutes: as long as they still hold a one, the alert stays active. The script waits up to eight minutes after the payment has finished for the alert to clear, and reports the last values on a timeout.
 
-## Если учение прервалось
+## If the drill was interrupted
 
-В `finally` скрипт пытается удалить временные переменные Deployment, дождаться выкатки, возобновить согласование Argo CD и удалить свою блокировку. Принудительное завершение процесса, отключение компьютера или недоступность Kubernetes могут помешать очистке. После сбоя проверьте отчёт и стенд:
+In `finally` the script tries to delete the temporary Deployment variables, wait for the rollout, resume Argo CD reconciliation and delete its lock. A forced end of the process, a computer shutdown or an unavailable Kubernetes may prevent the cleanup. After a failure, check the report and the stand:
 
 ```powershell
 kubectl -n highload get deployment payments-api
@@ -45,7 +47,7 @@ kubectl -n argocd get application highload -o yaml
 kubectl -n highload get configmap recovery-drill-lock
 ```
 
-Если в Deployment остались именно временные переменные этого учения и они отсутствовали до него, удалите их, дождитесь выкатки, затем снимите аннотацию и удалите оставшуюся блокировку:
+If the Deployment still has the temporary variables of this very drill, and they were absent before it, delete them, wait for the rollout, then remove the annotation and delete the remaining lock:
 
 ```powershell
 kubectl -n highload set env deployment/payments-api ASPNETCORE_ENVIRONMENT- Recovery__DrillPaymentId-
@@ -55,4 +57,4 @@ kubectl -n highload delete configmap recovery-drill-lock
 kubectl -n argocd get application highload
 ```
 
-Не сбрасывайте вручную `manual_review`, пока не проверили ID из отчёта, текущий статус платежа и ответ банка. Скрипт не возвращает платёж в обработку при ошибке проверки банка; его состояние может потребовать ручного разбора. Если сбой был отключён до перехода на ручной разбор, синтетический платёж может завершиться при следующем проходе восстановления.
+Do not reset `manual_review` by hand until you have checked the ID from the report, the current status of the payment and the bank's answer. The script does not return the payment to processing if the bank check fails; its state may need manual review. If the fault was turned off before the move to manual review, the synthetic payment may finish on the next recovery pass.

@@ -1,24 +1,26 @@
-# Учение: отставание Ledger
+# Drill: the Ledger falls behind
 
-`LedgerDrill` проверяет алерт `LedgerConsumerBacklog` на локальном стенде `k3d-highload`. Нужны работающие Kubernetes, Docker Desktop, образ `grafana/k6:2.2.0`, Prometheus с выкачанными правилами и доступ к интерфейсу через `http://localhost:8080`. Запускать из корня репозитория без другой нагрузки.
+**English** | [Русский](README.ru.md)
 
-Предварительная проверка не останавливает Ledger и не создаёт платежи:
+`LedgerDrill` checks the `LedgerConsumerBacklog` alert on the local `k3d-highload` stand. You need a running Kubernetes and Docker Desktop, the `grafana/k6:2.2.0` image, Prometheus with the rules rolled out, and access to the UI at `http://localhost:8080`. Run it from the repository root with no other load.
+
+The preflight check does not stop the Ledger and does not create payments:
 
 ```powershell
 cd E:\Projects\Highload
 dotnet run --project load/LedgerDrill -c Release -- --preflight
 ```
 
-Учение создаёт до 7200 запросов тестового продавца `889945672`; платежи и записи журнала остаются в базах. На время остановки Ledger платежи принимаются, а обновление балансов откладывается. Оно временно приостанавливает синхронизацию приложения Argo CD и восстанавливает исходное число реплик, затем снимает только установленную им аннотацию. Должно быть достаточно свободного места на диске Docker. Не запускать при других изменениях кластера.
+The drill creates up to 7200 requests of the test merchant `889945672`; the payments and journal records stay in the databases. While the Ledger is stopped, payments are accepted and balance updates are postponed. The drill temporarily suspends the synchronization of the Argo CD application, restores the original number of replicas, and then removes only the annotation it set itself. There must be enough free space on the Docker disk. Do not run it during other changes to the cluster.
 
 ```powershell
 cd E:\Projects\Highload
 dotnet run --project load/LedgerDrill -c Release
 ```
 
-Сценарий проверяет готовность, восемь партиций и нулевой lag, останавливает Ledger, создаёт до шести партий по 60 секунд с частотой 20 запросов/с и ожидает срабатывания алерта. Он завершает учение при пропаже метрик, ошибках нагрузки или истечении ограничений времени. После восстановления проверяет нулевой lag, погасание алерта и до 20 собственных платежей: у каждого должны быть три проводки и одна отметка обработки. Это выборочная проверка. Фактическое количество отправленных запросов видно в журналах k6; 201/202 само по себе не доказывает итоговый статус.
+The scenario checks readiness, the eight partitions and zero lag, stops the Ledger, creates up to six batches of 60 seconds at a rate of 20 requests/s and waits for the alert to fire. It ends the drill if metrics disappear, the load has errors or the time limits run out. After recovery it checks zero lag, that the alert has cleared, and up to 20 of its own payments: each must have three postings and one processing mark. This is a sample check. The actual number of requests sent is visible in the k6 logs; a 201/202 by itself does not prove the final status.
 
-Результаты и журналы сохраняются в `load/reports/ledger-drill-<UTC>-<id>/`, который исключён из Git. Первый Ctrl+C отменяет работу и запускает восстановление; внезапное завершение процесса, потеря кластера или авария компьютера могут ему помешать. В таком случае, если исходно было две реплики, восстановить вручную:
+The results and logs are saved in `load/reports/ledger-drill-<UTC>-<id>/`, which is excluded from Git. The first Ctrl+C cancels the work and starts the recovery; a sudden end of the process, loss of the cluster or a computer crash may prevent it. In that case, if there were originally two replicas, restore by hand:
 
 ```powershell
 kubectl -n highload scale deployment/ledger-service --replicas=2
@@ -27,4 +29,4 @@ kubectl -n argocd annotate application highload argocd.argoproj.io/skip-reconcil
 kubectl -n argocd get application highload
 ```
 
-Если исходное число реплик отличалось от двух, используйте его вместо `2`. Если `skip-reconcile` был установлен до запуска, сценарий откажется начинать. Не удаляйте аннотацию, установленную кем-то другим. Хранение Kafka ограничено временем и размером: нельзя оставлять Ledger остановленным и считать, что весь долг гарантированно сохранится.
+If the original number of replicas was not two, use it instead of `2`. If `skip-reconcile` was set before the start, the scenario refuses to begin. Do not remove an annotation set by someone else. Kafka storage is limited by time and size: do not leave the Ledger stopped and assume that the whole backlog is guaranteed to be kept.
