@@ -81,7 +81,7 @@ You need Docker Desktop, the .NET 10 SDK, Go 1.25 for the webhook service (Go 1.
 
    The stage 3 matrix (`load\Matrix`) runs six scenarios with and without a hot merchant, each twice for 120 seconds, and collects the results in one report. PostgreSQL and the `docker compose up -d` containers must be running. First stop any Payments.Api, Ledger.Service and bank emulator you started by hand: the matrix starts its own on ports 5100, 5200 and 5300.
 
-   **The `--fresh` option deletes data**: it truncates the tables of the payments and ledger databases and deletes both payment topics. The command below runs without it.
+   **The `--fresh` option deletes data**: it removes the Ledger consumer group and both payment topics, then truncates all tables in the `payments` and `ledger` databases. The command below runs without it.
    ```powershell
    dotnet run --project load\Matrix -c Release
    ```
