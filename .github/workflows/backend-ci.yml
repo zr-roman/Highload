@@ -365,7 +365,8 @@ jobs:
           # The tags are written onto the latest main, again on every attempt: someone, or a run of a newer commit,
           # may have pushed in the meantime. ci-release.py leaves a service alone if its current image is from a newer
           # commit than this run's, so a run that finishes late never rolls an image back.
-          # A push made with GITHUB_TOKEN starts no new workflow run, so the release does not trigger CI again.
+          # The push is made with the GitHub App token, so it can start workflows. The release commit changes only
+          # deploy/k8s/kustomization.yaml, which Backend CI does not watch: only the manifest check (manifests.yml) runs.
           for attempt in 1 2 3; do
             git fetch origin main && git reset --hard origin/main
             python3 deploy/ci-release.py apply "$tag" $services
