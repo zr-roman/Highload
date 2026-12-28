@@ -1,10 +1,10 @@
-# AntifraudBench: load testing of the antifraud
+# AntifraudBench: load testing of the antifraud service
 
 **English** | [Русский](README.ru.md)
 
-AntifraudBench measures the antifraud service at different request rates and numbers of Uvicorn processes. It runs the antifraud and the k6 generator in Linux containers on one Docker Compose network next to the project's Redis (`payments-redis`), collects the k6 results, container CPU figures and Redis data, and then builds a report.
+AntifraudBench measures the antifraud service at different request rates and numbers of Uvicorn processes. It runs the service and the k6 generator in Linux containers on one Docker Compose network next to the project's Redis (`payments-redis`), collects the k6 results, container CPU figures and Redis data, and then builds a report.
 
-This is a **direct measurement of the antifraud**, without the Payments API and the payment saga. It does not test the Kubernetes stand through Traefik. The results of earlier series and the limitations of the laptop are described in the [load report](../../docs/load-testing.md#stage-4-antifraud-second-measurement-on-linux); the method of comparing HTTP and gRPC is in the [experiment plan](../../docs/antifraud-grpc-plan.md).
+This is a **direct measurement of the antifraud service**, without the Payments API and the payment saga. It does not test the Kubernetes cluster through Traefik. The results of earlier series and the limitations of the laptop are described in the [load report](../../docs/load-testing.md#stage-4-antifraud-second-measurement-on-linux); the method of comparing HTTP and gRPC is in the [experiment plan](../../docs/antifraud-grpc-plan.md).
 
 ## What you need before running
 
@@ -13,13 +13,13 @@ This is a **direct measurement of the antifraud**, without the Payments API and 
 - **.NET 10 SDK.**
 - **`git` in `PATH`.** The program writes into the report the commit the measurement was made from and marks uncommitted changes. Without `git` it stops right after building the image and pulling k6, before the measurements start.
 - **A locally installed `k6`** (by default): the program reads its version to choose the matching `grafana/k6` image. Instead, the image can be given explicitly with `--k6-image`; the load generator still runs in a container.
-- **Free processor and memory** for the antifraud, Redis and k6. On a laptop, Kubernetes and other applications competing for resources affect the results. Another stand is not stopped automatically.
+- **Free CPU and memory** for the antifraud service, Redis and k6. On a laptop, Kubernetes and other applications competing for resources affect the results. AntifraudBench does not stop them for you.
 - **The whole repository.** The program can be run from the repository root or a subfolder: it searches up the directories for the file `payments-platform.slnx`. It also needs the Docker Compose file with the `redis` service, `src/antifraud-service/Dockerfile`, the scenario `load/antifraud.js` and the directory `src/antifraud-service/antifraud` (the proto files for gRPC).
 - **Free space** for Docker images and reports.
 
 The program checks Docker. If the Redis container `payments-redis` is not running, it starts the `redis` service with `docker compose up -d redis`; then it finds its network and (unless `--no-build` is given) builds the antifraud image `highload-antifraud:bench`. The k6 image is pulled with `docker pull` before the series.
 
-**Attention: AntifraudBench clears Redis database no. 2 of the `payments-redis` container (`FLUSHDB`) before every measured step and before the warm-up (if enabled).** Run it only with a learning Redis whose database no. 2 may be deleted. The program also forcibly deletes containers named `highload-antifraud-bench` and `highload-antifraud-bench-k6` if they already exist. Do not run two instances of AntifraudBench at once, and do not load other stands on the same machine at that time.
+**Attention: AntifraudBench clears Redis database no. 2 of the `payments-redis` container (`FLUSHDB`) before every measured step and before the warm-up (if enabled).** Run it only with a disposable Redis instance whose database no. 2 may be deleted. The program also forcibly deletes containers named `highload-antifraud-bench` and `highload-antifraud-bench-k6` if they already exist. Do not run two instances of AntifraudBench at once, and do not run other load tests on the same machine at that time.
 
 ## Running
 
@@ -30,13 +30,13 @@ cd <path to the repository root>
 dotnet run --project load\AntifraudBench -c Release -- --help
 ```
 
-A short series: one process, two rates, one repeat each:
+A short series: one process, two rates, one run each:
 
 ```powershell
 dotnet run --project load\AntifraudBench -c Release -- --workers 1 --rates 200,400 --repeats 1
 ```
 
-A full series with the default settings: `1`, `2` and `4` processes, rates of `300`, `600`, `1000` and `1500` requests per second, two repeats of each combination:
+A full series with the default settings: `1`, `2` and `4` processes, rates of `300`, `600`, `1000` and `1500` requests per second, two runs of each combination:
 
 ```powershell
 dotnet run --project load\AntifraudBench -c Release
@@ -50,7 +50,7 @@ dotnet run --project load\AntifraudBench -c Release -- --workers 1 --rates 200 -
 
 ### How long it takes
 
-Net load time: `number of processes × (warm-up + number of rates × repeats × step duration)`. For the default series this is `3 × (15 + 4 × 2 × 30)` = 765 seconds, about 13 minutes. Building the image, pulling k6 and starting the containers come on top (with a check that all Uvicorn processes are up, taking up to 60 seconds for each number of processes).
+Net load time: `number of process configurations × (warm-up + number of rates × runs × step duration)`. The default series has three configurations (1, 2 and 4 processes), so this is `3 × (15 + 4 × 2 × 30)` = 765 seconds, about 13 minutes. Building the image, pulling k6 and starting the containers come on top (with a check that all Uvicorn processes are up, taking up to 60 seconds for each configuration).
 
 ### Stopping
 
@@ -60,7 +60,7 @@ The first Ctrl+C requests a stop and a regular cleanup of the created containers
 docker rm -f highload-antifraud-bench highload-antifraud-bench-k6
 ```
 
-Exit codes: `0` means the series was completed, `1` an error of the stand or the parameters (the message explains what to do), `130` a stop with Ctrl+C.
+Exit codes: `0` means the series was completed, `1` an error of the environment or the parameters (the message explains what to do), `130` a stop with Ctrl+C.
 
 ## Parameters
 
@@ -68,7 +68,7 @@ Exit codes: `0` means the series was completed, `1` an error of the stand or the
 |---|---|
 | `--workers 1,2,...` | The number of Uvicorn processes; a separate series is run for each value. `1,2,4` by default. |
 | `--rates 300,...` | The target rates of checks per second. `300,600,1000,1500` by default. |
-| `--repeats N` | The number of repeats of each step; `2` by default. |
+| `--repeats N` | The number of runs of each step; `2` by default. |
 | `--duration S` | The duration of a measured step in seconds; `30` by default, at least `10`. |
 | `--warmup S` | The duration of the warm-up after starting each variant of the service; `15` by default, `0` turns the warm-up off. The first rate from `--rates` is used. The warm-up is not measured. |
 | `--redis-timeout-ms N` | The Redis timeout in milliseconds (the service's `ANTIFRAUD_REDIS_TIMEOUT_MS` variable); `20` by default. |
@@ -79,13 +79,13 @@ Exit codes: `0` means the series was completed, `1` an error of the stand or the
 | `--no-build` | Use a previously built `highload-antifraud:bench` image. If there is no image, the run ends with an error. |
 | `--help`, `-h` | Show the help and exit. |
 
-## How the stand works
+## How the test environment works
 
-- The antifraud runs in the container `highload-antifraud-bench` from the image `highload-antifraud:bench`; with `--workers 1` it is one Uvicorn, with a larger value it is Uvicorn with the given number of processes. The ports `8000` (HTTP) and `50051` (gRPC) are available only inside the Docker network.
+- The antifraud service runs in the container `highload-antifraud-bench` from the image `highload-antifraud:bench`; with `--workers 1` it is one Uvicorn process, with a larger value Uvicorn starts the given number of worker processes. The ports `8000` (HTTP) and `50051` (gRPC) are available only inside the Docker network.
 - The service is given `ANTIFRAUD_REDIS_URL` (`redis://payments-redis:6379/2`), `ANTIFRAUD_REDIS_TIMEOUT_MS`, `ANTIFRAUD_GRPC_BIND` and, if `--max-in-flight` is set, `ANTIFRAUD_MAX_IN_FLIGHT`. Uvicorn is started with `--log-level warning`, so that the measurement does not include writing a log line for every request.
 - Before the series the program waits for `/healthz` to answer (and with `--grpc`, the gRPC channel too) and for all Uvicorn processes to come up; if this does not happen within 60 seconds, the run is aborted.
-- The load is created by the container `highload-antifraud-bench-k6`: it runs [load/antifraud.js](../antifraud.js) and calls the antifraud by its container name inside the Docker network. Redis (database no. 2) is cleared before every step.
-- The CPU load of the antifraud, Redis and k6 is sampled through `docker stats` once a second; the report shows the median and the peak for the step. All three containers share the cores of the Docker virtual machine.
+- The load is created by the container `highload-antifraud-bench-k6`: it runs [load/antifraud.js](../antifraud.js) and calls the antifraud service by its container name inside the Docker network. Redis (database no. 2) is cleared before every step.
+- The CPU load of the antifraud service, Redis and k6 is sampled through `docker stats` once a second; the report shows the median and the peak for the step. All three containers share the cores of the Docker virtual machine.
 
 ## Results
 
@@ -94,16 +94,16 @@ Each run creates the directory `load/reports/antifraud-bench-<date-time>/` (form
 | File | Contents |
 |---|---|
 | `table.md` | The summary table and the settings of the series. Rewritten after every step. |
-| `w<processes>-r<rate>-<repeat>.json` | The final k6 metrics (`--summary-export`). |
-| `w<processes>-r<rate>-<repeat>.html` | Charts of the step (the k6 web dashboard). |
-| `w<processes>-r<rate>-<repeat>.log` | The k6 output for the step. |
+| `w<processes>-r<rate>-<run>.json` | The final k6 metrics (`--summary-export`). |
+| `w<processes>-r<rate>-<run>.html` | Charts of the step (the k6 web dashboard). |
+| `w<processes>-r<rate>-<run>.log` | The k6 output for the step. |
 | `warmup.log` | The k6 output during the warm-up. |
 | `docker-build.log` | The build log of the antifraud image. |
 | `antifraud-w<processes>.log`, `antifraud-last.log` | The antifraud container log at the end of a series and at the end of the run. |
 
 ### How to read `table.md`
 
-At the top are the settings of the series: the commit, the antifraud parameters, the k6 image, the duration and the number of repeats. Below are two tables: the **medians of the repeats** for each "processes × rate" combination, and **every repeat** separately.
+At the top are the settings of the series: the commit, the antifraud parameters, the k6 image, the duration and the number of runs. Below are two tables: the **medians of the runs** for each "processes × rate" combination, and **every run** separately.
 
 | Column | Meaning |
 |---|---|
@@ -113,20 +113,20 @@ At the top are the settings of the series: the commit, the antifraud parameters,
 | p50, p95, p99, ms | The latency of a decision. |
 | Errors | The share of requests that failed the k6 check. |
 | Not sent, /s | Iterations that k6 could not start in time (`dropped_iterations`): a sign that the service or the generator itself is overloaded. |
-| Refusals: limit / Redis | The number of 503 responses by cause: `--max-in-flight` reached / Redis timeout exceeded. |
-| CPU of the antifraud, Redis, k6 | The median for the step (in the table of repeats, also the peak for the antifraud); 100% is one core. |
+| 503 responses: limit / Redis | The number of 503 responses by cause: `--max-in-flight` reached / Redis timeout exceeded. |
+| CPU of the antifraud service, Redis, k6 | The median for the step (in the table of runs, also the peak for the antifraud service); 100% is one core. |
 | Redis keys, Redis memory, MB | The keys in database no. 2 and `used_memory` after the step. The memory is taken for the whole Redis instance, not only for database no. 2, and includes the initial value. |
 | Redis bytes per check | `used_memory` divided by the number of requests in the step, without subtracting the initial value. This is a rough estimate. |
-| k6 thresholds | "все выдержаны" (all met) or a list of the broken thresholds. |
-| Criterion | "да" (yes), "нет" (no) or "N из M" (N of M) if some of the repeats passed. |
+| k6 thresholds | "все выдержаны" (all met) or a list of the thresholds that were not met. |
+| Criterion | "да" (yes), "нет" (no) or "N из M" (N of M) if some of the runs passed. |
 
 **The stage 4 criterion:** p99 of at most 20 ms, fewer than 1% errors, and unsent checks below 1% of the target rate.
 
 ### What to look at
 
-The rate in the `--rates` parameter is the planned one. Compare it with the requests actually sent and the decisions, and look at errors, unsent checks and the CPU load of all three containers. If the generator or the stand is overloaded (for example, the k6 CPU is close to its limit), the result cannot be considered a reliable estimate of the antifraud's peak performance.
+The rate in the `--rates` parameter is the planned one. Compare it with the requests actually sent and the decisions, and look at errors, unsent checks and the CPU load of all three containers. If the generator or the service is overloaded (for example, the k6 CPU is close to its limit), the result cannot be considered a reliable estimate of the antifraud service's peak performance.
 
-Broken k6 thresholds (k6 exit code `99`) are recorded as a result of the step, not as a failure of the run, so the existence of a report does not by itself mean that all thresholds were met.
+Thresholds that were not met (k6 exit code `99`) are recorded as a result of the step, not as a failure of the run, so the existence of a report does not by itself mean that all thresholds were met.
 
 ## If something goes wrong
 

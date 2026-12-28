@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md)
 
-An acquiring bank that Payments.Api will call over the network instead of the in-process `FakeAcquirer`. The emulator answers with a delay and can fail at a given rate: Payments.Api uses it to exercise timeouts, retries, the circuit breaker and recovery of payments whose answer never arrived.
+An acquiring bank that Payments.Api calls over HTTP instead of the in-process `FakeAcquirer`. The emulator answers with a delay and can fail at a given rate: Payments.Api uses it to exercise timeouts, retries, the circuit breaker and recovery of payments whose answer never arrived.
 
 Only the standard library of Go 1.24: `net/http` with routes by method and path, `log/slog`, `context`.
 
@@ -18,11 +18,11 @@ Only the standard library of Go 1.24: `net/http` with routes by method and path,
 {"paymentId": "0192f0c8-0000-7000-8000-000000000001", "status": "approved", "authorizationCode": "798041", "decidedAt": "2026-10-21T20:09:32.287Z"}
 ```
 
-`status` is `approved`, `declined` or `voided`; only approved ones have an authorization code. The amount is in kopecks.
+`status` is `approved`, `declined` or `voided`; the bank issues an authorization code when it approves, and the code stays if the authorization is voided later. A decline, and a void recorded before any approval, has no code. The amount is in kopecks.
 
 **`GET /v1/authorizations/{paymentId}`**: a decision already made: 200 with the same JSON, or 404 if there is no decision. The client uses it to learn the outcome of a payment whose answer did not reach it.
 
-**`POST /v1/authorizations/{paymentId}/void`**: cancels an approved authorization: the bank releases the hold on the buyer's money. There is no body. Payments.Api calls it when the antifraud refused a payment after the bank (the stage 4 saga).
+**`POST /v1/authorizations/{paymentId}/void`**: cancels an approved authorization: the bank releases the hold on the buyer's money. There is no body. Payments.Api calls it when the antifraud service denies a payment after the bank's approval (the stage 4 saga), and when recovery cancels a payment the bank does not know about (a timeout reversal).
 
 ```json
 {"paymentId": "0192f0c8-0000-7000-8000-000000000001", "status": "voided", "authorizationCode": "798041", "decidedAt": "2026-10-21T20:09:32.287Z", "voidedAt": "2026-10-21T20:09:32.401Z"}
@@ -47,7 +47,7 @@ After a cancellation, `GET` and a repeated authorization with the same `paymentI
 | 409 | authorization: this `paymentId` has already arrived with different fields; void: the payment is declined |
 | 500 | a simulated failure before the decision or before the cancellation |
 
-## Behaviour
+## Behavior
 
 **Idempotency by `paymentId`.** A repeated request with the same `paymentId` gets the same decision, so the client can safely retry requests. The same `paymentId` with different fields is a client error, 409; the stored decision does not change. The check, the decision and the write happen under a single mutex, so two simultaneous requests with one `paymentId` get one decision.
 
@@ -56,20 +56,20 @@ After a cancellation, `GET` and a repeated authorization with the same `paymentI
 | Failure | What happens | What `GET` sees afterwards | What the client should do |
 |---|---|---|---|
 | An error before the decision (`BANK_ERROR_PERCENT`) | 500 at once, no decision | 404 | retry the request |
-| A late answer (`BANK_SLOW_PERCENT`) | the decision is made and stored, the response is delayed by `BANK_SLOW_MS` | 200 with the decision | do not charge a second time: a retry with the same `paymentId` returns the stored decision |
-| The client left during processing | the bank stops working on the request and decides nothing | 404 | retry the request |
+| A delayed response (`BANK_SLOW_PERCENT`) | the decision is made and stored, the response is delayed by `BANK_SLOW_MS` | 200 with the decision | do not charge a second time: a retry with the same `paymentId` returns the stored decision |
+| The client disconnected during processing | the bank stops working on the request and decides nothing | 404 | retry the request |
 
-A late answer is the most dangerous case: the client got a timeout and does not know the outcome. Without the bank's idempotency, a retry would turn into a double charge.
+A delayed response is the most dangerous case: the client got a timeout and does not know the outcome. Without the bank's idempotency, a retry would turn into a double charge.
 
-**Failures of a cancellation are the same.** `BANK_ERROR_PERCENT`, `BANK_ERROR_MERCHANT`, the processing delay and `BANK_SLOW_PERCENT` also apply to a void: a 500 before the cancellation cancels nothing, and neither does a client that left, while a late answer arrives when the cancellation has already been recorded. The bank takes the merchant of the cancellation from the stored authorization request. Repeating a void is safe: the cancellation is idempotent.
+**Failures of a cancellation are the same.** `BANK_ERROR_PERCENT`, `BANK_ERROR_MERCHANT`, the processing delay and `BANK_SLOW_PERCENT` also apply to a void: a 500 before the cancellation cancels nothing, and neither does a request whose client disconnected, while a delayed response arrives when the cancellation has already been recorded. The bank takes the merchant of the cancellation from the stored authorization request. Repeating a void is safe: the cancellation is idempotent.
 
-**A simplification: a void after the capture is not modelled.** At a real bank only an authorization whose money has not been captured yet can be cancelled; after a capture a refund is needed. The emulator has no capture: captured is a status only in Payments.Api.
+**A simplification: a void after the capture is not modeled.** At a real bank only an authorization whose money has not been captured yet can be canceled; after a capture a refund is needed. The emulator has no capture: captured is a status only in Payments.Api.
 
-**Decisions are kept in memory.** After a restart the emulator forgets them, and cancellations as well: an authorization that arrives after a restart may be approved even if the payment was cancelled before it. A real bank must store the cancellation durably, see [limitations](../../docs/limitations.md).
+**Decisions are kept in memory.** After a restart the emulator forgets them, and cancellations as well: an authorization that arrives after a restart may be approved even if the payment was canceled before it. A real bank must store the cancellation durably, see [limitations](../../docs/limitations.md).
 
 **A failure for one merchant** (`BANK_ERROR_MERCHANT`). The bank answers 500 to every authorization and cancellation of this merchant and serves the others as usual. For the client this is the same error before the decision, except that a retry will not help until the failure is over. It is used to check that failures of one merchant do not open the Payments.Api circuit breaker for everyone (stage 3, step 6).
 
-**A deterministic refusal for a test** (`BANK_DECLINE_MERCHANTS`). The bank always declines authorizations of merchants in the range, without tossing the `BANK_DECLINE_PERCENT` coin. There is nothing to cancel in such an authorization: a void gets a 409, like any declined payment. In k3d the range `9800000000-9899999999` is reserved for the smoke test: every run takes a new merchant from it so that the subscription API issues a new secret. The other merchants are served with the same random share of refusals as before.
+**A deterministic decline for tests** (`BANK_DECLINE_MERCHANTS`). The bank always declines authorizations of merchants in the range, regardless of `BANK_DECLINE_PERCENT`. There is nothing to cancel in such an authorization: a void gets a 409, like any declined payment. In k3d the range `9800000000-9899999999` is reserved for the smoke test: every run takes a new merchant from it so that the subscription API issues a new secret. The other merchants are served with the usual random share of declines.
 
 ## Settings
 
@@ -85,7 +85,7 @@ Environment variables; an invalid value is an error at startup.
 | `BANK_SLOW_PERCENT` | 0 | share of late answers, for both an authorization and a cancellation |
 | `BANK_SLOW_MS` | 5000 | how long a late answer is delayed |
 | `BANK_ERROR_MERCHANT` | 0 | the merchant whose every authorization and cancellation gets a 500; 0 means there is none |
-| `BANK_DECLINE_MERCHANTS` | empty | the merchant range `FROM-TO` (inclusive) that the bank always declines; empty means there is none. A test setting for the smoke: it gives a deterministic `declined` on a new merchant for its own subscription |
+| `BANK_DECLINE_MERCHANTS` | empty | the merchant range `FROM-TO` (inclusive) that the bank always declines; empty means there is none. A setting for the smoke test: it gives a deterministic `declined` on a new merchant for its own subscription |
 
 ## Running
 
@@ -119,8 +119,8 @@ go test ./...
 go vet ./...
 ```
 
-- `bank_test.go`: the bank's logic: approval and refusal, a repeat, a conflict, `Get`, one decision for concurrent requests, probabilities and delay; for a cancellation, four outcomes including an unknown payment, a late authorization after it, a final refusal, `Get` and a repeated authorization after it, one cancellation for concurrent requests. Randomness is replaced with a fixed value in the tests.
+- `bank_test.go`: the bank's logic: approval and decline, a repeated request, a conflict, `Get`, one decision for concurrent requests, probabilities and delay; for a cancellation, four outcomes including an unknown payment, a late authorization after it, a final decline, `Get` and a repeated authorization after it, one cancellation for concurrent requests. Randomness is replaced with a fixed value in the tests.
 - `handlers_test.go`: HTTP through `httptest`: response codes and validation, and above all the three kinds of failure and a failure for one merchant. The tests check that there is no decision after an error or after a client that left, and that with a late answer the decision is already visible through `GET` while the answer itself has not arrived yet. The same checks for a cancellation, plus 200 and 409.
-- `config_test.go`: default values, reading environment variables, refusing invalid values.
+- `config_test.go`: default values, reading environment variables, rejecting invalid values.
 
 `go test -race ./...` additionally looks for data races; on Windows it needs a C compiler (gcc).

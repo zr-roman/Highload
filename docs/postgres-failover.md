@@ -2,7 +2,7 @@
 
 **English** | [Русский](postgres-failover.ru.md)
 
-The stand's PostgreSQL moved from the host to the k3d cluster under the CloudNativePG operator: three instances on three nodes, with synchronous replication. The main question of the stage is what a payment sees when the node with the primary dies: whether a payment confirmed to the client is lost (RPO) and how long the service is unavailable (RTO). The answer, measured on the stand in four experiments: **RPO is zero, RTO is 45–55 seconds**, and almost all of that time is failure detection and promotion of a replica, which the service's settings do not affect. The second question is what to do when replicas do not help: a mistaken `DELETE FROM payments` reaches all three instances in milliseconds. The answer is backups and point-in-time recovery: **all 73,364 payments came back, and a new cluster rose from the backups in 79 seconds** ([the drill](#backups-and-point-in-time-recovery)). The cluster and the manifests are in [deploy/k8s/README.md](../deploy/k8s/README.md), and the earlier node failure experiments are in [observability.md](observability.md).
+PostgreSQL moved from the host to the k3d cluster under the CloudNativePG operator: three instances on three nodes, with synchronous replication. The main question of the stage is what a payment sees when the node with the primary dies: whether a payment confirmed to the client is lost (RPO) and how long the service is unavailable (RTO). The answer, measured in four experiments: **RPO is zero, RTO is 45–55 seconds**, and almost all of that time is failure detection and promotion of a replica, which the service's settings do not affect. The second question is what to do when replicas do not help: a mistaken `DELETE FROM payments` reaches all three instances in milliseconds. The answer is backups and point-in-time recovery: **all 73,364 payments were restored to a new cluster in 79 seconds** ([the drill](#backups-and-point-in-time-recovery)). The cluster and the manifests are in [deploy/k8s/README.md](../deploy/k8s/README.md), and the earlier node failure experiments are in [observability.md](observability.md).
 
 ## How it works
 
@@ -19,7 +19,7 @@ The stand's PostgreSQL moved from the host to the k3d cluster under the CloudNat
 - **The operator** is the `cloudnative-pg` Helm chart through Argo CD: [deploy/argocd/cnpg.yaml](../deploy/argocd/cnpg.yaml). **The cluster** is the `Cluster` resource in [deploy/k8s/postgres.yaml](../deploy/k8s/postgres.yaml), and the Ledger database is the `Database` resource in the same place.
 - **The services use the Service `pg-rw`**: the operator keeps it on the current primary, so the services are not reconfigured on a switchover.
 - **The operator generates the password** (Secret `pg-app`), and the Deployments put it into the connection string through `$(PG_PASSWORD)`. There is no password in git at all, not even an encrypted one: the Sealed Secret `postgres` was deleted.
-- **The schema** is created by the services themselves at startup, as before. The data from the host's Postgres was not moved: the stand holds only the results of load runs, and both databases are empty at the same time, so the invariants hold.
+- **The schema** is created by the services themselves at startup, as before. The data from the host's Postgres was not moved: the cluster holds only the results of load runs, and both databases are empty at the same time, so the invariants hold.
 
 ## Decisions and why
 
@@ -36,7 +36,7 @@ The stand's PostgreSQL moved from the host to the k3d cluster under the CloudNat
 | The backup store is RustFS in the cluster | An S3-compatible server on which the plugin passes its tests. Since October 2025 MinIO has not published community images |
 | NetworkPolicy `postgres` | 5432 only from payments-api and ledger-service; the instances to each other; the operator to the instance manager (8000); Prometheus to the metrics (9187) |
 
-## The price: the disk and synchronous replication
+## The cost: the disk and synchronous replication
 
 At the same load (100 payments per second) the response time grew:
 
@@ -57,14 +57,14 @@ What requests wait for, from `pg_stat_activity` under load, five samples:
 
 One process does the `fsync` of the log, and the other commits queue behind it. The disk is a local-path volume in the container of a k3d node, inside a WSL2 virtual disk. `pg_test_fsync` on it: **211 `fdatasync` operations per second, 4.7 ms per operation**. The replicas have the same: `flush_lag` is about 11 ms, their own write plus the replica's write and the network.
 
-Conclusion: synchronous replication roughly doubles the wait on a commit, but the main price is the slow `fsync` of the laptop's disk, through which all commits pass. A server NVMe gives thousands of `fdatasync` per second; on it a synchronous replica costs a few milliseconds too.
+Conclusion: synchronous replication roughly doubles the wait on a commit, but the main cost is the slow `fsync` of the laptop's disk, through which all commits pass. A server NVMe gives thousands of `fdatasync` per second; on it a synchronous replica costs a few milliseconds too.
 
 ## Experiment 1: failure of the node with a synchronous replica
 
 This one happened by accident: the primary moved before the run started (see "Findings"), and the node that stopped had the replica `pg-3` (and Redis). 100 payments per second, 150 seconds, the node stopped at 18:27:16 and started at 18:28:47.
 
 - **Writing did not stop.** The second replica was enough for a commit; this is what three instances are for.
-- **There were no losses**: the database has 14,382 payments since the start of the run, and k6 has 14,315 successful responses. No payments remained in `created`: recovery took all 1,592 responses with 202 to a decision. The invariants hold.
+- **There were no losses**: the database has 14,382 payments since the start of the run, and k6 has 14,315 successful responses. No payments remained in `created`: recovery resolved all 1,592 payments that had been answered with a 202. The invariants hold.
 - **The cluster recovered by itself**: the node came back at 18:28:47, and at 18:29:30 it was `3/3 healthy` again.
 - The client's 98 errors are 60-second timeouts of requests that went to the dead node through the k3d load balancer, as in the earlier experiments; they have nothing to do with the database.
 
@@ -87,7 +87,7 @@ The primary `pg-3` is on agent-0; Kafka, Redis and the bank are on other nodes. 
 
 **RPO = 0.** Since the start of the run the database has 10,500 payments (9,716 captured, 784 declined), and k6 has 10,478 successful responses. For every "payment accepted" response there is a row on the new primary; the extra 22 are requests whose response the client did not wait for. The invariants hold.
 
-**RTO ≈ 40 seconds**, and almost all of the client's 3,464 errors (24.8% of the run) come from it: for about 35 seconds there was not a single ready replica of payments-api, and Traefik answered 503 at once. 35 s × 100 payments per second is exactly them. The time has three parts:
+**RTO ≈ 40 seconds**, and almost all of the client's 3,464 errors (24.8% of the run) come from it: for about 35 seconds there was not a single ready replica of payments-api, and Traefik answered 503 at once. 35 s × 100 payments per second accounts for roughly 3,500 errors. The time has three parts:
 
 1. ~13 s: Kubernetes declares the node NotReady (`node-monitor-grace-period` 20 s, [observability.md](observability.md#failure-detection-time-50-s--20-s)). CloudNativePG starts the switch as soon as the primary's pod loses Ready.
 2. ~15–20 s: the operator promotes a replica and switches `pg-rw`.
@@ -125,12 +125,12 @@ Experiment 2 showed two places where the service itself added to the database fa
 **What the changes did affect is the form of the errors:**
 
 - **The Npgsql timeouts shortened the tail threefold**: p99 17 → 5.7 s, and requests no longer hang on dead connections for 10–30 seconds. They were kept.
-- **Frequent readiness on the database made things worse.** The healthy replicas dropped out of the load balancing ~8 s after the node was stopped, while the replica on the dead node was listed as ready until NotReady: its kubelet is dead and cannot say otherwise. For 12 seconds it was Traefik's *only* target: each request made 5 attempts of 1 s to the dead pod, 4,596 attempts with 504, p99 of exactly ~5.5 s.
+- **More frequent readiness checks of the database made things worse.** The healthy replicas dropped out of the load balancing ~8 s after the node was stopped, while the replica on the dead node was listed as ready until NotReady: its kubelet is dead and cannot say otherwise. For 12 seconds it was Traefik's *only* target: each request made 5 attempts of 1 s to the dead pod, 4,596 attempts with 504, p99 of exactly ~5.5 s.
 - **Readiness without the database** removed this skew: the healthy replica stayed in the load balancing for the whole failure and answered 500 within ≤3 s, and the service came back the moment the new primary appeared, without waiting for readiness. It was kept: a shared dependency in readiness turns healthy replicas off before the dead one.
 
 RPO in all the experiments is zero: for every successful response there is a row on the new primary.
 
-**What really shortens it** is detection and promotion, not the service: nodes that report their own death faster (cloud machine health checks, an even shorter `node-monitor-grace-period` at the price of false failures), or a retry on the client side: the same `Idempotency-Key` after a 500/503 turns an error into a delay, without the risk of a double charge.
+**What really shortens it** is detection and promotion, not the service: faster detection of a dead node (cloud machine health checks, an even shorter `node-monitor-grace-period` at the cost of false failures), or a retry on the client side: the same `Idempotency-Key` after a 500/503 turns an error into a delay, without the risk of a double charge.
 
 ## Backups and point-in-time recovery
 
@@ -146,7 +146,7 @@ Replication protects against losing a node but not against a mistake: a `DELETE`
 
 Two parts, both through the Barman Cloud plugin ([backups.yaml](../deploy/k8s/backups.yaml)):
 
-- **The WAL archive.** The sidecar of the primary sends every closed log segment to the store. `archive_timeout` closes a segment at least once a minute; this is the RPO if the whole cluster is lost together with its disks.
+- **The WAL archive.** The sidecar of the primary sends every closed log segment to the store. `archive_timeout` closes a segment at least once a minute; this is the RPO if the PostgreSQL cluster is lost but the backup store survives. Here the store is in the same Kubernetes cluster and on the same disks, so if everything is lost, so are the backups ([compared with production](#what-is-simplified-compared-with-production)).
 - **Base backups.** A full physical copy of the data directory, taken from a replica once a day (`ScheduledBackup`). Recovery takes the last backup before the target moment and replays the WAL archive exactly up to it.
 
 Recovery goes into a **new** cluster next to the old one, not over it: first check what came back, then move the data or switch the services.
@@ -173,7 +173,7 @@ The script [load/backup-drill.ps1](../load/backup-drill.ps1), without load, so t
 | | Node failure (failover) | A mistake in the data (recovery from a backup) |
 |---|---|---|
 | What saves you | a replica | a backup made before the mistake |
-| RPO | 0: a synchronous replica | up to moment T; if the whole cluster is lost, up to `archive_timeout`, 60 s |
+| RPO | 0: a synchronous replica | up to moment T; if the PostgreSQL cluster is lost but the backup store survives, about `archive_timeout`, 60 s |
 | RTO | 45–55 s, automatically | 79 s on this database, by hand; grows with the size of the database |
 | Where the data is | on a neighboring node | in object storage |
 
@@ -190,7 +190,7 @@ Experiments 2–4 were put together by hand: a switchover to the right node, mov
 | The outbox stops building up | +62 s | +41 s |
 | Payments in the database / successful responses | 4,521 / 4,503 | 5,877 / 5,813 |
 
-RPO is zero in both cases. The RTO of a failure matched experiments 2–4 (45–55 s). Maintenance takes half as long but is not instant: the switchover on the stand took ~20 seconds (where they go is explained below), writing is impossible all that time, and Payments.Api answers 500. A retry with the same `Idempotency-Key` would turn these errors into a delay without the risk of a double charge.
+RPO is zero in both cases. The RTO of a failure matched experiments 2–4 (45–55 s). Maintenance takes half as long but is not instant: the switchover in the cluster took ~20 seconds (where they go is explained below), writing is impossible all that time, and Payments.Api answers 500. A retry with the same `Idempotency-Key` would turn these errors into a delay without the risk of a double charge.
 
 ```powershell
 dotnet run --project load\Failover -c Release -- --scenario pg-primary --node agent-1 --rate 50
@@ -216,7 +216,7 @@ The breakdown of one drain (writing is unavailable for 28 s: from the stop of th
 
 About 16 of the 28 seconds are archive calls. Each costs 2.5–6 s, even a "no such file" answer: for every call the plugin starts a `barman-cloud` process (Python, boto3), which is slow on a laptop. Before the stop CNPG itself does a `CHECKPOINT` (2–8 s), but writing still goes on at that time, so it is not part of the unavailability window. That is why `--pre-checkpoint` shortened it (7.6 → 1.7 s) but not the total time. The spread between runs (20–32 s) also comes from the archive calls.
 
-The waits are deliberate: PostgreSQL does not finish until the last WAL has gone to the archive, otherwise PITR would have a gap; the new primary chooses a timeline number that is not in the archive yet. This is the price of PITR in a planned switch; in a node failure the first wait does not exist, since there is no primary left to archive anything. We did not try to speed up the calls on the stand: the plugin has no settings that affect the latency of a single call (`maxParallel` is about throughput), and on a fast CPU with a nearby S3 a call costs a fraction of a second. The client errors during this time are covered by a retry with the same `Idempotency-Key`.
+The waits are deliberate: PostgreSQL does not finish until the last WAL has gone to the archive, otherwise PITR would have a gap; the new primary chooses a timeline number that is not in the archive yet. This is the cost of PITR in a planned switch; in a node failure the first wait does not exist, since there is no primary left to archive anything. We did not try to speed up the calls in the cluster: the plugin has no settings that affect the latency of a single call (`maxParallel` is about throughput), and on a fast CPU with a nearby S3 a call costs a fraction of a second. The client errors during this time are covered by a retry with the same `Idempotency-Key`.
 
 ```powershell
 dotnet run --project load\Failover -c Release -- --scenario pg-primary --mode drain
@@ -225,7 +225,7 @@ dotnet run --project load\Failover -c Release -- --scenario pg-primary --mode dr
 
 ### PgBouncer: an experiment
 
-The hypothesis: PgBouncer in front of the primary (the CloudNativePG `Pooler`, transaction mode, two copies) will soften the switch for clients. Their connections to the pooler do not break, only the pooler's connections to the database do, and it connects to the new primary by itself. We checked this with the same `pg-primary`, and the hypothesis was not confirmed.
+The hypothesis: PgBouncer in front of the primary (the CloudNativePG `Pooler`, transaction mode, two replicas) will soften the switch for clients. Their connections to the pooler do not break, only the pooler's connections to the database do, and it connects to the new primary by itself. We checked this with the same `pg-primary`, and the hypothesis was not confirmed.
 
 | | Without a pooler | Pooler, default settings | Tuned pooler |
 |---|---|---|---|
@@ -233,15 +233,15 @@ The hypothesis: PgBouncer in front of the primary (the CloudNativePG `Pooler`, t
 | drain: average request | — | 3.7 s | 1.6 s |
 | stop: client errors | **38.5%** | 48% | — |
 
-**Why it is worse.** Without a pooler a request to an unavailable database fails quickly and releases its Npgsql connection. With a pooler it joins the PgBouncer queue: by default `query_wait_timeout` is 120 s. The queue holds client connections, the Npgsql pool (16) runs out, and then all requests fail, including those that arrived when the new primary was already working. In the logs of the drain run: 2,324 `connection pool has been exhausted`, 1,941 timeouts. The second reason is `server_login_retry`: after one failed attempt to log in to the database the pooler refuses all clients for 15 s without trying again (300 errors `server login has been failing, cached error`). Tuning (`query_wait_timeout` 3 s, `server_login_retry` 1 s, `server_connect_timeout` 3 s, `server_fast_close`) removed half of the harm but not all of it: the waiting moved from the client to a pooler with its own queue and error cache.
+**Why it is worse.** Without a pooler a request to an unavailable database fails quickly and releases its Npgsql connection. With a pooler it joins the PgBouncer queue: by default `query_wait_timeout` is 120 s. The queue holds client connections, the Npgsql pool (16) runs out, and then all requests fail, including those that arrived when the new primary was already working. In the logs of the drain run: 2,324 `connection pool has been exhausted`, 1,941 timeouts. The second reason is `server_login_retry`: after one failed attempt to log in to the database the pooler rejects all clients for 15 s without trying again (300 errors `server login has been failing, cached error`). Tuning (`query_wait_timeout` 3 s, `server_login_retry` 1 s, `server_connect_timeout` 3 s, `server_fast_close`) removed half of the harm but not all of it: the waiting moved from the client to a pooler with its own queue and error cache.
 
-**Conclusion.** A pooler is not a means of fault tolerance. It is needed when there are more connections to the database than it can stand: hundreds of replicas or serverless functions. The stand has 2–4 replicas with 16 connections each and is nowhere near that limit, so the services go directly to `pg-rw` again, and the `Pooler` was removed. If it is ever needed, its queue has to be limited to the time a client is willing to wait, and the switch has to be measured again.
+**Conclusion.** A pooler is not a means of fault tolerance. It is needed when there are more connections to the database than it can handle: hundreds of replicas or serverless functions. The platform has 2–4 replicas with 16 connections each and is nowhere near that limit, so the services go directly to `pg-rw` again, and the `Pooler` was removed. If it is ever needed, its queue has to be limited to the time a client is willing to wait, and the switch has to be measured again.
 
 **A leader lock taken through a pooler outlives its owner.** A session advisory lock (choosing the leader of OutboxRelay and PaymentRecovery) taken through a pooler in transaction mode belongs to the pooler's server connection, not to the pod. So the locks went past the pooler, directly to `pg-rw` (`ConnectionStrings__PaymentsLeader`, `LeaderDataSource`). During the rollout the connection strings arrived before the new image, and the old code took both locks through the pooler. The owner pods went away, but the locks stayed on the pooler's connection: all four new pods waited for the leadership for 2 min 40 s, and the outbox stood still until the pooler was restarted. `LeaderDataSource` stayed in the code in case a pooler comes back; the connection string is not set now.
 
 ### A fourth node: an experiment
 
-The hypothesis: a third worker node (`k3d node create`) will give the pods evicted during a failure a place to go and will relieve the other nodes. Before this the services got second copies on different nodes: Traefik (until then the only entry to the cluster), Ledger.Service and antifraud. The storage stayed on three nodes: the PostgreSQL and Kafka volumes are tied to their nodes.
+The hypothesis: a third worker node (`k3d node create`) will give the pods evicted during a failure a place to go and will relieve the other nodes. Before this the services got second replicas on different nodes: Traefik (until then the only entry to the cluster), Ledger.Service and antifraud. The storage stayed on three nodes: the PostgreSQL and Kafka volumes are tied to their nodes.
 
 | drain of the primary | 3 nodes | 4 nodes |
 |---|---|---|
@@ -249,11 +249,11 @@ The hypothesis: a third worker node (`k3d node create`) will give the pods evict
 | Client errors | 20.9% | 33.8% |
 | A WAL archive call (barman-cloud) | 2.5–6 s | 5–8.5 s |
 
-Worse, not better. The bottleneck is the same as in the section "Where the 20 seconds of a switchover go": the switch waits for WAL archive calls, and every call is a new `barman-cloud` process in Python. A fourth node is one more k3s, one more Traefik and copies of the services on the same four laptop cores, and every such call became twice as slow. A Kafka broker failure on four nodes: the outbox was at a new replica after 13 s and Kafka kept writing with two brokers, but client errors were 5.6% against 0.9% on three ([kafka-failover.md](kafka-failover.md)). There was one run each: the spread here is large, but the direction was the same in both experiments.
+Worse, not better. The bottleneck is the same as in the section "Where the 20 seconds of a switchover go": the switch waits for WAL archive calls, and every call is a new `barman-cloud` process in Python. A fourth node is one more k3s, one more Traefik and replicas of the services on the same four laptop cores, and every such call became twice as slow. A Kafka broker failure on four nodes: the outbox was at a new replica after 13 s and Kafka kept writing with two brokers, but client errors were 5.6% against 0.9% on three ([kafka-failover.md](kafka-failover.md)). There was one run each: the spread here is large, but the direction was the same in both experiments.
 
-One more run on four nodes gave 69% errors, but it had a cause of its own: a Redis copy that had moved to the new node became a second master, and its Sentinel was spinning on a whole core ([redis.md](redis.md), the finding about the second master). The free node itself caused this: on three nodes an evicted copy would have waited for its node.
+One more run on four nodes gave 69% errors, but it had a cause of its own: a Redis instance that had moved to the new node became a second master, and its Sentinel was spinning on a whole core ([redis.md](redis.md), the finding about the second master). The free node itself caused this: on three nodes an evicted replica would have waited for its node.
 
-**Conclusion.** On one machine a node is not new hardware but one more layer on the same cores. Fault tolerance comes from second copies of the services on different nodes, not from the number of nodes, so the stand went back to three; the second copies stayed. In production a fourth node means new cores and disks, and there it is added when resources really are short.
+**Conclusion.** On one machine a node is not new hardware but one more layer on the same cores. Fault tolerance comes from second replicas of the services on different nodes, not from the number of nodes, so the platform went back to three; the second replicas stayed. In production a fourth node means new cores and disks, and there it is added when resources really are short.
 
 ## Findings
 
@@ -268,38 +268,42 @@ One more run on four nodes gave 69% errors, but it had a cause of its own: a Red
 9. **The sidecar is in `initContainers`.** The plugin adds the sidecar as a native Kubernetes sidecar (`restartPolicy: Always` on an init container), so it is not visible in `.spec.containers`.
 10. **RustFS does not create its data directory**, and a namespace with the `restricted` profile will not let through an init container running as root, as in the examples. The data is in the root of the volume: local-path creates it writable for everyone.
 11. **The switchover waits for the WAL archive, not for a checkpoint.** The suspicion was on the checkpoint of a slow disk; the logs showed that of ~28 seconds without writing about 16 are `barman-cloud` calls when the old primary stops and when the new one chooses a timeline (the section "Where the 20 seconds of a switchover go").
-12. **PgBouncer made the switch worse.** The pooler's queue holds requests to an unavailable database, the client pools run out, and `server_login_retry` refuses everyone after a single failure. A leader lock taken through the pooler outlived its pod (the section "PgBouncer: an experiment").
+12. **PgBouncer made the switch worse.** The pooler's queue holds requests to an unavailable database, the client pools run out, and `server_login_retry` rejects everyone after a single failure. A leader lock taken through the pooler outlived its pod (the section "PgBouncer: an experiment").
 13. **A fourth node on the laptop made the switch worse**: 33.8% errors against 20.9% on three, and WAL archive calls twice as slow (the section "A fourth node: an experiment").
 
 ## What is simplified compared with production
 
-| On the stand | In production |
+| In the cluster | In production |
 |---|---|
 | The backup store is in the same cluster, on the same laptop | Object storage in another region or account; the cluster can write there but not delete (Object Lock), so neither an accident nor a compromised cluster can destroy a backup |
 | Recovery was checked once, by hand | Regular scheduled drills: recover, reconcile, measure the time. An unchecked backup is not a backup |
 | Alerts on the WAL archive (`PostgresWalArchivingFailing`), on the age of the last base backup (`PostgresBackupTooOld`, 26 h) and on a failed backup (`PostgresBackupFailed`) go to one Telegram chat | The same alerts go to an on-call engineer by schedule, with escalation |
 | Volumes on the laptop's disk, `fsync` 4.7 ms | NVMe, thousands of `fsync` per second |
 | All instances are in one "zone", on one laptop | Instances in different availability zones |
-| The services go to the database directly: PgBouncer was tried and removed, the switch is worse with it ("PgBouncer: an experiment") | A pooler when there are more connections than the database can stand; its queue is limited by how long a client waits |
+| The services go to the database directly: PgBouncer was tried and removed, the switch is worse with it ("PgBouncer: an experiment") | A pooler when there are more connections than the database can handle; its queue is limited by how long a client waits |
 | The PostgreSQL version is the operator's default | An explicit image, updated by a deliberate commit |
 
-## How to repeat
+## How to reproduce
+
+The switchover to `pg-3` on `agent-0` is an example from this experiment: which instance runs on which node may differ in your cluster, so check the first two commands first.
 
 ```powershell
 # The cluster and the roles of the instances
 kubectl -n highload get cluster pg
 kubectl -n highload get pods -l cnpg.io/cluster=pg -o wide -L cnpg.io/instanceRole
 
+$p = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'   # the current primary, used below
+
 # Synchronous replication: both replicas streaming, quorum
-kubectl -n highload exec pg-1 -c postgres -- psql -U postgres -c "select application_name, state, sync_state, flush_lag from pg_stat_replication"
+kubectl -n highload exec $p -c postgres -- psql -U postgres -c "select application_name, state, sync_state, flush_lag from pg_stat_replication"
 
 # What requests wait for under load
-kubectl -n highload exec pg-1 -c postgres -- psql -U postgres -At -c "select coalesce(wait_event_type,'CPU') || ':' || coalesce(wait_event,'-'), count(*) from pg_stat_activity where datname in ('payments','ledger') and state = 'active' group by 1 order by 2 desc"
+kubectl -n highload exec $p -c postgres -- psql -U postgres -At -c "select coalesce(wait_event_type,'CPU') || ':' || coalesce(wait_event,'-'), count(*) from pg_stat_activity where datname in ('payments','ledger') and state = 'active' group by 1 order by 2 desc"
 
 # The fsync speed of the volume's disk
-kubectl -n highload exec pg-1 -c postgres -- sh -c '$(ls /usr/lib/postgresql/*/bin/pg_test_fsync) -s 2 -f /var/lib/postgresql/data/pgdata/fsync-test.out'
+kubectl -n highload exec $p -c postgres -- sh -c '$(ls /usr/lib/postgresql/*/bin/pg_test_fsync) -s 2 -f /var/lib/postgresql/data/pgdata/fsync-test.out'
 
-# The primary goes to agent-0 (where there is no Kafka). No cordons after this.
+# In this experiment pg-3 was on agent-0, where there was no Kafka: the primary goes there. No cordons after this.
 $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 kubectl -n highload patch cluster pg --subresource=status --type=merge -p "{`"status`":{`"targetPrimary`":`"pg-3`",`"targetPrimaryTimestamp`":`"$ts`",`"phase`":`"Switchover in progress`",`"phaseReason`":`"Switching over to pg-3`"}}"
 

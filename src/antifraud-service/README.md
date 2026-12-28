@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md)
 
-A check of a payment after its authorization at the bank: let it through or refuse it. Payments.Api calls it on the synchronous payment path, so what matters most here is the latency budget and the behaviour under failures. An antifraud refusal cancels the authorization at the bank: this is the stage 4 saga.
+After the bank authorizes a payment, Payments.Api calls this service for a decision: `allow` or `deny`. The call is on the synchronous payment path, so what matters most here is the latency budget and the behavior under failures. A denial cancels the authorization at the bank: this is the stage 4 saga.
 
 Python 3.12, FastAPI + uvicorn, Pydantic, `redis.asyncio`; tests with pytest, linting with ruff, dependencies with uv.
 
@@ -28,7 +28,7 @@ A large merchant, one that has its own rate limit quota in Payments.Api, comes w
 
 `merchantClass` is `standard` (default) or `large`; `quotaPerSecond` is required for `large` and forbidden for `standard`. Quotas are stored only in Payments.Api and are not duplicated here.
 
-The check is idempotent by `paymentId`: the decision is stored in Redis, and a repeat gets it as is, even if the rules would now answer differently. So Payments.Api can safely retry a request after a timeout.
+The check is idempotent by `paymentId`: the decision is stored in Redis, and a repeated request gets it as is, even if the rules would now answer differently. So Payments.Api can safely retry a request after a timeout.
 
 Errors have the body `{"error": "..."}`, like those of the bank emulator:
 
@@ -42,8 +42,8 @@ Errors have the body `{"error": "..."}`, like those of the bank emulator:
 
 At most N payments of one merchant per window, otherwise `deny` with the reason `velocity`.
 
-- **The limit.** An ordinary merchant gets `ANTIFRAUD_VELOCITY_LIMIT` per `ANTIFRAUD_VELOCITY_WINDOW_SECONDS`. A large one gets quota × window length: the rule does not cut a rate that the Payments.Api limiter lets through. A zero limit refuses everything, which is how cancelling an authorization is tested.
-- **The window** is fixed and based on the payment's `createdAt`, not on the time of the check. Payments that waited for a repeated check while the antifraud was down are counted in their own windows and do not pile up in the current one. At the boundary of two windows up to two limits can pass, which is acceptable for a first rule.
+- **The limit.** An ordinary merchant gets `ANTIFRAUD_VELOCITY_LIMIT` per `ANTIFRAUD_VELOCITY_WINDOW_SECONDS`. A large one gets quota × window length: the rule does not cut a rate that the Payments.Api limiter lets through. A zero limit denies every payment of ordinary merchants, which is how canceling an authorization is tested. Large merchants are not affected: their limit is calculated from the quota.
+- **The window** is fixed and based on the payment's `createdAt`, not on the time of the check. Payments that waited for a repeated check while the antifraud service was down are counted in their own windows and do not pile up in the current one. At the boundary of two windows up to two limits can pass, which is acceptable for a first rule.
 - **One payment is one increment of the counter.** In one step a Lua script marks the payment with its number in the window and increments the counter. A duplicate that did not find a stored decision gets the same number and adds nothing. So the decision on a payment does not depend on how many times it was checked.
 - **Keys:** `af:velocity:{merchantId}:{window number}` is the counter and `af:counted:{paymentId}` is the mark; both live for two windows. The decision is `af:decision:{paymentId}` and lives for `ANTIFRAUD_DECISION_TTL_SECONDS`.
 
@@ -52,12 +52,12 @@ At most N payments of one merchant per window, otherwise `deny` with the reason 
 | Variable | Default | What it does |
 |---|---|---|
 | `ANTIFRAUD_REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis for the counters and stored decisions |
-| `ANTIFRAUD_VELOCITY_LIMIT` | 100 | at most this many payments of one ordinary merchant… |
-| `ANTIFRAUD_VELOCITY_WINDOW_SECONDS` | 60 | …per this window |
-| `ANTIFRAUD_DECISION_TTL_SECONDS` | 86400 | how long a decision is kept for repeats |
+| `ANTIFRAUD_VELOCITY_LIMIT` | 100 | the maximum number of payments of one ordinary merchant per window |
+| `ANTIFRAUD_VELOCITY_WINDOW_SECONDS` | 60 | the length of the window in seconds |
+| `ANTIFRAUD_DECISION_TTL_SECONDS` | 86400 | how long a decision is kept for repeated requests |
 | `ANTIFRAUD_MAX_IN_FLIGHT` | 8 | how many checks a process takes at a time; the next one gets a 503 at once. 0 means no limit. Without it an overloaded process takes everything, checks run past the Redis timeout, and the number of decisions drops to almost zero ([docs/load-testing.md](../../docs/load-testing.md), "Collapse beyond capacity") |
-| `ANTIFRAUD_REDIS_TIMEOUT_MS` | 20 | a Redis that did not answer within this time is considered unavailable: a 503 response. A Payments.Api attempt is 50 ms |
-| `ANTIFRAUD_DENY_MERCHANTS` | empty | the merchant range `FROM-TO` (inclusive) that the check always refuses with the reason `test_merchant`; empty means there is none. In k3d the range `9900000000-9999999999` is reserved for the smoke test: the bank approves the payment, and the saga cancels the authorization and gets `voided` |
+| `ANTIFRAUD_REDIS_TIMEOUT_MS` | 20 | a Redis that did not answer within this time is considered unavailable: a 503 response. The timeout of one Payments.Api attempt is 50 ms locally and 150 ms in the k3d cluster |
+| `ANTIFRAUD_DENY_MERCHANTS` | empty | the merchant range `FROM-TO` (inclusive) that the check always denies with the reason `test_merchant`; empty means there is none. In k3d the range `9900000000-9999999999` is reserved for the smoke test: the bank approves the payment, and the saga cancels the authorization and gets `voided` |
 
 With an invalid value the service does not start.
 
@@ -90,7 +90,7 @@ Invoke-RestMethod -Method Post -Uri http://localhost:5400/v1/checks -ContentType
 
 ### Checking over gRPC
 
-To compare the transports, start the antifraud with two ports. In PowerShell from the repository root:
+To compare the transports, start the antifraud service with two ports. In PowerShell from the repository root:
 
 ```powershell
 cd src\antifraud-service
@@ -109,7 +109,7 @@ dotnet run --project src\Payments.Api
 Both transports use one Redis, the same rules and a common limit on concurrent checks. To compare with HTTP, set
 `$env:Antifraud__Mode = "Http"` and restart only Payments.Api. `Http` is the default mode. The gRPC address is set
 with `Antifraud__GrpcAddress` (`http://localhost:5401` locally, `http://antifraud:5401` in Kubernetes).
-To check through `POST /payments`, start the bank and the rest of the stand as in [docs/running.md](../../docs/running.md). Use a new
+To check through `POST /payments`, start the bank and the rest of the platform as in [docs/running.md](../../docs/running.md). Use a new
 `Idempotency-Key` for every new payment. The `payments.antifraud.decisions` metric shows the outcome of the check.
 
 The contract is [antifraud_v1.proto](antifraud/antifraud_v1.proto), method `highload.antifraud.v1.Antifraud/CheckPayment`.
@@ -135,7 +135,7 @@ $env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4317"
 $env:OTEL_SERVICE_NAME = "antifraud"
 ```
 
-`antifraud.checks` and `antifraud.check.duration` count incoming checks by transport and processing outcome, `antifraud.decisions` counts the returned `allow` and `deny` decisions, and `antifraud.failures` counts overloads and Redis errors. The labels contain no payment or merchant IDs. The counters count calls, including repeats of one payment. The `antifraud.check` span inherits the W3C `traceparent` from HTTP or gRPC, and the nested spans `redis.decision.get`, `redis.decision.set` and `redis.velocity` show the Redis time. `/healthz` does not create a check span. Root traces are sampled with the probability `OTEL_TRACES_SAMPLER_ARG` (0.01 by default); the decision of a parent trace is preserved. If the collector is unavailable, checks keep working, but telemetry may be lost.
+`antifraud.checks` counts incoming checks, and the histogram `antifraud.check.duration` records their duration in milliseconds, both by transport and processing outcome; `antifraud.decisions` counts the returned `allow` and `deny` decisions, and `antifraud.failures` counts overloads and Redis errors. The labels contain no payment or merchant IDs. The counters count calls, including repeated checks of one payment. The `antifraud.check` span inherits the W3C `traceparent` from HTTP or gRPC, and the nested spans `redis.decision.get`, `redis.decision.set` and `redis.velocity` show the Redis time. `/healthz` does not create a check span. Root traces are sampled with the probability `OTEL_TRACES_SAMPLER_ARG` (0.01 by default); the decision of a parent trace is preserved. If the collector is unavailable, checks keep working, but telemetry may be lost.
 
 The `antifraud.redis.errors` counter (`antifraud_redis_errors_total` in Prometheus) details Redis errors by the labels `transport` (`http`, `grpc`), `operation` (`decision_get`, `decision_set`, `velocity`) and `error_type` (`timeout`, `connection`, `response`, `other`). It complements `antifraud.failures` rather than replacing it: one error can appear in both counters, and they must not be added up. Exception messages, addresses and Redis keys do not get into the labels. The `timeout` type includes both a connect timeout and a read timeout; the operation denotes the stage of the check, not necessarily an exact Redis command or a phase of the network connection. For `velocity`, a single stage includes both running the Lua script and possibly loading it.
 
@@ -147,7 +147,7 @@ sum by (transport, operation, error_type) (increase(antifraud_redis_errors_total
 
 The absence of a series before the first error does not mean the absence of telemetry: check separately that `antifraud_checks_total` is arriving. A new series appears only after the first error; if the first export already contains several errors, `increase` will not see those from before the first stored point and may show zero. For a new series, also look at the absolute value of `antifraud_redis_errors_total` and the time it first appeared. The absolute counter covers the time since the process started, not the chosen interval; with restarts and export delays it cannot be taken as the exact number of errors in a run without checking.
 
-In the Aspire Dashboard open `http://localhost:18888`, section Metrics, source `antifraud`; in Traces find `antifraud.check` or the identifier of the parent request. On the Kubernetes stand the data also goes through the existing OpenTelemetry Collector to Prometheus. Collection and the effect of telemetry on the load depend on the configuration of the stand and need a separate measurement.
+In the Aspire Dashboard open `http://localhost:18888`, section Metrics, source `antifraud`; in Traces find `antifraud.check` or the identifier of the parent request. In the Kubernetes cluster the data also goes through the existing OpenTelemetry Collector to Prometheus. Collection and the effect of telemetry on the load depend on the configuration of the cluster and need a separate measurement.
 
 ## Structure
 
@@ -158,8 +158,8 @@ In the Aspire Dashboard open `http://localhost:18888`, section Metrics, source `
 - `antifraud/features.py`: payment features shared by the service and model training.
 - `antifraud/settings.py`: settings from environment variables.
 - `tests/conftest.py`: common fixtures: settings, in-memory Redis, the application with a substituted Redis.
-- `tests/test_api.py`: the contract over HTTP: a camelCase response, a repeat, 400 for an invalid request, 503 without Redis.
-- `tests/test_checker.py`: idempotency: a repeat, simultaneous duplicates, the retention of a decision.
+- `tests/test_api.py`: the contract over HTTP: a camelCase response, a repeated request, 400 for an invalid request, 503 without Redis.
+- `tests/test_checker.py`: idempotency: a repeated request, simultaneous duplicates, the retention of a decision.
 - `tests/test_velocity.py`: the velocity rule: limits of an ordinary and a large merchant, duplicates, windows.
 - `tests/test_settings.py`: default values and refusing to start with invalid ones.
 

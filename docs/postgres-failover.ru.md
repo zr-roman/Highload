@@ -146,7 +146,7 @@ RPO во всех опытах — ноль: на каждый успешный 
 
 Две части, обе через плагин Barman Cloud ([backups.yaml](../deploy/k8s/backups.yaml)):
 
-- **Архив WAL.** Sidecar основного экземпляра отправляет в хранилище каждый закрытый сегмент журнала. `archive_timeout` закрывает сегмент не реже раза в минуту — это RPO, если потерян весь кластер вместе с дисками.
+- **Архив WAL.** Sidecar основного экземпляра отправляет в хранилище каждый закрытый сегмент журнала. `archive_timeout` закрывает сегмент не реже раза в минуту — это RPO, если потерян кластер PostgreSQL, а хранилище копий уцелело. Здесь хранилище — в том же кластере Kubernetes и на тех же дисках, поэтому, если пропало всё, пропали и копии ([сравнение с продакшеном](#что-упрощено-по-сравнению-с-продакшеном)).
 - **Базовые копии.** Полная физическая копия каталога данных, снимается с реплики, раз в сутки (`ScheduledBackup`). Восстановление берёт последнюю копию до целевого момента и проигрывает архив WAL ровно до него.
 
 Восстанавливают в **новый** кластер рядом со старым, а не поверх: сначала проверить, что вернулось, потом переносить данные или переключать сервисы.
@@ -173,7 +173,7 @@ RPO во всех опытах — ноль: на каждый успешный 
 | | Отказ ноды (failover) | Ошибка в данных (восстановление из копии) |
 |---|---|---|
 | Что спасает | реплика | копия до ошибки |
-| RPO | 0 — синхронная реплика | до момента T; при потере всего кластера — до `archive_timeout`, 60 с |
+| RPO | 0 — синхронная реплика | до момента T; если потерян кластер PostgreSQL, а хранилище копий уцелело, — около `archive_timeout`, 60 с |
 | RTO | 45–55 с, автоматически | 79 с на этой базе, руками; растёт с размером базы |
 | Где данные | на соседней ноде | в объектном хранилище |
 
@@ -285,21 +285,25 @@ dotnet run --project load\Failover -c Release -- --scenario pg-primary --mode dr
 
 ## Как повторить
 
+Переключение на `pg-3` на `agent-0` — пример из этого опыта: в твоём кластере экземпляры могут стоять на других нодах, поэтому сначала проверь это первыми двумя командами.
+
 ```powershell
 # Кластер и роли экземпляров
 kubectl -n highload get cluster pg
 kubectl -n highload get pods -l cnpg.io/cluster=pg -o wide -L cnpg.io/instanceRole
 
+$p = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'   # текущий основной экземпляр, нужен ниже
+
 # Синхронная репликация: обе реплики streaming, quorum
-kubectl -n highload exec pg-1 -c postgres -- psql -U postgres -c "select application_name, state, sync_state, flush_lag from pg_stat_replication"
+kubectl -n highload exec $p -c postgres -- psql -U postgres -c "select application_name, state, sync_state, flush_lag from pg_stat_replication"
 
 # Чего ждут запросы под нагрузкой
-kubectl -n highload exec pg-1 -c postgres -- psql -U postgres -At -c "select coalesce(wait_event_type,'CPU') || ':' || coalesce(wait_event,'-'), count(*) from pg_stat_activity where datname in ('payments','ledger') and state = 'active' group by 1 order by 2 desc"
+kubectl -n highload exec $p -c postgres -- psql -U postgres -At -c "select coalesce(wait_event_type,'CPU') || ':' || coalesce(wait_event,'-'), count(*) from pg_stat_activity where datname in ('payments','ledger') and state = 'active' group by 1 order by 2 desc"
 
 # Скорость fsync диска тома
-kubectl -n highload exec pg-1 -c postgres -- sh -c '$(ls /usr/lib/postgresql/*/bin/pg_test_fsync) -s 2 -f /var/lib/postgresql/data/pgdata/fsync-test.out'
+kubectl -n highload exec $p -c postgres -- sh -c '$(ls /usr/lib/postgresql/*/bin/pg_test_fsync) -s 2 -f /var/lib/postgresql/data/pgdata/fsync-test.out'
 
-# Основной экземпляр — на agent-0 (там, где нет Kafka). После этого — никаких cordon.
+# В этом опыте pg-3 стоял на agent-0, где нет Kafka: основной экземпляр — туда. После этого — никаких cordon.
 $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 kubectl -n highload patch cluster pg --subresource=status --type=merge -p "{`"status`":{`"targetPrimary`":`"pg-3`",`"targetPrimaryTimestamp`":`"$ts`",`"phase`":`"Switchover in progress`",`"phaseReason`":`"Switching over to pg-3`"}}"
 

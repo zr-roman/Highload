@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md)
 
-`webhook-sink` is a learning HTTP receiver for testing the future deliverer. It checks the signature against the original bytes and the time window according to the [contract](../../../../docs/webhooks-contract.md). The state is kept in the memory of one process and is lost on a restart; this is not a production service. Access to `GET /received` is not protected, so the receiver should be used only on a private test stand.
+`webhook-sink` is a test HTTP receiver for webhook delivery. It checks the signature against the raw bytes of the request body and the time window according to the [contract](../../../../docs/webhooks-contract.md). The state is kept in the memory of one process and is lost on a restart; this is not a production service. Access to `GET /received` is not protected, so the receiver should be used only in a private test environment.
 
 ## Settings
 
@@ -16,11 +16,11 @@
 | `SINK_RETRY_AFTER` | An optional `Retry-After` header value for 429 and 503 responses. |
 | `SINK_FAIL_EVERY` | In `every` mode, every k-th verified request gets a 503; k = 2 by default. |
 
-`normal` returns 204; `delay` postpones the successful response; `status` returns the given error; `hang` waits for the request to be cancelled; `disconnect` closes the connection without a response. In the failing modes the event is not stored as accepted. With `every`, the counter is common to all correctly signed requests, not separate per merchant.
+`normal` returns 204; `delay` postpones the successful response; `status` returns the given error; `hang` waits for the request to be canceled; `disconnect` closes the connection without a response. In the failing modes the event is not stored as accepted. With `every`, the counter is common to all correctly signed requests, not separate per merchant.
 
-`POST /webhook` accepts JSON of up to 1 MiB and requires the three signature headers. The `eventId` in the body must match `Webhook-Id`. An invalid signature or an old timestamp gives a 401, an invalid body a 400. `GET /received` returns the number of correctly signed attempts and the accepted events with the number of deliveries and duplicates; invalid signatures are not included in the attempt counter. The order of events in the response is not guaranteed. `GET /healthz` checks that the HTTP server is working.
+`POST /webhook` accepts JSON of up to 1 MiB and requires the three signature headers. The `eventId` in the body must match `Webhook-Id`. An invalid signature or a timestamp outside the allowed window, too old or too far in the future, gives a 401, an invalid body a 400. `GET /received` returns the number of correctly signed attempts and the accepted events with the number of deliveries and duplicates; invalid signatures are not included in the attempt counter. The order of events in the response is not guaranteed. `GET /healthz` checks that the HTTP server is working.
 
-For the smoke test on a private learning stand, the setting `SINK_ALLOW_TEST_SECRETS=true` enables the test methods `PUT` and `DELETE /__test__/secrets/{merchantId}`. PUT accepts JSON with a `secret` field: the sink then checks this merchant's events with a separate secret, without changing the common `SINK_SECRET`; DELETE removes the record from memory. Secrets are not returned in responses. These methods have no authentication, so the mode is off by default and allowed only for a test sink inside a trusted stand; it must not be exposed to the outside.
+For the smoke test in a private test environment, the setting `SINK_ALLOW_TEST_SECRETS=true` enables the test methods `PUT` and `DELETE /__test__/secrets/{merchantId}`. PUT accepts JSON with a `secret` field: the sink then checks this merchant's events with a separate secret, without changing the common `SINK_SECRET`; DELETE removes the record from memory. Secrets are not returned in responses. These methods have no authentication, so the mode is off by default and allowed only for a test sink inside a trusted environment; it must not be exposed to the outside.
 
 ## Running locally
 

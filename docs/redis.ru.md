@@ -32,8 +32,8 @@
 | `odown` → новый мастер (`switch-master` на `redis-2`) | 1,8 с |
 | Клиенты Payments.Api | переподключились к новому мастеру сами: `Redis connection lost` → `restored`, обрывов после этого нет |
 | Antifraud | ни одного 503 |
-| Платежи | 4 488 из 4 501 успешны; 13 ошибок (0,28 %) — таймауты HTTP-вызовов Polly (300 мс) за ~20 с до отказа, к Redis не относятся |
-| Вернувшаяся копия | `redis-0` после своего удаления спросила Sentinel, кто мастер, и встала репликой к `redis-1` (`master_link_status:up`), а не объявила себя мастером |
+| Платежи | 4 488 из 4 501 успешны; 13 ошибок (0,29 %) — таймауты HTTP-вызовов Polly (300 мс) за ~20 с до отказа, к Redis не относятся |
+| Вернувшаяся копия (отдельная проверка) | `redis-0` после своего удаления спросила Sentinel, кто мастер, и встала репликой к `redis-1` (`master_link_status:up`), а не объявила себя мастером |
 
 Раньше удаление единственной копии означало минуту-другую без Redis: пока Deployment создаёт под на другой ноде. Payments.Api переживал это на локальном лимите, antifraud отвечал 503. Теперь окно — около 7 секунд, и ни один клиент его не заметил.
 
@@ -55,5 +55,6 @@ kubectl -n highload exec redis-0 -c redis -- redis-cli info replication
 # Отказ мастера под нагрузкой: удалить под мастера и смотреть, кого выберут
 $m = (kubectl -n highload exec redis-0 -c sentinel -- redis-cli -p 26379 sentinel get-master-addr-by-name mymaster)[0].Split('.')[0]
 kubectl -n highload delete pod $m
-kubectl -n highload exec redis-1 -c sentinel -- redis-cli -p 26379 sentinel get-master-addr-by-name mymaster
+$other = @('redis-0', 'redis-1', 'redis-2') | Where-Object { $_ -ne $m } | Select-Object -First 1   # любой экземпляр, который не удаляли
+kubectl -n highload exec $other -c sentinel -- redis-cli -p 26379 sentinel get-master-addr-by-name mymaster
 ```

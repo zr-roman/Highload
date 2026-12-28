@@ -2,9 +2,9 @@
 
 **English** | [Русский](README.ru.md)
 
-`load/recovery-drill.ps1` checks that a payment goes to manual review after five recovery errors and can be returned to processing. The script is intended only for the separate learning stand `k3d-highload`. It does not restart the bank emulator.
+`load/recovery-drill.ps1` checks that a payment goes to manual review after five recovery errors and can be returned to processing. The script is intended only for the isolated test cluster `k3d-highload`. It does not restart the bank emulator.
 
-The drill creates a **synthetic record directly in PostgreSQL** rather than sending an authorization request. Before creating the record and before returning it to processing, it checks that the bank answers 404 for the random ID: there is no decision and no hold for it. After the fault is removed, ordinary recovery must assign the status `declined`. The record and the final-status event stay on the stand; real data or production is not suitable for this scenario.
+The drill creates a **synthetic record directly in PostgreSQL** rather than sending an authorization request. Before creating the record and before returning it to processing, it checks that the bank returns HTTP 404 for the random ID: there is no decision and no hold for it. After the fault is removed, ordinary recovery must assign the status `voided` (a timeout reversal) and send a void to the bank. The record and the final-status event stay in the cluster; real data or production is not suitable for this scenario.
 
 ## Requirements
 
@@ -14,7 +14,7 @@ The drill creates a **synthetic record directly in PostgreSQL** rather than send
 - There are no other drills or load runs; the queue has no payments with recovery errors or under manual review. The manual review metric is zero, and the `PaymentsRecoveryManualReview` rule is loaded and not active. The drill may trigger a critical alert and external notifications.
 - You need permissions to create the ConfigMap `recovery-drill-lock`, change the Deployment and the annotation of the Argo CD application, read Prometheus and create a record in the database. The lock prevents this script from running twice at once, but other drill tools do not know about it.
 
-Run it from the repository root. The preflight check opens temporary connections and creates a local report but does not change the stand and does not create a payment:
+Run it from the repository root. The preflight check opens temporary connections and creates a local report but does not change the cluster and does not create a payment:
 
 ```powershell
 cd E:\Projects\Highload
@@ -32,13 +32,13 @@ The script writes a report and connection logs to `load/reports/recovery-drill-<
 
 ## How it works
 
-The script suspends reconciliation of the Argo CD application and temporarily gives the Payments API Deployment the `RecoveryDrill` environment and `Recovery__DrillPaymentId`. The pods go through a normal rollout. The exception is thrown only when recovering the payment with the given UUID; in other environments the UUID is cleared when the application is configured, and by default it is not set. The tool waits for the fifth error, the `manual_review` mark and the alert. Then it turns the fault off, waits for the rollout and checks for the bank's 404 again. Only after that does it reset the queue fields of its own ID and wait for `declined`, a zero metric and the alert to disappear. After completion it checks that at the moment of the query the Ledger has no postings and no processing mark for this declined payment.
+The script suspends reconciliation of the Argo CD application and temporarily gives the Payments API Deployment the `RecoveryDrill` environment and `Recovery__DrillPaymentId`. The pods go through a normal rollout. The exception is thrown only when recovering the payment with the given UUID; in other environments the UUID is cleared when the application is configured, and by default it is not set. The tool waits for the fifth error, the `manual_review` mark and the alert. Then it turns the fault off, waits for the rollout and checks for the bank's 404 again. Only after that does it reset the queue fields of its own ID and wait for the status `voided`. Then it checks that at that moment the Ledger has no postings and no processing mark for this payment. Finally, it waits for the manual review metric to return to zero and for the alert to clear.
 
-The report records the observed values of `recovery_attempts` and `retry_after`. The time at which the tool saw an attempt differs from the actual time of the attempt because of the polling interval; the report does not establish the exact duration between all attempts. Recovery runs on its own schedule, so the intervals may be longer than the configured delay. After a rollout, old metric series of finished pods may remain in Prometheus for up to five minutes: as long as they still hold a one, the alert stays active. The script waits up to eight minutes after the payment has finished for the alert to clear, and reports the last values on a timeout.
+The report records the observed values of `recovery_attempts` and `retry_after`. The time at which the tool saw an attempt differs from the actual time of the attempt because of the polling interval; the report does not establish the exact duration between all attempts. Recovery runs on its own schedule, so the intervals may be longer than the configured delay. After a rollout, old metric series of finished pods may remain in Prometheus for up to five minutes: as long as their last value is 1, the alert stays active. The script waits up to eight minutes after the payment has finished for the alert to clear, and reports the last values on a timeout.
 
 ## If the drill was interrupted
 
-In `finally` the script tries to delete the temporary Deployment variables, wait for the rollout, resume Argo CD reconciliation and delete its lock. A forced end of the process, a computer shutdown or an unavailable Kubernetes may prevent the cleanup. After a failure, check the report and the stand:
+In `finally` the script tries to delete the temporary Deployment variables, wait for the rollout, resume Argo CD reconciliation and delete its lock. A forced end of the process, a computer shutdown or loss of access to the Kubernetes cluster may prevent the cleanup. After a failure, check the report and the cluster:
 
 ```powershell
 kubectl -n highload get deployment payments-api

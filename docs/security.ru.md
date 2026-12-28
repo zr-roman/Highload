@@ -25,22 +25,29 @@
 |---|---|
 | frontend, payments-api, ledger-service, dashboard UI | Traefik из `kube-system` |
 | redis (6379 и Sentinel 26379) | payments-api, antifraud, сами копии Redis |
-| kafka (политику делает Strimzi, `networkPolicyPeers` в kafka.yaml) | payments-api, ledger-service, сами брокеры, под замеров `kafka-probe` |
+| kafka (политику делает Strimzi, `networkPolicyPeers` в kafka.yaml) | payments-api, ledger-service, webhook-service, history-service (своя политика), сами брокеры, под замеров `kafka-probe` |
 | bank-emulator, antifraud | payments-api |
-| otel-collector | payments-api, ledger-service |
+| otel-collector | payments-api, ledger-service, antifraud, history-service |
+| PostgreSQL 5432 | payments-api, ledger-service, webhook-service, задание `history-backfill` |
+| mongodb | history-service, задание `history-backfill` |
+| webhook-sink | webhook-service |
+| метрики webhook-service 5701 | Prometheus из `monitoring` |
 | dashboard (OTLP) | otel-collector |
 
 k3s применяет NetworkPolicy сам: в него встроен контроллер kube-router. Пробы kubelet приходят с ноды и проходят без отдельного правила; `kubectl port-forward` и `exec` идут через kubelet, а не через сеть подов.
 
 **Проверено:** временный под без метки не подключился к Redis (`nc` — таймаут), тот же под с меткой `app.kubernetes.io/name=antifraud` — подключился. Нагрузка 100 платежей в секунду — без ошибок.
 
-**Исходящий трафик** закрыт так же (`default-deny-egress`): каждому поду открыт DNS, остальное — по списку. Взломанный под не выйдет в интернет, в другие namespace и к хранилищам, которые ему не нужны.
+**Исходящий трафик** закрыт так же (`default-deny-egress`): каждому поду открыт DNS, остальное — только по явному правилу. Поэтому почти любой взломанный под не выйдет в интернет, в другие namespace и к хранилищам, которые ему не нужны. Исключение — webhook-service: он доставляет события продавцам, поэтому ему открыты публичные адреса IPv4 на порту 443.
 
 | Кто | Куда может |
 |---|---|
 | payments-api | PostgreSQL 5432, брокеры Kafka 9092, redis, bank-emulator, antifraud, otel-collector |
 | ledger-service | PostgreSQL 5432, брокеры Kafka 9092, otel-collector |
-| antifraud | redis |
+| antifraud | redis, otel-collector |
+| history-service | брокеры Kafka 9092, mongodb 27017, otel-collector |
+| задание `history-backfill` | PostgreSQL 5432, mongodb 27017 |
+| webhook-service | PostgreSQL 5432, брокеры Kafka 9092, webhook-sink 5600, публичные адреса IPv4 на 443 |
 | frontend | только DNS; API-запросы браузера проходят через Traefik |
 | redis | копии Redis друг к другу: репликация и Sentinel |
 | otel-collector | dashboard (OTLP), Prometheus в `monitoring` |
@@ -58,7 +65,7 @@ k3s применяет NetworkPolicy сам: в него встроен конт
 - `seccompProfile: RuntimeDefault` — стандартный фильтр системных вызовов среды выполнения;
 - `allowPrivilegeEscalation: false` — процесс не получит больше прав, чем при старте (setuid-файлы не помогут);
 - `capabilities: drop: [ALL]` — ни одной привилегии ядра; сервисам на портах выше 1024 они не нужны;
-- `readOnlyRootFilesystem: true` — у всех, кроме Kafka: её образ при старте пишет конфиг брокера в `/opt/kafka/config`. Тем, кому нужно куда-то писать (.NET-сервисы, antifraud, dashboard), дан `/tmp` в памяти, до 64 МиБ.
+- `readOnlyRootFilesystem: true` — у всех, кроме Kafka: её образ при старте пишет конфиг брокера в `/opt/kafka/config`. Тем, кому нужно куда-то писать (.NET-сервисы, antifraud), дан `/tmp` в памяти, до 64 МиБ. У dashboard в `/tmp` лежит база телеметрии, поэтому там обычный `emptyDir` на диске, до 1 ГиБ.
 
 Пользователь задан числом там, где образ называет его по имени или стартует от root: по имени Kubernetes не может проверить, что это не root, и отказывается запускать под.
 
@@ -150,5 +157,5 @@ cosign verify $frontendId $iss ghcr.io/zr-roman/frontend:<тег>
 cosign verify-attestation --type cyclonedx $frontendId $iss ghcr.io/zr-roman/frontend:<тег> > $null
 
 # Образ: то же сканирование, что в CI
-docker run --rm aquasec/trivy:0.72.0 image --severity HIGH,CRITICAL --ignore-unfixed --no-progress ghcr.io/zr-roman/ledger-service:<тег>
+docker run --rm aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --ignore-unfixed --no-progress ghcr.io/zr-roman/ledger-service:<тег>
 ```

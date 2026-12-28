@@ -1,8 +1,8 @@
-# History.Service: payment history, restore and reconciliation
+# History.Service: payment history, backfill and reconciliation
 
 **English** | [Русский](history-service.ru.md)
 
-Stage 5: the functional scope is ready for the learning stand, the load checks are open. The service reads `payments.captured` and `payments.finalized` in its own `history` group and writes the payment history to MongoDB. How to run it: [docs/running.md](running.md), step 5; what was done and measured at this stage: [stage-5.md](stage-5.md).
+Stage 5. The functional scope is ready; higher-load testing is still pending. The service reads `payments.captured` and `payments.finalized` in its own `history` group and writes the payment history to MongoDB. How to run it: [docs/running.md](running.md), step 5; what was done and measured at this stage: [stage-5.md](stage-5.md).
 
 ## API
 
@@ -26,7 +26,7 @@ Example response:
 }
 ```
 
-Invalid parameters return HTTP 400, and an unavailable MongoDB returns HTTP 503. The service and its tests can be checked with `dotnet run --project src/History.Service` and `dotnet test --project tests/History.Service.Tests`. The tests need a running Docker.
+Invalid parameters return HTTP 400, and an unavailable MongoDB returns HTTP 503. The service and its tests can be checked with `dotnet run --project src/History.Service` and `dotnet test --project tests/History.Service.Tests`. The tests require Docker to be running.
 
 ## Restoring the history (`--backfill`)
 
@@ -36,11 +36,11 @@ If the MongoDB data is lost, the history can be restored from PostgreSQL by a se
 dotnet run --project src/History.Service -- --backfill
 ```
 
-`History__Database` sets the MongoDB database, `history` by default. The command reads final payments in batches of 500 from a consistent PostgreSQL snapshot and writes the documents by ID with an upsert. Running it again after an error is safe and starts reading from the beginning. The existing Kafka consumer can work at the same time: for a final payment, the event and the PostgreSQL row contain the same data.
+`History__Database` sets the MongoDB database, `history` by default. The command reads finalized payments in batches of 500 from a consistent PostgreSQL snapshot and writes the documents by ID with an upsert. Running it again after an error is safe and starts reading from the beginning. The existing Kafka consumer can work at the same time: for a finalized payment, the event and the PostgreSQL row contain the same data.
 
-The snapshot includes payments that have a final status at the moment it is taken. Payments that finish later are handled by the Kafka consumer. If the consumer was down for longer than the event retention, start it and repeat the restore after the stuck payments have been finished. PostgreSQL holds the transaction snapshot for the duration of the restore, so its length and the load on the database have to be considered for a large volume.
+The snapshot includes payments that have a final status at the moment it is taken. Payments that finish later are handled by the Kafka consumer. If the consumer was down for longer than the event retention, start it, wait until recovery has finished the stuck payments, and run the backfill again. PostgreSQL holds the transaction snapshot for the duration of the backfill, so its length and the load on the database have to be considered for a large volume.
 
-On the Kubernetes stand, first wait until a History.Service image with `--backfill` support has been published and rolled out. Then create a one-off Job with the image of the current Deployment. In PowerShell:
+In the Kubernetes cluster, first wait until a History.Service image with `--backfill` support has been published and rolled out. Then create a one-off Job with the image of the current Deployment. In PowerShell:
 
 ```powershell
 $image = kubectl -n highload get deployment history-service -o jsonpath='{.spec.template.spec.containers[0].image}'
@@ -59,7 +59,7 @@ The Job reads PostgreSQL through `pg-rw` with the credentials from the existing 
 
 ## Reconciling the history (`--verify`)
 
-`--verify` compares every final PostgreSQL payment with its MongoDB document, in both directions and field by field (`merchantId`, `amount`, `fee`, `currency`, `status`, `createdAt`, `finalizedAt`, to the millisecond). It reads from a single PostgreSQL snapshot, like the backfill, and writes nothing. A row without a document gets `History__VerifySettleSeconds` (30 by default) for the consumer to write it, and is considered lost only if there is still no document after the wait. A document without a row in the snapshot is checked once more outside the snapshot: a payment that became final after the snapshot began is not an error, while a payment that does not exist in PostgreSQL or is not final is an "orphan". The exit code is 1 if there are lost, altered or extra documents:
+`--verify` compares every finalized PostgreSQL payment with its MongoDB document, in both directions and field by field (`merchantId`, `amount`, `fee`, `currency`, `status`, `createdAt`, `finalizedAt`, to the millisecond). It reads from a single PostgreSQL snapshot, like the backfill, and writes nothing. If a payment has no document, the verifier waits up to `History__VerifySettleSeconds` (30 seconds by default) for the consumer to write it, and counts it as lost only if there is still no document after the wait. A document without a row in the snapshot is checked once more outside the snapshot: a payment that became final after the snapshot began is not an error, while a payment that does not exist in PostgreSQL or is not final is an "orphan". The exit code is 1 if there are lost, altered or extra documents:
 
 ```powershell
 dotnet run --project src/History.Service -- --verify
@@ -74,4 +74,4 @@ kubectl -n highload wait --for=condition=complete "job/$job" --timeout=900s
 kubectl -n highload logs "job/$job"
 ```
 
-The retention period is the same as for the backfill: the Job, the Pod and the log are deleted 7 days after completion. A discrepancy is not a delay: a document is written once, in full, from the event and is not updated. Lost documents are brought back by `--backfill`; altered ones and orphans are first investigated through the log (where the document came from) and only then fixed.
+The retention period is the same as for the backfill: the Job, the Pod and the log are deleted 7 days after completion. A mismatch in the fields cannot be explained by lag: a document is written once, in full, from the event and is not updated. Lost documents are restored by `--backfill`. For altered and orphaned documents, first find out from the log where the document came from, and only then fix them.

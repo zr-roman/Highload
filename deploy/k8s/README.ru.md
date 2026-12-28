@@ -2,7 +2,7 @@
 
 [English](README.md) | **Русский**
 
-Пять сервисов, включая React-интерфейс, PostgreSQL, Kafka, Redis и дашборд телеметрии — в кластере k3d. PostgreSQL — три экземпляра под оператором CloudNativePG, с синхронной репликацией; как он переживает отказ ноды с основной базой — в [docs/postgres-failover.ru.md](../../docs/postgres-failover.ru.md).
+Сервисы платформы, React-интерфейс, тестовый приёмник вебхуков, PostgreSQL, Kafka, Redis и дашборд телеметрии — в кластере k3d. PostgreSQL — три экземпляра под оператором CloudNativePG, с синхронной репликацией; как он переживает отказ ноды с основной базой — в [docs/postgres-failover.ru.md](../../docs/postgres-failover.ru.md).
 
 | Манифест | Что | Порт в кластере |
 |---|---|---|
@@ -21,7 +21,7 @@
 | `traefik.yaml` | Traefik: таймаут подключения 1 с вместо 30 и повтор запроса на другом поде | — |
 | `hpa.yaml` | HorizontalPodAutoscaler Payments.Api: 2–4 реплики по CPU | — |
 | `otel-collector.yaml` | OpenTelemetry Collector: телеметрия сервисов — метрики в Prometheus, всё в Aspire dashboard | `otel-collector:4317` |
-| `dashboards/` | дашборды Grafana «Платежи» и «Устойчивость»: JSON, из которого kustomize делает ConfigMap | — |
+| `dashboards/` | дашборды Grafana «Платежи», «Устойчивость» и «Вебхуки»: JSON, из которого kustomize делает ConfigMap | — |
 | `monitors.yaml` | что ещё собирает Prometheus: Traefik и Argo CD | — |
 | `alerts.yaml` | правила алертов Prometheus | — |
 | `postgres.yaml` | PostgreSQL: кластер CloudNativePG из трёх экземпляров и база `ledger`; пароль генерирует оператор (Secret `pg-app`) | `pg-rw:5432` — основной экземпляр |
@@ -54,7 +54,7 @@ MongoDB использует постоянный том на диске одн�
    После перезагрузки ноутбука или перезапуска Docker Desktop кластер сам не стартует: `k3d cluster start highload`.
 2. **Образы сервисов** собирать не нужно. Их собирает CI и публикует в `ghcr.io/zr-roman/<сервис>:<коммит>`, а теги записывает в `kustomization.yaml` (блок `images:`). Кластер скачивает образы сам: они публичные. Образы Kafka (оператор Strimzi), Redis и дашборда ноды тоже скачивают сами.
 
-   Без CI или без интернета — `deploy/release.ps1`: собирает образ на ноутбуке под тем же именем, загружает его в ноды (`k3d image import`, `imagePullPolicy: IfNotPresent` — кластер не пойдёт за ним в реестр) и коммитит тег ([выкатка новой версии](#выкатка-новой-версии)).
+   Без CI или без интернета — `deploy/release.ps1`: собирает образ на ноутбуке под тем же именем, загружает его в ноды (`k3d image import`, `imagePullPolicy: IfNotPresent` — кластер не пойдёт за ним в реестр) коммитит тег и отправляет коммит. Без интернета добавь `-NoPush` ([выкатка новой версии](#выкатка-новой-версии)).
 3. **Пароли.** Пароль PostgreSQL в git не хранится вообще: его генерирует оператор CloudNativePG в кластере (Secret `pg-app`), сервисы читают его оттуда. Оператор — `deploy/argocd/cnpg.yaml`, ставит Argo CD; он нужен раньше стенда (шаг 5): без него типы `Cluster` и `Database` кластеру неизвестны. Пароль Grafana лежит в git зашифрованным: `deploy/monitoring/secrets/grafana-admin-sealed.yaml` — это SealedSecret. Открыть их может только контроллер Sealed Secrets в кластере (`deploy/argocd/sealed-secrets.yaml`, ставит Argo CD): у него закрытый ключ, а `kubeseal` на ноутбуке шифрует открытым. Контроллер нужен раньше стенда (шаг 5): без него тип `SealedSecret` кластеру неизвестен.
 
    **kubeseal** (один раз):
@@ -131,7 +131,7 @@ MongoDB использует постоянный том на диске одн�
    Ключ Sealed Secrets (шаг 3) возвращается до приложения `sealed-secrets`: тогда контроллер находит его при первом старте, и перезапуск не нужен.
 
    Ожидание заданий Traefik нужно только на свежем кластере: k3s ставит Traefik и его типы ресурсов (`Middleware`, `ServersTransport` из `traefik.yaml`) через минуту после создания кластера, а без них синхронизация стенда падает с `no matches for kind "Middleware"`. Если команда отвечает `not found` — задания ещё не созданы, повторить через несколько секунд.
-   Пока Kafka не готова, Payments.Api и Ledger.Service падают на создании топика и перезапускаются (`CrashLoopBackOff`) — это нормально, через минуту-две все поды `Running` и `1/1`. Так же они падают, пока у PostgreSQL нет ни одной реплики: при синхронной репликации с `dataDurability: required` COMMIT ждёт реплику, первый экземпляр сервиса висит на коммите схемы с её advisory-блокировкой, а второй ждёт блокировку дольше `statement_timeout` и падает с `57014`. Когда `kubectl -n highload get cluster pg` покажет `Cluster in healthy state`, поды поднимутся сами; не ждать паузы перезапуска — `kubectl -n highload rollout restart deployment/payments-api`.
+   Пока Kafka не готова, Ledger.Service падает на проверке топика и перезапускается (`CrashLoopBackOff`) — это нормально, через минуту-две все поды `Running` и `1/1`. Payments.Api стартует и без Kafka: топики он проверяет только перед первой отправкой из outbox. Оба сервиса падают, пока у PostgreSQL нет ни одной реплики: при синхронной репликации с `dataDurability: required` COMMIT ждёт реплику, первый экземпляр сервиса висит на коммите схемы с её advisory-блокировкой, а второй ждёт блокировку дольше `statement_timeout` и падает с `57014`. Когда `kubectl -n highload get cluster pg` покажет `Cluster in healthy state`, поды поднимутся сами; не ждать паузы перезапуска — `kubectl -n highload rollout restart deployment/payments-api`.
 
 ## Проверка
 
@@ -173,10 +173,12 @@ git push                                  # дальше CI; через неск
 git pull                                  # коммит бота, прежде чем коммитить своё
 kubectl -n highload rollout status deployment/payments-api
 ```
-Без CI или без интернета — скрипт: собирает образ здесь под тем же именем, загружает в ноды и коммитит тег:
+Без CI или без интернета — скрипт: собирает образ здесь под тем же именем, загружает в ноды, коммитит тег и отправляет коммит:
 ```powershell
 .\deploy\release.ps1 -Services payments-api
 ```
+Без интернета добавь `-NoPush`: скрипт только закоммитит тег локально (базовые образы и зависимости должны быть уже в кэше). Argo CD выкатит его после `git push`.
+
 Argo CD замечает новый тег в течение 3 минут, сразу — по кнопке Refresh. Откат — `git revert` коммита `Release: ...` и `git push`: тег возвращается к прошлому, прошлый образ лежит в ghcr.io.
 
 ## Удалить
@@ -188,7 +190,7 @@ k3d cluster delete highload      # или весь кластер
 
 ## CoreDNS в двух экземплярах
 
-k3s запускает CoreDNS в одном экземпляре. Если упадёт нода, на которой он живёт, в кластере пропадёт DNS, и ни один новый под не стартует: Payments.Api и Ledger.Service при старте резолвят `pg-rw`, `kafka` и `redis`. Вторая реплика — на другой ноде:
+k3s запускает CoreDNS в одном экземпляре. Если упадёт нода, на которой он живёт, в кластере пропадёт DNS, и ни один новый под не стартует: Payments.Api и Ledger.Service обращаются к `pg-rw`, `kafka-kafka-bootstrap` и `redis` по имени. Вторая реплика — на другой ноде:
 ```powershell
 kubectl -n kube-system scale deployment/coredns --replicas=2
 kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide     # реплики должны быть на разных нодах
@@ -201,7 +203,7 @@ Prometheus и Grafana (чарт kube-prometheus-stack) ставит Argo CD: `de
 ```powershell
 kubectl apply -f deploy/argocd/monitoring.yaml
 ```
-Дашборды стенда — «Highload · Платежи» и «Highload · Устойчивость» — лежат в `deploy/k8s/dashboards/` и попадают в Grafana сами. В интерфейсе Grafana их можно менять, но не сохранять: изменённый дашборд — Export → JSON → файл в `dashboards/` → коммит.
+Три дашборда стенда — «Highload · Платежи», «Highload · Устойчивость» и «Highload · Вебхуки» — лежат в `deploy/k8s/dashboards/` и попадают в Grafana сами. В интерфейсе Grafana их можно менять, но не сохранять: изменённый дашборд — Export → JSON → файл в `dashboards/` → коммит.
 
 Grafana наружу не опубликована:
 ```powershell

@@ -99,10 +99,9 @@ kubectl -n highload port-forward svc/webhook-sink 15600:5600
 kubectl -n highload port-forward svc/bank-emulator 15300:5300
 ```
 
-В третьем терминале при доступном Traefik на `localhost:8080` выполните:
+Оставьте все три `port-forward` работать. В четвёртом терминале PowerShell, в корне репозитория, при доступном Traefik на `localhost:8080` выполните:
 
 ```powershell
-cd E:\Projects\Highload
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\deploy\smoke.ps1 -Webhook
 ```
 

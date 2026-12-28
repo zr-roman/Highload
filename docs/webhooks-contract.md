@@ -6,7 +6,7 @@
 
 ## What arrives and when
 
-When a payment gets a final status, one `POST` goes to the merchant's address. There are three types:
+When a payment gets a final status, the merchant's address receives an event about it in a `POST` request. If there is no successful response, the request is repeated, so the same event may arrive more than once. There are three types:
 
 | Type | When | Source of the event |
 |---|---|---|
@@ -14,14 +14,14 @@ When a payment gets a final status, one `POST` goes to the merchant's address. T
 | `payment.declined` | the payment is declined | `PaymentFinalized`, topic `payments.finalized` |
 | `payment.voided` | the payment is voided | `PaymentFinalized`, topic `payments.finalized` |
 
-A payment has exactly one final event, and therefore one webhook. A subscription does not receive events from before it was created.
+A payment has exactly one final event. All attempts to deliver it carry the same `Webhook-Id`. A subscription does not receive events from before it was created.
 
 ## Receiver address
 
-The address is set through the subscription API (`PUT /merchants/{id}/webhook`). Requirements:
+The address (the receiver URL) is set through the subscription API (`PUT /merchants/{id}/webhook`). Requirements:
 
-- **`https://` only**, with verification of the receiver's certificate. The API rejects an address with `http://` with a `400`. The exception is an exact address from the service's list of trusted exceptions (`WEBHOOK_DELIVERY_URLS`); it exists only for the learning stand (the `webhook-sink` emulator), and a merchant must not rely on it.
-- An address without a user name and password, without a fragment (`#...`) and without control characters. For a public HTTPS receiver only port `443` is allowed: it can be omitted or written explicitly as `:443`. An exact trusted exception in `WEBHOOK_DELIVERY_URLS`, set by the administrator for the learning stand, may use another valid port.
+- **`https://` only**, with verification of the receiver's certificate. The API rejects an address with `http://` with a `400`. The exception is an exact address from the service's list of trusted exceptions (`WEBHOOK_DELIVERY_URLS`); it exists only for the test environment (the `webhook-sink` emulator), and a merchant must not rely on it.
+- An address without a user name and password, without a fragment (`#...`) and without control characters. For a public HTTPS receiver only port `443` is allowed: it can be omitted or written explicitly as `:443`. An exact trusted exception in `WEBHOOK_DELIVERY_URLS`, set by the administrator for the test environment, may use another valid port.
 - **The address must lead to a public IP.** Local, internal and service ranges are forbidden (`localhost`, private networks, link-local, cloud metadata addresses and the like). If the name resolves to several addresses, all of them must be public.
 - The check is made twice: when a subscription is created or changed, and on every connection before sending, by then against the IP the service is connecting to. So an address that passed the check but later started pointing into an internal network (a DNS change) will not get the delivery.
 - When a subscription is created, an invalid or forbidden address returns a `400` with the JSON `{"error":"invalid receiver URL"}`. If the name is not found in DNS or has no addresses, the API also returns a `400`, but with a hint: `{"error":"receiver host name not found; if its DNS record was just created, retry later"}` (most often this is a typo, but a record created a moment ago may not have propagated yet). If the name could not be resolved because of a timeout or a temporary DNS failure, the API returns a `503` with `{"error":"receiver DNS resolution failed; retry later"}`: `5xx` is kept for what the client cannot fix. The address and DNS details are not disclosed in the response, and the log shows only the category (`dns_not_found`, `dns`, `timeout`, `blocked_address`, `invalid_address`). The client should limit the number of retries.
@@ -55,16 +55,16 @@ A `POST` to the merchant's address, `Content-Type: application/json`, a UTF-8 bo
 - `data.status` is `captured`, `declined` or `voided` and matches the type.
 - `data.paymentCreatedAt` is when the payment was created.
 - Times are RFC 3339, UTC, with microseconds.
-- The commission (`fee`) is **not part** of the event: it is an internal calculation of the platform. A field can be added later without breaking receivers, but it cannot be removed. A receiver must ignore fields it does not know.
+- The platform fee (`fee`) is **not part** of the event: it is an internal calculation of the platform. A field can be added later without breaking receivers, but it cannot be removed. A receiver must ignore fields it does not know.
 
-The body is stored once, when the event is received, and is sent **byte for byte** on every attempt. The receiver checks the signature against the raw bytes of the body, not against JSON that it parsed and serialized again: that changes the key order and the whitespace.
+The body is stored once, when the event is received, and is sent **byte for byte** on every attempt. Verify the signature against the raw request body. Parsing and reserializing the JSON can change the bytes: the key order and the whitespace.
 
 ### Headers
 
 | Header | Value |
 |---|---|
 | `Webhook-Id` | the same as `eventId`; identical for all retries |
-| `Webhook-Timestamp` | the time of this attempt, Unix seconds, a decimal number; new for every attempt |
+| `Webhook-Timestamp` | the time of this attempt: an integer number of Unix seconds in base 10; new for every attempt |
 | `Webhook-Signature` | the signature, format below |
 | `User-Agent` | `highload-webhooks/1` |
 
@@ -73,7 +73,7 @@ The body is stored once, when the event is received, and is sent **byte for byte
 The format follows [Standard Webhooks](https://www.standardwebhooks.com/).
 
 1. The signed text: `Webhook-Id`, a dot, `Webhook-Timestamp`, a dot, the body. The timestamp is taken exactly as it is written in the header.
-2. HMAC-SHA256 of this text. The key is the entire secret string (with the `whsec_` prefix) as UTF-8 bytes. It does not need to be decoded from base64.
+2. HMAC-SHA256 of this text. The key is the UTF-8 bytes of the entire secret, including the `whsec_` prefix. Do not decode it from Base64.
 3. The result is encoded in base64 (the standard alphabet, with `=`).
 4. The header value is `v1,` followed by the result. The header may contain several signatures separated by a space (this will be useful when the secret is changed): one match is enough for the receiver. Signatures with an unknown version are skipped.
 
@@ -84,7 +84,7 @@ The receiver must:
 1. Take the raw body and the three headers.
 2. Reject the request if the timestamp differs from its own clock by more than 5 minutes in either direction. Otherwise an intercepted request could be replayed later.
 3. Recompute the signature and compare it **in constant time** (`hmac.Equal`, `hmac.compare_digest`, `CryptographicOperations.FixedTimeEquals`). An ordinary string comparison stops at the first difference, and the response time lets an attacker guess the signature byte by byte.
-4. Drop a repeat by `Webhook-Id`: delivery is at-least-once, and the same webhook may arrive more than once.
+4. Drop duplicates by `Webhook-Id`: delivery is at-least-once, and the same webhook may arrive more than once.
 
 ### Why `Webhook-Id` is part of the signature
 
@@ -97,7 +97,7 @@ The stage plan signed the string "timestamp, dot, body". The identifier was adde
 - Go: `go test ./...` in `src/webhook-service` (the `internal/signature` package);
 - Python: `python docs/examples/verify_webhook.py` (a [receiver example](examples/verify_webhook.py), standard library only).
 
-If one of them changes the algorithm, the other fails. The secret in the file is a test one and is not used anywhere.
+If one of them changes the algorithm, the other fails. The secret in the file is for tests only and is not used anywhere else.
 
 ## Receiver response
 
@@ -110,7 +110,7 @@ If one of them changes the algorithm, the other fails. The secret in the file is
 | any other response: other `4xx` (including `401`, `403`, `404`), `5xx`, `3xx`, a timeout, a dropped connection, a refused connection, a temporary DNS error | a retry on schedule |
 
 - Redirects are not followed: a `3xx` is a failure with a retry on schedule.
-- On the current learning stand the total request timeout is 5 seconds and the connection timeout is 2 seconds. It is better to process the event after responding.
+- In the current test environment the total request timeout is 5 seconds and the connection timeout is 2 seconds. It is better to process the event after responding.
 - `401`, `403` and `404` are retried too: the merchant may fix the settings within the retry window.
 
 ## Retries
@@ -121,19 +121,19 @@ The first attempt is made right after the event is received. After each failure 
 |---|---|---|---|---|---|---|---|
 | Pause | 1 s | 5 s | 30 s | 2 min | 10 min | 1 h | 6 h |
 
-- 8 attempts in total; the retry window is about 7 hours 13 minutes plus the time of the requests themselves. Each pause is randomly changed by ±20% (jitter) so that the retries of many deliveries do not arrive as a wall.
-- If there is a `Retry-After`, the next attempt is no earlier than `Retry-After` seconds later (an HTTP date is accepted too), but no earlier than the schedule and no later than 1 hour. The schedule, the jitter and the upper bound are in the settings and are checked at startup.
-- After the eighth failure the delivery gets the status `dead` and goes to the DLQ. It can be returned to the queue with the `replay` command if the subscription is enabled; otherwise the API returns a 409. The `Webhook-Id` stays the same, the timestamp and signature are new, and the attempt counter starts again. The receiver will see it as an ordinary repeat.
-- While an address is "paused" because of a series of failures (the breaker, task 7), its deliveries are postponed; this does not affect the retry window.
+- 8 attempts in total. The pauses between them add up to about 7 hours 13 minutes; this is the nominal length of the schedule, not a deadline. The actual time also depends on the jitter, on `Retry-After`, on the duration of the requests and on breaker pauses. Each pause is randomly changed by ±20% (jitter) so that the retries of many deliveries do not arrive as a wall.
+- `Retry-After` (seconds or an HTTP date) is taken into account for `429` and `503` and is capped at 1 hour. The service waits for the longer of the two: this capped delay or the scheduled pause with its jitter. So the later pauses may still be longer than an hour. The schedule, the jitter and the cap are in the settings and are checked at startup.
+- After the eighth failure the delivery gets the status `dead` and goes to the DLQ. It can be returned to the queue with the `replay` command if the subscription is enabled; otherwise the API returns a 409. The `Webhook-Id` stays the same, the timestamp and signature are new, and the attempt counter starts again. The receiver will see it as an ordinary retry.
+- While an address is "paused" because of a series of failures (the breaker, task 7), its deliveries are postponed; this does not use up attempts, but the event arrives later.
 
 ## Guarantees
 
-- **Repeatable delivery.** For a valid event with the subscription enabled, the service writes the delivery before the Kafka commit and retries sending on errors. As long as the PostgreSQL data is intact and an event not yet read is still available in Kafka, this makes it possible to resume processing after a failure. A repeat with the same `Webhook-Id` is possible: the request may have arrived while the response was lost. Exactly-once and successful receipt are not guaranteed; after the attempts are exhausted the record moves to `dead`. A failure on the stand exactly between the write and the Kafka commit remains a separate unchecked boundary; a local integration test checks reprocessing.
-- **Ordering is not guaranteed.** Between payments there is no order at all. One payment has one webhook.
-- **No longer than the retry window.** After the window the delivery is `dead`, not lost: it is visible in the API and can be returned to the queue.
-- **The limit of the source.** If an unread event has been deleted from Kafka by retention time or size, no delivery is created for it; on the stand the retention is 1 hour. Events that arrive while the subscription is missing or disabled are not restored when it is enabled later. Invalid events are skipped and counted in a metric. Additional limitations and open checks are in [stage-6.md](stage-6.md).
+- **Delivery attempts and duplicates.** For a valid event with the subscription enabled, the service writes the delivery before the Kafka commit and retries sending on errors. As long as the PostgreSQL data is intact and an event not yet read is still available in Kafka, this makes it possible to resume processing after a failure. A duplicate with the same `Webhook-Id` is possible: the request may have arrived while the response was lost. Exactly-once and successful receipt are not guaranteed; after the attempts are exhausted the record moves to `dead`. A failure in the cluster exactly between the write and the Kafka commit has not been tested; a local integration test checks reprocessing.
+- **Ordering is not guaranteed.** Between payments there is no order at all. One payment has one event.
+- **A limited number of attempts.** After the last one the delivery is `dead`, not lost: it is visible in the API and can be returned to the queue.
+- **The limit of the source.** If an unread event has been deleted from Kafka by retention time or size, no delivery is created for it; in the k3d cluster the retention is 1 hour. Events that arrive while the subscription is missing or disabled are not restored when it is enabled later. Invalid events are skipped and counted in a metric. Additional limitations and open checks are in [stage-6.md](stage-6.md).
+- **Disabling a subscription.** A request already sent at that moment may still reach the receiver; its lease is canceled, and a stale response does not change the `dead` status. So a replay after the subscription is enabled again may deliver a duplicate.
 
-## Left to decide later
+## Open questions
 
-- A request already sent at the moment the subscription is disabled may reach the receiver; its lease is cancelled, and a stale response does not change the `dead` status. Before a replay after re-enabling the subscription, the possibility of such a repeat must be taken into account.
 - Whether a header with the attempt number (`Webhook-Attempt`) is needed: it is not required for the receiver, and `webhook-sink` can count attempts itself.

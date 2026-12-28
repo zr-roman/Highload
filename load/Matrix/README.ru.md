@@ -50,6 +50,8 @@ dotnet run --project load\Matrix -c Release -- --runs 3,6 --repeats 1 --duration
 
 Ступени без горячего продавца с заданным темпом (этап 7) — вместо сценариев матрицы:
 
+**`--fresh` в примерах ниже удаляет данные**: топики Kafka с платежами и содержимое баз `payments` и `ledger` ([подробнее](#очистка-и-предварительное-заполнение)). Используйте его только на учебном стенде.
+
 ```powershell
 dotnet run --project load\Matrix -c Release -- --fresh --rates 1000,1250,1500,1750,2000 --repeats 3
 ```

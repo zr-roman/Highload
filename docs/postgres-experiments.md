@@ -2,9 +2,9 @@
 
 **English** | [Русский](postgres-experiments.ru.md)
 
-Before writing the payment service, I measured the write ceiling of PostgreSQL on my stand and worked out what keeps it from holding a steady load. The built-in pgbench scenario (TPC-B) is essentially a bank transfer: update an account, a teller and a branch, and write the operation to the history. So the conclusions carry over directly to the payment service.
+Before writing the payment service, I measured the maximum write throughput of PostgreSQL on my laptop and worked out what keeps it from sustaining a steady load. The built-in pgbench scenario (TPC-B) is essentially a bank transfer: update an account, a teller and a branch, and write the operation to the history. So the conclusions carry over directly to the payment service.
 
-## The stand
+## Test setup
 
 | | |
 |---|---|
@@ -22,8 +22,8 @@ The rows of `pgbench_branches` are hot: all 16 clients constantly update the sam
 
 | Run | Duration | TPS | Average latency |
 |---|---|---|---|
-| 19.10 | 120 s | 3117 | 5.1 ms |
-| 19 Oct, repeat | 300 s | 3140 | 5.1 ms |
+| 19 Oct | 120 s | 3117 | 5.1 ms |
+| 19 Oct, rerun | 300 s | 3140 | 5.1 ms |
 | 20 Oct, recreated database | 300 s | 3259 | 4.9 ms |
 
 **Result:** about 3100–3300 write transactions per second with a latency of ~5 ms. As it turned out later, this is the ceiling of this particular scenario with hot rows, not of the hardware (experiment 4).
@@ -55,7 +55,7 @@ Get-Date; pgbench -U postgres -c 16 -j 4 -T 300 -P 10 pgbench_test
 
 **Result.** All three dips coincided with autoanalyze runs on the large table `pgbench_accounts`:
 
-| TPS dip | Autoanalyze `pgbench_accounts` | Dead but not removable versions in `pgbench_branches` |
+| TPS dip | Autoanalyze `pgbench_accounts` | Dead row versions in `pgbench_branches` that VACUUM cannot remove yet |
 |---|---|---|
 | 70–90 s, minimum 2569 | 59–87 s (28.8 s) | 56,796 |
 | 180–190 s, minimum 2868 | 159–188 s (28.3 s) | 60,933 |
@@ -73,7 +73,7 @@ Outside these windows there were mostly dozens of such versions, and occasionall
 
 **Why once every ~100 seconds.** Autoanalyze is triggered after 50 + 10% × 2 million ≈ 200,000 changed rows. At ~3100 updates per second that is ~65 seconds, plus ~30 seconds for the analysis itself.
 
-**Confirmation.** The effect was reproduced on 20 Oct on a recreated database (dips at 80–100 and 190–220 s). The mechanism is independently confirmed by experiment 2: a snapshot held by hand gives the same degradation.
+**Confirmation.** The effect was reproduced on 20 Oct on a recreated database (dips at 80–100 and 190–220 s). The mechanism is independently confirmed by experiment 2: keeping a snapshot open manually causes the same slowdown.
 
 ## Experiment 2. A long transaction
 
@@ -92,14 +92,14 @@ COMMIT;
 
 | Run | Transaction open | TPS: before → minimum | Latency: before → maximum |
 |---|---|---|---|
-| 19.10 | 80–150 s (~70 s) | 3290 → 2090 (−37%) | 4.9 → 7.7 ms |
-| 20.10 | ~85–225 s (~140 s) | 3330 → 1260 (−62%) | 4.8 → 12.8 ms |
+| 19 Oct | 80–150 s (~70 s) | 3290 → 2090 (−37%) | 4.9 → 7.7 ms |
+| 20 Oct | ~85–225 s (~140 s) | 3330 → 1260 (−62%) | 4.8 → 12.8 ms |
 | 20 Oct, recreated database | 70–180 s (110 s) | 3490 → 1930 (−45%); ~2030 on average (−42%) | 4.6 → 8.3 ms |
 
 ![Experiment 2](img/exp2-long-transaction.png)
 
 Conclusions:
-- A transaction that neither writes nor blocks took away 37 to 62% of the write throughput.
+- A transaction that neither writes nor blocks reduced write throughput by 37 to 62%.
 - The longer it hangs, the stronger the degradation: TPS drops with every 10-second interval. On the recreated database it settled at ~−42%.
 - The system recovers 10–15 seconds after `COMMIT`.
 
@@ -145,7 +145,7 @@ Conclusions:
 - With the timeout Postgres cut off the hung session after 15 seconds. The dip at seconds 90–100 was about −11%, less than an ordinary autoanalyze dip in the baseline run at about the same time (−19%).
 - The run with the timeout was even faster than the baseline (3446 against 3259 tps), but this is within the noise between runs.
 
-## Experiment 4. The price of hot rows
+## Experiment 4. The cost of hot rows
 
 **Observation.** To see what limits the standard run, I sampled the waits of the active sessions several times:
 
@@ -195,15 +195,15 @@ Conclusions:
 - Beyond 16 clients the throughput does not grow, while the latency grows in proportion to the number of clients: in a closed loop latency ≈ clients / TPS (32 / 1524 ≈ 21 ms). Every extra client only adds waiting.
 - The likely reason for the gain with 4 clients: there are no more processes than logical cores, so the lock holder does not wait for the processor and the queues for the row are short. The lock is held for less time, and the row lets more transactions through.
 
-## Experiment 5. A Ledger prototype: an UPDATE per payment against batches
+## Experiment 5. A Ledger prototype: an UPDATE per payment vs. batches
 
-**Hypothesis.** If balances are updated on every payment, the clearing and commission accounts, which every payment touches, become hot rows for the whole system, and the throughput hits their ceiling from experiment 4. If each partition has one writer with its own sub-accounts, and postings are written in batches, there are no queues for rows, and one commit serves a hundred payments.
+**Hypothesis.** If balances are updated on every payment, the clearing and fee accounts, which every payment touches, become hot rows for the whole system, and the throughput hits their ceiling from experiment 4. If each partition has one writer with its own sub-accounts, and postings are written in batches, there are no queues for rows, and one commit serves a hundred payments.
 
-**Method.** The schema is [`bench/ledger-setup.sql`](../bench/ledger-setup.sql): 10,000 merchants, sub-accounts for clearing and commissions, an INSERT-only journal of postings, amounts in kopecks. A payment is three postings: clearing, the merchant and a 2% commission. Merchants are chosen with a skew: with 8 partitions the largest merchant of a partition gets about 17% of its payments.
+**Method.** The schema is [`bench/ledger-setup.sql`](../bench/ledger-setup.sql): 10,000 merchants, sub-accounts for clearing and fees, an INSERT-only journal of postings, amounts in kopecks. A payment is three postings: clearing, the merchant and a 2% fee. Merchants are chosen with a skew: with 8 partitions the largest merchant of a partition gets about 17% of its payments.
 
-- [`bench/ledger-per-payment.sql`](../bench/ledger-per-payment.sql) is the naive variant. One payment is one transaction with three balance UPDATEs; the shared clearing and commission accounts are updated last.
+- [`bench/ledger-per-payment.sql`](../bench/ledger-per-payment.sql) is the naive variant. One payment is one transaction with three balance UPDATEs; the shared clearing and fee accounts are updated last.
 - [`bench/ledger-batched.sql`](../bench/ledger-batched.sql): each pgbench client plays the consumer of one partition with its own merchants and its own sub-accounts, so two clients never touch the same balance row. One transaction is 100 payments: the postings in one INSERT and one UPDATE for each merchant in the batch.
-- [`bench/ledger-check.sql`](../bench/ledger-check.sql) holds the invariants after a run: the postings of every payment add up to zero, every balance equals the sum of its postings, and the sum of all balances is zero.
+- [`bench/ledger-check.sql`](../bench/ledger-check.sql) checks the invariants after a run: the postings of every payment add up to zero, every balance equals the sum of its postings, and the sum of all balances is zero.
 
 Before every run the journal tables were recreated and a `CHECKPOINT` was performed; the runs lasted 60 seconds:
 
@@ -221,27 +221,27 @@ pgbench -U postgres -n -f bench\ledger-batched.sql -D partitions=8 -D batch=100 
 | Batches of 100 | 8 | 52,091 | 15.4 ms per batch | 14.5 ms |
 | Batches of 100 | 4 | 58,161 | 6.9 ms per batch | 64.7 ms |
 
-In all four runs all three invariants are zero, in the last one over 3.5 million payments and 10.5 million postings.
+In all four runs all three checks return zero; the last run has about 3.5 million payments and 10.5 million postings.
 
 ![Experiment 5](img/exp5-ledger-batching.png)
 
 Conclusions:
 - Batches with one writer per partition gave 25–33 times more payments per second at the stage of writing to the journal, on the same machine and the same database: about 2,000 against 52,000–58,000.
-- The naive variant hit the hot row ceiling from experiment 4: 1,780 and 2,073 payments per second against 1,550 and 2,105 transactions in the "one merchant" scenario. The hot rows here are the clearing and commission accounts.
+- The naive variant hit the hot row ceiling from experiment 4: 1,780 and 2,073 payments per second against 1,550 and 2,105 transactions in the "one merchant" scenario. The hot rows here are the clearing and fee accounts.
 - The bottleneck moved. With 4 writers the batches gave 68,000–82,000 payments per second for the first 30 seconds, then the throughput fell to 29,000–54,000 and the latency spread grew to 188 ms. The likely cause is the disk: in a minute the run wrote about 0.9 GB of postings plus WAL to an almost full SSD. This is the next hypothesis to check.
 
-**Important: this is the throughput of one stage, writing to the journal, not of the whole service.** In the batched variant the payments are generated right in the database (`generate_series`) and do not go through the network, HTTP or Kafka. The throughput of the whole service is set by its slowest stage, and on this stand that will not be the Ledger. The experiment shows something else: with batches the Ledger gets a manifold reserve and does not become the bottleneck.
+**Important: this is the throughput of one stage, writing to the journal, not of the whole service.** In the batched variant the payments are generated right in the database (`generate_series`) and do not go through the network, HTTP or Kafka. The throughput of the whole service is set by its slowest stage, and on this laptop that will not be the Ledger. The experiment shows something else: with batches the Ledger has several times more throughput than it needs and does not become the bottleneck.
 
 Other limitations of the prototype: the load between consumers is even, although in real life the partition with the largest merchant is loaded more; the latency in the batched variant refers to the whole batch, and in a real consumer the time to fill the batch is added to it.
 
 ## What follows from this for the payment service
 
-The balances of merchants and the platform's commission account are hot rows just like `pgbench_branches`. So the design includes:
+The balances of merchants and the platform's fee account are hot rows just like `pgbench_branches`. So the design includes:
 
-- **One writer per hot account, and batches.** Postings are INSERT only (append-only). The balance of a merchant and the clearing and commission accounts are updated only by the consumer of the corresponding Kafka partition: one UPDATE per batch of events instead of one per payment. The prototype showed the difference at the stage of writing to the journal: 1,780–2,073 payments per second with an UPDATE per payment against 52,000–58,000 with batches (experiment 5).
+- **One writer per hot account, and batches.** Postings are INSERT only (append-only). The balance of a merchant and the clearing and fee accounts are updated only by the consumer of the corresponding Kafka partition: one UPDATE per batch of events instead of one per payment. The prototype showed the difference at the stage of writing to the journal: 1,780–2,073 payments per second with an UPDATE per payment against 52,000–58,000 with batches (experiment 5).
 - **The hot row goes last in the transaction**, in the same round trip to the database as COMMIT: the shorter the lock is held, the higher the ceiling of the row.
 - **A small connection pool.** For contending writes a large pool adds latency, not throughput. By default Npgsql allows up to 100 connections; I choose the pool size by measuring.
-- **No external calls inside a database transaction.** A typical trap in .NET: `BeginTransactionAsync` → `await` an HTTP request to the antifraud or the payment gateway → `CommitAsync`. While we wait for the response, the transaction holds a snapshot, and if it has already updated a hot row, its lock too. Interaction with external systems goes through the outbox and the saga.
+- **No external calls inside a database transaction.** A typical trap in .NET: `BeginTransactionAsync` → `await` an HTTP request to the antifraud service or the payment gateway → `CommitAsync`. While we wait for the response, the transaction holds a snapshot, and if it has already updated a hot row, its lock too. Interaction with external systems goes through the outbox and the saga.
 - **A limit on hung transactions:** `idle_in_transaction_session_timeout` in the connection string, not only at the database level.
 - **A metric and an alert on the age of the oldest transaction** from `pg_stat_activity`.
 - **Reports and analytics are kept off the main database.**
@@ -261,7 +261,7 @@ The balances of merchants and the platform's commission account are hot rows jus
 
 ## How to reproduce
 
-The PostgreSQL port on the stand is 5433.
+The PostgreSQL port on the laptop is 5433.
 
 ```powershell
 $env:PGPORT = "5433"
