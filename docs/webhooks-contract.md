@@ -104,9 +104,9 @@ If one of them changes the algorithm, the other fails. The secret in the file is
 | Response | What the service does |
 |---|---|
 | `2xx` | delivered; at most 4 KiB of the response body is read and discarded |
-| `410 Gone` | the receiver has disabled the subscription: the delivery becomes `dead` and the subscription is turned off; the merchant's other `pending` and `in_flight` deliveries move to `dead` with the reason `subscription_disabled`. The exception is a stale `410`: if the subscription address was changed while a request to the previous address was in flight, the response belongs to the old receiver. The subscription stays enabled, and the delivery returns to the queue at once (without a pause) and goes to the new address; this attempt counts towards the total of 8 |
+| `410 Gone` | the receiver has disabled the subscription: the delivery becomes `dead` and the subscription is turned off; the merchant's other `pending` and `in_flight` deliveries move to `dead` with the reason `subscription_disabled`. The exception is a stale `410`: if the subscription address was changed while a request to the previous address was in flight, the response belongs to the old receiver. The subscription stays enabled, and the delivery returns to the queue at once (without a pause) and goes to the new address; this attempt also counts towards the total |
 | the address failed the check at sending time (a forbidden range, including after a DNS change; an invalid format, or `http://` outside the exceptions) | the request is not sent; the delivery becomes `dead` at once without retries, and `last_error` is `blocked_address` or `invalid_address`. The subscription **stays enabled**: the merchant's next events will each get one such failure too, until the address is fixed through the API. Address errors do not count towards the breaker. A stale delivery to the previous address (if the address was changed in the meantime) is retried to the new one, as with a `410`. After the address is fixed, it can be returned to the queue with the `replay` command |
-| `429`, `503` with `Retry-After` | the next attempt is no earlier than the specified time (rule below) |
+| `429`, `503` with `Retry-After` | the next attempt is no earlier than the requested time if that is within 1 hour; a longer delay is cut to 1 hour (rule below) |
 | any other response: other `4xx` (including `401`, `403`, `404`), `5xx`, `3xx`, a timeout, a dropped connection, a refused connection, a temporary DNS error | a retry on schedule |
 
 - Redirects are not followed: a `3xx` is a failure with a retry on schedule.
@@ -115,15 +115,15 @@ If one of them changes the algorithm, the other fails. The secret in the file is
 
 ## Retries
 
-The first attempt is made right after the event is received. After each failure we wait according to the schedule:
+The first attempt is made right after the event is received. After each failure we wait according to the schedule. This is the default one:
 
 | After failure no. | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|
 | Pause | 1 s | 5 s | 30 s | 2 min | 10 min | 1 h | 6 h |
 
-- 8 attempts in total. The pauses between them add up to about 7 hours 13 minutes; this is the nominal length of the schedule, not a deadline. The actual time also depends on the jitter, on `Retry-After`, on the duration of the requests and on breaker pauses. Each pause is randomly changed by ±20% (jitter) so that the retries of many deliveries do not arrive as a wall.
-- `Retry-After` (seconds or an HTTP date) is taken into account for `429` and `503` and is capped at 1 hour. The service waits for the longer of the two: this capped delay or the scheduled pause with its jitter. So the later pauses may still be longer than an hour. The schedule, the jitter and the cap are in the settings and are checked at startup.
-- After the eighth failure the delivery gets the status `dead` and goes to the DLQ. It can be returned to the queue with the `replay` command if the subscription is enabled; otherwise the API returns a 409. The `Webhook-Id` stays the same, the timestamp and signature are new, and the attempt counter starts again. The receiver will see it as an ordinary retry.
+- By default there are 8 attempts in total: one more than the pauses in the schedule. The pauses between them add up to about 7 hours 13 minutes; this is the nominal length of the schedule, not a deadline. The actual time also depends on the jitter, on `Retry-After`, on the duration of the requests and on breaker pauses. Each pause is randomly changed by ±20% (jitter) so that the retries of many deliveries do not arrive as a wall.
+- `Retry-After` (seconds or an HTTP date) is taken into account for `429` and `503` and is capped, at 1 hour by default. The service waits for the longer of the two: this capped delay or the scheduled pause with its jitter. So the later pauses may still be longer than an hour. The schedule, the jitter and the cap are in the settings and are checked at startup.
+- After the last failure (the eighth by default) the delivery gets the status `dead` and goes to the DLQ. It can be returned to the queue with the `replay` command if the subscription is enabled; otherwise the API returns a 409. The `Webhook-Id` stays the same, the timestamp and signature are new, and the attempt counter starts again. The receiver will see it as an ordinary retry.
 - While an address is "paused" because of a series of failures (the breaker, task 7), its deliveries are postponed; this does not use up attempts, but the event arrives later.
 
 ## Guarantees
