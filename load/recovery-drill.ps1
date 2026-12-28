@@ -98,7 +98,7 @@ try {
     Kube @('-n', 'highload', 'set', 'env', 'deployment/payments-api', 'ASPNETCORE_ENVIRONMENT=RecoveryDrill', "Recovery__DrillPaymentId=$id") | Out-Null
     Kube @('-n', 'highload', 'rollout', 'status', 'deployment/payments-api', '--timeout=240s') | Out-Null
 
-    # Synthetic created payment: never sent to the bank. Its 404 makes recovery decline it after the drill.
+    # Synthetic created payment: never sent to the bank. Its 404 makes recovery void it after the drill (timeout reversal).
     $sql = "WITH p AS (INSERT INTO payments (id, merchant_id, idempotency_key, request_hash, amount, currency, status, created_at) VALUES ('$id', 889945673, '$id', 'recovery-drill', 10000, 'RUB', 'created', now() - interval '2 minutes') RETURNING id, created_at) INSERT INTO pending_payments (id, created_at) SELECT id, created_at FROM p;"
     $inserted = $true
     Sql $sql | Out-Null
@@ -141,12 +141,12 @@ try {
     $deadline = [DateTime]::UtcNow.AddMinutes(3)
     do {
         $status = Sql "SELECT status FROM payments WHERE id='$id'"
-        if ($status -eq 'declined') { break }
+        if ($status -eq 'voided') { break }
         Start-Sleep -Seconds 5
     } while ([DateTime]::UtcNow -lt $deadline)
-    if ($status -ne 'declined') { throw "Ожидался статус declined, получен $status." }
+    if ($status -ne 'voided') { throw "Ожидался статус voided, получен $status." }
     $ledger = Sql "SELECT (SELECT count(*) FROM postings WHERE payment_id='$id') || '|' || (SELECT count(*) FROM processed_payments WHERE payment_id='$id')" 'ledger'
-    if ($ledger -ne '0|0') { throw "Для отклонённого платежа обнаружены записи Ledger: $ledger." }
+    if ($ledger -ne '0|0') { throw "Для отменённого платежа обнаружены записи Ledger: $ledger." }
     Note 'На момент проверки проводок и отметки обработки Ledger для платежа нет.'
     # OTLP series for the previous pods remain queryable for up to five minutes after a rollout.
     # The alert takes their last non-zero value into account until they become stale.
@@ -161,7 +161,7 @@ try {
         $details = ($values | ForEach-Object { "$($_.metric.instance)=$($_.value[1])" }) -join ', '
         throw "Алерт не погас или метрика отсутствует: активных рядов алерта $($alert.Count), значения метрики [$details]."
     }
-    Note 'Платёж завершён: declined. Алерт погас.'
+    Note 'Платёж завершён: voided. Алерт погас.'
     $result = 0
 } catch {
     Note "Ошибка: $($_.Exception.Message)"
