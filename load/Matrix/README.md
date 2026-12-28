@@ -68,6 +68,10 @@ The full default matrix (six scenarios run twice each, 120 seconds of load) take
 
 On the first run Matrix itself builds Payments.Api and Ledger.Service in the Release configuration, and with `--antifraud` also the Docker image of the antifraud service, so the start may take noticeably longer.
 
+### Settings of the services
+
+Matrix starts the services in Release, with 1% trace sampling and metrics exported once a second. It does not pass on to them the settings of the PowerShell window it runs in: `Acquirer__Mode` and other `Section__Key` variables, `BANK_*`, `OTEL_*` and `K6_*`. A setting left over from an earlier experiment therefore does not affect the measurement.
+
 ### Order of execution
 
 The scenarios with the limiter go first, then Payments.Api is restarted without the limiter and the scenarios without it run (currently this is scenario 6). With `--outcomes` each outcome has its own group: the bank emulator and Payments.Api are restarted with different settings and warmed up again. Within a group the runs go through the scenarios in round-robin order (1a, 2a, …, 1b, 2b, …), so that a slow minute of the laptop is spread across the scenarios instead of falling on one of them.
@@ -121,8 +125,8 @@ This is the **requested** rate, not necessarily the achieved one. k6 may drop it
 | `--outcomes mix,captured,declined,voided` | How the payments of the run end: `mix` as in the ordinary setup (the default), the others mean all payments with a single outcome. Each run is repeated for each outcome. `captured`, `declined` and `voided` cannot be combined with `--antifraud` and `--bank-fails-hot`. |
 | `--background S` | How many seconds of background are recorded before each run; `30` by default, at least `10`. |
 | `--rate N` | Set another rate for scenario 3; requires `--runs 3`. The warm-up then runs at no more than 1000 requests/s. |
-| `--instances N` | The number of Payments.Api instances; `1` by default. |
-| `--ledgers N` | The number of Ledger.Service instances; `1` by default. |
+| `--instances N` | The number of Payments.Api instances; `1` by default. k6 sends them requests in turn. |
+| `--ledgers N` | The number of Ledger.Service instances; `1` by default. Kafka splits the partitions between them. |
 | `--ledger-batch N` | The maximum size of a Ledger batch; `1` writes payments one by one. Without the parameter the service's setting is used. |
 | `--max-foreign-cores C` | How many logical processors unrelated processes may take before a run becomes invalid; a number above zero with a decimal point, `0.7` by default. Change the threshold before a series, not according to its result. |
 | `--reset-on-close on\|off` | `on`: Npgsql resets the connection with `DISCARD ALL` when it is taken from the pool again; `off`: it does not (`No Reset On Close=true`). Without the parameter, as in `appsettings.json`. Needed to repeat the stage 7 experiment. |
@@ -132,8 +136,8 @@ This is the **requested** rate, not necessarily the achieved one. k6 may drop it
 | `--relay-pause MS` | How many milliseconds the relay waits after each batch it has sent (`Outbox:BusyDelayMs`): the batches for Kafka are larger, and payments reach the journal later, by the length of the pause at most. `0` means no pauses. Without the parameter, as in `appsettings.json`. |
 | `--redis-pause S` | Pause Redis commands for the given number of seconds in the middle of each run; the pause must be shorter than the load. The details are in the section on cleanup. |
 | `--hot-quota N` | Give the hot merchant a separate quota in requests per second; the burst is `2N`. |
-| `--bank-fails-hot` | The bank emulator answers authorizations of the hot merchant with an error. |
-| `--antifraud` | Connect the real antifraud service in a container. Without the parameter a stub that allows payments is used. |
+| `--bank-fails-hot` | The bank emulator answers 500 to every authorization of the hot merchant and serves the others as usual. |
+| `--antifraud` | Connect the real antifraud service in a container. Without the parameter a stub that allows payments is used: such series measure the payment path and stay comparable with those made before the saga. The service itself is measured by [load/AntifraudBench](../AntifraudBench/README.md). |
 | `--antifraud-workers N` | The number of antifraud processes; `4` by default, requires `--antifraud`. |
 | `--antifraud-velocity N` | The limit of checks per merchant per minute; `300` by default, requires the antifraud service. **Not suitable for every scenario**, see below. |
 | `--antifraud-grpc` | Turn the antifraud service on and call it over gRPC instead of HTTP. |
@@ -187,6 +191,8 @@ For every run Matrix calculates how much CPU time of PostgreSQL, Payments.Api, t
 
 **`--fresh` deletes data.** Before the start Matrix deletes the Ledger consumer group and the Kafka topics `payments.captured` and `payments.finalized`, and then clears the tables of the `payments` and `ledger` databases. Use the parameter only in a separate test environment whose data may be deleted. If the cleanup is interrupted, some of its steps may already have been carried out.
 
+Compare only series with the same starting point, for example those run with `--fresh`: the `/invariants` check and the search for stuck payments in `PaymentRecovery` slow down as the tables grow.
+
 `--prefill N` creates `N` captured payments one day old in advance and requires `--fresh`. Large values take up space and lengthen the preparation. Together with `--stale-index` this mode is intended for experiments with finding stuck payments in a large table; it changes the data and the schema of the local test setup.
 
 With `--antifraud`, before the runs Matrix clears Redis database number `1`, which the antifraud service uses, and manages the container named `highload-antifraud-matrix`, including deleting a leftover container with this name.
@@ -197,7 +203,7 @@ All these modes should be used only in a separate test environment.
 
 ## Results
 
-Each run creates the directory `load/reports/matrix-<date-time>/`. `table.md` contains the summary and the results of the runs; the report is updated as the runs finish. The `load/reports/` directory is excluded from Git, so results meant for publication have to be selected and described in the documentation separately.
+Each run creates the directory `load/reports/matrix-<date-time>/`. `table.md` contains the summary, the results of the runs and their times, for finding them in the dashboard; the report is updated as the runs finish. The `load/reports/` directory is excluded from Git, so results meant for publication have to be selected and described in the documentation separately.
 
 The directory also holds the following (where `<label>` is the scenario and run letter, for example `3a`; for a step, `1250a`; for an outcome, `1000-declined-a`):
 
