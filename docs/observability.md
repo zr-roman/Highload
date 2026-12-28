@@ -202,7 +202,7 @@ The metric `ledger.payment.delay` tells how long a payment took to reach the jou
 | 86.1 | 1.7 | ledger-service | the command that writes the journal |
 
 - From the end of `payment captured batch` to the start of `outbox publish` the event waited in the outbox.
-- `outbox publish` is sending the batch to Kafka and deleting its rows from the outbox.
+- `outbox publish` is sending the batch to Kafka and deleting its rows from the outbox. If the whole batch went to one topic, `messaging.destination.name` names it; a mixed batch does not have this tag and has the number of messages for each topic instead: `outbox.message_count.payments.captured` and `outbox.message_count.payments.finalized`.
 - `ledger batch` begins when the Ledger has read the first payment of the batch, not when the command starts. The gap before the command is the wait for other payments (`Consumer:MaxBatchDelayMs`, 20 ms) or for the previous batch. A command repeated after an error is one more span inside the same one.
 - Two `outbox publish` spans in one trace mean that the event was published twice.
 

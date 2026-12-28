@@ -202,7 +202,7 @@ docker exec payments-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-s
 | 86,1 | 1,7 | ledger-service | команда записи в журнал |
 
 - От конца `payment captured batch` до начала `outbox publish` событие ждало в outbox.
-- `outbox publish` — отправка пачки в Kafka и удаление её строк из outbox.
+- `outbox publish` — отправка пачки в Kafka и удаление её строк из outbox. Если вся пачка ушла в один топик, он назван в `messaging.destination.name`; у смешанной пачки этого тега нет, а есть число сообщений на каждый топик: `outbox.message_count.payments.captured` и `outbox.message_count.payments.finalized`.
 - `ledger batch` начинается, когда Ledger прочитал первый платёж пачки, а не когда пошла команда. Разрыв до команды — ожидание других платежей (`Consumer:MaxBatchDelayMs`, 20 мс) или предыдущей пачки. Команда, повторённая после ошибки, — ещё один спан внутри того же.
 - Два `outbox publish` в одном трейсе — событие опубликовано дважды.
 
