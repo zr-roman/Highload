@@ -2688,7 +2688,7 @@ It was written down in the [plan](stage-7.md#tasks) before the series.
 | Journal delay at 1250 | p50 at most 162 ms, p99 at most 376 | 80 and 143, the worst p99 is 163 | yes |
 | `/invariants` | ok in all runs | ok in all | yes |
 
-Run 1250c is invalid because unrelated processes took slightly more than the threshold of 0.7 of a logical processor (Matrix compares the value before rounding and prints 0.70): the Windows service `svchost.exe` 0.17, Task Manager 0.10, Windows Update 0.08. The interference could only make its numbers worse, but even they fit into the condition. So we consider the condition met, although only two runs at 1250 are valid instead of three: this is an exception to the rule.
+Run 1250c is invalid because unrelated processes took slightly more than the threshold of 0.7 of a logical processor (Matrix compares the value before rounding and prints 0.70): the Windows service `svchost.exe` 0.17, Task Manager 0.10, Windows Update 0.08. In all three runs at 1250 the numbers fit the condition, but 1250c exceeded the limit on unrelated load and is not among the valid runs. How the interference affected its numbers is not established: its p99 is higher than in the other two runs, while its CPU time per payment is lower. We accepted the two valid runs as sufficient to go on to task 7; this is an exception to the three-run rule.
 
 ## The check in the cloud
 
