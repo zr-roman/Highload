@@ -27,6 +27,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         var transitionBatches = options.TransitionBatching ?? settings.BatchesTransitions;
         var asyncAuthorized = options.AsyncAuthorized ?? settings.AsyncAuthorized;
         var relayPause = options.RelayPauseMs ?? settings.RelayPauseMs;
+        var kafkaTrace = options.KafkaTrace ?? settings.TracesEvents;
 
         text.Append("# Матрица этапа 3\n\n");
         text.Append(Numbers, $"{started:dd.MM.yyyy}, {started:HH:mm}–{DateTimeOffset.Now:HH:mm}. ");
@@ -47,7 +48,9 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(asyncAuthorized ? "переход в `authorized` не ждёт записи на диск (`synchronous_commit = off` на одну команду)" : "все команды ждут записи на диск");
         text.Append(options.AsyncAuthorized is null ? "; " : " — задано параметром `--async-authorized`; ");
         text.Append(relayPause > 0 ? $"relay ждёт {relayPause} мс после каждой отправленной пачки (`Outbox:BusyDelayMs`)" : "relay отправляет пачки без пауз");
-        text.Append(options.RelayPauseMs is null ? ". " : " — задано параметром `--relay-pause`. ");
+        text.Append(options.RelayPauseMs is null ? "; " : " — задано параметром `--relay-pause`; ");
+        text.Append(kafkaTrace ? "трейс платежа идёт через Kafka до журнала" : "трейс платежа заканчивается на строке outbox");
+        text.Append(options.KafkaTrace is null ? ". " : " — задано параметром `--kafka-trace`. ");
         text.Append(stand.Containers is { } containers ? $"Контейнеры Docker во время серии: {string.Join(", ", containers)}.\n\n" : "Какие контейнеры Docker работали, неизвестно.\n\n");
         text.Append(options.Fresh
             ? "Перед матрицей базы payments и ledger очищены, топики payments.captured и payments.finalized и группа Ledger удалены (`--fresh`).\n\n"

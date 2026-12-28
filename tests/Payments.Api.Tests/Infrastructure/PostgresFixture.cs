@@ -109,6 +109,19 @@ public sealed class PostgresFixture : IAsyncLifetime
     public async Task<long> CountOutboxAsync(string topic, CancellationToken cancellationToken = default) =>
         (await OutboxAsync(topic, cancellationToken)).Count;
 
+    /// <summary>The trace of each outbox row, by the id of its payment.</summary>
+    public async Task<IReadOnlyDictionary<Guid, string?>> OutboxTracesAsync(CancellationToken cancellationToken = default)
+    {
+        await using var command = DataSource.CreateCommand("SELECT (payload::json ->> 'paymentId')::uuid, traceparent FROM outbox");
+
+        Dictionary<Guid, string?> traces = [];
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            traces.Add(reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetString(1));
+
+        return traces;
+    }
+
     /// <summary>The key and the payload of each outbox row of one topic, in the order they were written.</summary>
     public async Task<IReadOnlyList<(string Key, string Payload)>> OutboxAsync(string topic, CancellationToken cancellationToken = default)
     {

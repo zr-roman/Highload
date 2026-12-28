@@ -2,6 +2,7 @@ using System.Text.Json;
 using Contracts;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Platform;
 
 namespace Payments.Api.Payments;
 
@@ -9,10 +10,11 @@ namespace Payments.Api.Payments;
 /// All SQL of the payments database. Every method is a single statement: one round trip and one implicit
 /// transaction, so no transaction ever stays open between calls.
 /// </summary>
-/// <param name="options">Without them every statement waits for the disk.</param>
+/// <param name="options">Without them every statement waits for the disk, and the events carry their traces.</param>
 public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<PaymentStoreOptions>? options = null)
 {
     private readonly bool asyncAuthorizedCommit = options?.Value.AsyncAuthorizedCommit ?? false;
+    private readonly bool traceEvents = options?.Value.TraceEvents ?? true;
 
     private const string SelectColumns = "id, merchant_id, idempotency_key, request_hash, amount, currency, fee, status, created_at";
 
@@ -119,8 +121,8 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
             settled AS (
                 DELETE FROM pending_payments WHERE id IN (SELECT id FROM captured)
             )
-            INSERT INTO outbox (topic, message_key, payload)
-            SELECT $3, $4, {CapturedPayload} FROM captured
+            INSERT INTO outbox (topic, message_key, payload, traceparent)
+            SELECT $3, $4, {CapturedPayload}, $5 FROM captured
             RETURNING payload
             """);
 
@@ -128,6 +130,7 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = fee });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = Topics.PaymentsCaptured });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = messageKey });
+        command.Parameters.Add(TraceParent());
 
         return await command.ExecuteScalarAsync(cancellationToken) is string payload
             ? JsonSerializer.Deserialize(payload, ContractsJson.Default.PaymentCaptured)
@@ -150,8 +153,8 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
             settled AS (
                 DELETE FROM pending_payments WHERE id IN (SELECT id FROM declined)
             )
-            INSERT INTO outbox (topic, message_key, payload)
-            SELECT $2, $3, {FinalizedPayload} FROM declined
+            INSERT INTO outbox (topic, message_key, payload, traceparent)
+            SELECT $2, $3, {FinalizedPayload}, $4 FROM declined
             """);
 
         AddFinalizedParameters(command, paymentId, messageKey);
@@ -180,8 +183,8 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
             settled AS (
                 DELETE FROM pending_payments WHERE id IN (SELECT id FROM voided)
             )
-            INSERT INTO outbox (topic, message_key, payload)
-            SELECT $2, $3, {FinalizedPayload} FROM voided
+            INSERT INTO outbox (topic, message_key, payload, traceparent)
+            SELECT $2, $3, {FinalizedPayload}, $4 FROM voided
             """);
 
         AddFinalizedParameters(command, paymentId, messageKey);
@@ -212,8 +215,8 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
                 SELECT id, created_at, true FROM reversed
                 ON CONFLICT (id) DO UPDATE SET bank_void_owed = true, recovery_attempts = 0, retry_after = NULL
             )
-            INSERT INTO outbox (topic, message_key, payload)
-            SELECT $2, $3, {FinalizedPayload} FROM reversed
+            INSERT INTO outbox (topic, message_key, payload, traceparent)
+            SELECT $2, $3, {FinalizedPayload}, $4 FROM reversed
             """);
 
         AddFinalizedParameters(command, paymentId, messageKey);
@@ -229,12 +232,16 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static void AddFinalizedParameters(NpgsqlCommand command, Guid paymentId, string messageKey)
+    private void AddFinalizedParameters(NpgsqlCommand command, Guid paymentId, string messageKey)
     {
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = paymentId });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = Topics.PaymentsFinalized });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = messageKey });
+        command.Parameters.Add(TraceParent());
     }
+
+    // The trace the event is written in: of the request, or of the pass of recovery that finished the payment.
+    private NpgsqlParameter<string?> TraceParent() => new() { TypedValue = traceEvents ? MessageTrace.Current : null };
 
     public async Task<Payment?> FindByIdAsync(Guid id, CancellationToken cancellationToken)
     {

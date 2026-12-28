@@ -83,8 +83,8 @@ public sealed partial class PaymentStore
         var rows = batch.ToArray();
         await using var command = dataSource.CreateCommand($"""
             WITH due AS (
-                SELECT p.id, b.fee, b.message_key
-                FROM unnest($1, $2, $3) AS b (id, fee, message_key) JOIN payments p ON p.id = b.id
+                SELECT p.id, b.fee, b.message_key, b.traceparent
+                FROM unnest($1, $2, $3, $5) AS b (id, fee, message_key, traceparent) JOIN payments p ON p.id = b.id
                 WHERE p.status = 'authorized'
                 FOR NO KEY UPDATE OF p SKIP LOCKED
             ),
@@ -93,14 +93,14 @@ public sealed partial class PaymentStore
                 SET status = 'captured', fee = due.fee, updated_at = now()
                 FROM due
                 WHERE p.id = due.id
-                RETURNING {FinalPaymentColumns}, due.message_key
+                RETURNING {FinalPaymentColumns}, due.message_key, due.traceparent
             ),
             settled AS (
                 DELETE FROM pending_payments WHERE id IN (SELECT id FROM captured)
             ),
             events AS (
-                INSERT INTO outbox (topic, message_key, payload)
-                SELECT $4, message_key, {CapturedPayload} FROM captured
+                INSERT INTO outbox (topic, message_key, payload, traceparent)
+                SELECT $4, message_key, {CapturedPayload}, traceparent FROM captured
             )
             SELECT id FROM captured
             """);
@@ -109,6 +109,7 @@ public sealed partial class PaymentStore
         command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = Array.ConvertAll(rows, static c => c.Fee) });
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = Array.ConvertAll(rows, static c => c.MessageKey) });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = Topics.PaymentsCaptured });
+        command.Parameters.Add(new NpgsqlParameter<string?[]> { TypedValue = Array.ConvertAll(rows, c => traceEvents ? c.TraceParent : null) });
 
         return await ReadIdsAsync(command, cancellationToken);
     }

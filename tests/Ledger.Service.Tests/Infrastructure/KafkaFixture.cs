@@ -75,13 +75,14 @@ public sealed class KafkaFixture : IAsyncLifetime
     }
 
     /// <summary>New payments of merchant 42, one after another to one partition; returns their ids in that order.</summary>
-    public async Task<Guid[]> SendAsync(int partition, int count)
+    public async Task<Guid[]> SendAsync(int partition, int count, Headers? headers = null)
     {
         var payments = Enumerable.Range(0, count).Select(_ => Payment(merchantId: 42)).ToArray();
         await Task.WhenAll(payments.Select(payment => producer.ProduceAsync(Partitions[partition], new Message<string, string>
         {
             Key = payment.MerchantId.ToString(CultureInfo.InvariantCulture),
             Value = JsonSerializer.Serialize(payment, ContractsJson.Default.PaymentCaptured),
+            Headers = headers,
         })));
         return [.. payments.Select(payment => payment.PaymentId)];
     }

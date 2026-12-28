@@ -171,7 +171,8 @@ public sealed class CapturedBatcher(
 }
 
 /// <summary>A capture to write: what <see cref="PaymentStore.MarkCapturedAsync"/> takes.</summary>
-public sealed record Capture(Guid PaymentId, long Fee, string MessageKey);
+/// <param name="TraceParent">The trace of its payment: the statement of the batch runs in the trace of one of them at most.</param>
+public sealed record Capture(Guid PaymentId, long Fee, string MessageKey, string? TraceParent = null);
 
 internal static partial class TransitionBatcherLog
 {

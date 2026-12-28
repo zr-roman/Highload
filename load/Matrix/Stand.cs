@@ -235,6 +235,8 @@ public sealed class Stand(string repository, string reports, StandSettings stand
             settings["PaymentStore__AsyncAuthorizedCommit"] = async ? "true" : "false";
         if (options.RelayPauseMs is { } relayPause)
             settings["Outbox__BusyDelayMs"] = $"{relayPause}";
+        if (options.KafkaTrace is { } kafkaTrace)
+            settings["PaymentStore__TraceEvents"] = kafkaTrace ? "true" : "false";
 
         // --outcomes voided: the fake antifraud denies every payment the bank approved, and the saga voids it.
         if (run.Outcome == RunOutcome.Voided)

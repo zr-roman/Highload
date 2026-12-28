@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Npgsql;
 using OpenTelemetry;
 using Payments.Api.Telemetry;
+using Platform;
 
 namespace Payments.Api.Payments;
 
@@ -16,18 +17,16 @@ internal static class WriteBatch
         e.SqlState.StartsWith("22", StringComparison.Ordinal) || e.SqlState.StartsWith("23", StringComparison.Ordinal);
 
     /// <summary>
-    /// The writer belongs to no request. The statement becomes a child of the first sampled one, with links to the others;
-    /// with none of them sampled it is not traced, or every batch would be a trace of its own.
+    /// The writer belongs to no request. Its statement goes to the trace of the first sampled one
+    /// (<see cref="MessageTrace.StartBatch"/>); with none of them sampled it is not traced, or every batch would be a trace of its own.
     /// </summary>
     /// <returns>What to dispose after the statement.</returns>
     public static IDisposable? Trace(string name, IReadOnlyCollection<ActivityContext> requests)
     {
-        var sampled = requests.Where(request => request.TraceFlags.HasFlag(ActivityTraceFlags.Recorded)).ToList();
-        if (sampled.Count == 0)
+        if (!requests.Any(request => request.TraceFlags.HasFlag(ActivityTraceFlags.Recorded)))
             return SuppressInstrumentationScope.Begin();
 
-        var activity = PaymentsTelemetry.ActivitySource.StartActivity(
-            name, ActivityKind.Internal, sampled[0], links: sampled.Skip(1).Select(request => new ActivityLink(request)));
+        var activity = MessageTrace.StartBatch(PaymentsTelemetry.ActivitySource, name, ActivityKind.Internal, requests);
         activity?.SetTag("batch.size", requests.Count);
         return activity;
     }

@@ -104,6 +104,7 @@ public static class MatrixRunner
                 (options.TransitionBatching is { } transitions ? $", the group write of transitions {(transitions ? "on" : "off")}" : "") +
                 (options.AsyncAuthorized is { } async ? $", authorized {(async ? "does not wait" : "waits")} for the disk" : "") +
                 (options.RelayPauseMs is { } relayPause ? $", a pause of the relay of {relayPause} ms" : "") +
+                (options.KafkaTrace is { } kafkaTrace ? $", the trace through Kafka {(kafkaTrace ? "on" : "off")}" : "") +
                 (options.Antifraud ? $", the antifraud in a container with {options.Workers} processes" : ""));
             await stand.StartAsync(group.First(), ct);
             await backlog.WaitLedgerAssignedAsync(options.Ledgers, ct);

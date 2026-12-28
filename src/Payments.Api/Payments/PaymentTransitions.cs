@@ -1,4 +1,5 @@
 using Payments.Api.Telemetry;
+using Platform;
 
 namespace Payments.Api.Payments;
 
@@ -21,7 +22,7 @@ public sealed class PaymentTransitions(
 
     /// <summary>As <see cref="PaymentStore.MarkCapturedAsync"/>; false if the payment had moved on.</summary>
     public Task<bool> CaptureAsync(Guid paymentId, long fee, string messageKey, SagaPath path, CancellationToken cancellationToken) =>
-        WriteAsync(captured, new Capture(paymentId, fee, messageKey), paymentId, PaymentStatus.Captured, path,
+        WriteAsync(captured, new Capture(paymentId, fee, messageKey, MessageTrace.Current), paymentId, PaymentStatus.Captured, path,
             async () => await store.MarkCapturedAsync(paymentId, fee, messageKey, cancellationToken) is not null, cancellationToken);
 
     private async Task<bool> WriteAsync<T>(

@@ -107,6 +107,28 @@ public sealed class PartitionWriterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Batch_Has_One_Span_From_Its_First_Payment_To_Its_Last_Attempt_Linked_To_All_Its_Payments()
+    {
+        ledger.Fail(Partition);
+        using var spans = new RecordedSpans(LedgerTelemetry.ActivitySource);
+        var traces = Enumerable.Range(0, 3).Select(_ => RecordedSpans.NewTrace()).ToArray();
+        var writer = Writer();
+        var read = clock.GetUtcNow();
+
+        writer.Add(100, Payment(merchantId: 42));       // of a trace that is not sampled
+        for (var i = 0; i < traces.Length; i++)
+            writer.Add(101 + i, Payment(merchantId: 42), traces[i]);
+
+        await WithTheClockAsync(() => spans.LinkedTo(traces[0].TraceId, "ledger batch").Count > 0);
+        Assert.Equal(2, ledger.Attempts.Count);
+        var span = Assert.Single(spans.LinkedTo(traces[0].TraceId, "ledger batch"));
+        Assert.Equal(traces, span.Links.Select(link => link.Context));
+        Assert.Equal(traces[0].SpanId, span.ParentSpanId);      // or the sampler would drop it
+        Assert.Equal(4, span.GetTagItem("messaging.batch.message_count"));
+        Assert.Equal(read.UtcDateTime, span.StartTimeUtc);
+    }
+
+    [Fact]
     public async Task Offset_Moves_When_The_Batch_Is_In_The_Ledger_And_Not_Before()
     {
         var held = ledger.Hold(Partition);

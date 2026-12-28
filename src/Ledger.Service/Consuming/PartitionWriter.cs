@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Threading.Channels;
 using Confluent.Kafka;
 using Contracts;
 using Ledger.Service.Ledger;
 using Ledger.Service.Telemetry;
+using Platform;
 
 namespace Ledger.Service.Consuming;
 
@@ -91,7 +93,8 @@ public sealed class PartitionWriter : IDisposable
     /// Leaves a message for the next batch. <paramref name="payment"/> is null for one that is not a payment: there is
     /// nothing to write, but the offset has to pass it.
     /// </summary>
-    public void Add(Offset offset, PaymentCaptured? payment)
+    /// <param name="trace">The span the payment comes from, if its trace is sampled.</param>
+    public void Add(Offset offset, PaymentCaptured? payment, ActivityContext trace = default)
     {
         if (Committed == Offset.Unset)
         {
@@ -100,7 +103,7 @@ public sealed class PartitionWriter : IDisposable
         }
 
         Interlocked.Increment(ref _unwritten);
-        _queue.Writer.TryWrite(new ReadPayment(offset, payment, _time.GetTimestamp()));
+        _queue.Writer.TryWrite(new ReadPayment(offset, payment, _time.GetTimestamp(), trace));
     }
 
     /// <summary>
@@ -140,8 +143,11 @@ public sealed class PartitionWriter : IDisposable
             {
                 await GatherAsync(batch);
 
-                while (!await TryWriteAsync(batch))
-                    await Task.Delay(RetryDelay, _time, _stopping);
+                using (Trace(batch))
+                {
+                    while (!await TryWriteAsync(batch))
+                        await Task.Delay(RetryDelay, _time, _stopping);
+                }
 
                 // Only now: the position passes a batch that is in the ledger.
                 Volatile.Write(ref _position, batch[^1].Offset + 1);
@@ -167,6 +173,25 @@ public sealed class PartitionWriter : IDisposable
 
         while (batch.Count < _options.BatchSize && _queue.Reader.TryRead(out var payment))
             batch.Add(payment);
+    }
+
+    /// <summary>
+    /// The batch in the traces of its payments, or nothing if none is sampled. One span for all the attempts, the statement
+    /// of each a child of its own. It begins when the first payment was read and not with the statement: before it the
+    /// payment was in Kafka, and between the two it waited for others or for the batch ahead of it.
+    /// </summary>
+    private Activity? Trace(List<ReadPayment> batch)
+    {
+        if (batch.Count == 0) // stopped while it was being gathered
+            return null;
+
+        var activity = MessageTrace.StartBatch(LedgerTelemetry.ActivitySource, "ledger batch", ActivityKind.Consumer,
+            batch.Select(message => message.Trace), _time.GetUtcNow() - _time.GetElapsedTime(batch[0].ReadAt));
+        activity?.SetTag("messaging.system", "kafka");
+        activity?.SetTag("messaging.destination.name", Partition.Topic);
+        activity?.SetTag("messaging.destination.partition.id", Partition.Partition.Value);
+        activity?.SetTag("messaging.batch.message_count", batch.Count);
+        return activity;
     }
 
     private async Task<bool> TryWriteAsync(List<ReadPayment> batch)
@@ -211,7 +236,7 @@ public sealed class PartitionWriter : IDisposable
         }
     }
 
-    private readonly record struct ReadPayment(Offset Offset, PaymentCaptured? Payment, long ReadAt);
+    private readonly record struct ReadPayment(Offset Offset, PaymentCaptured? Payment, long ReadAt, ActivityContext Trace);
 }
 
 internal static partial class PartitionWriterLog

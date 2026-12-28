@@ -94,10 +94,20 @@ public sealed class ReportTests : IDisposable
     {
         var repeat = MixRepeat(0, postgres: 40);
 
-        Assert.Contains("relay отправляет пачки без пауз. ", Write(repeat), StringComparison.Ordinal);
-        Assert.Contains("relay отправляет пачки без пауз — задано параметром `--relay-pause`. ", WriteWith(["--rates", "1000", "--relay-pause", "0"], repeat), StringComparison.Ordinal);
-        Assert.Contains("relay ждёт 20 мс после каждой отправленной пачки (`Outbox:BusyDelayMs`) — задано параметром `--relay-pause`. ",
+        Assert.Contains("relay отправляет пачки без пауз; ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("relay отправляет пачки без пауз — задано параметром `--relay-pause`; ", WriteWith(["--rates", "1000", "--relay-pause", "0"], repeat), StringComparison.Ordinal);
+        Assert.Contains("relay ждёт 20 мс после каждой отправленной пачки (`Outbox:BusyDelayMs`) — задано параметром `--relay-pause`; ",
             WriteWith(["--rates", "1000", "--relay-pause", "20"], repeat), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Series_Says_Whether_Traces_Go_Through_Kafka()
+    {
+        var repeat = MixRepeat(0, postgres: 40);
+
+        Assert.Contains("трейс платежа заканчивается на строке outbox. ", Write(repeat), StringComparison.Ordinal);
+        Assert.Contains("трейс платежа идёт через Kafka до журнала — задано параметром `--kafka-trace`. ",
+            WriteWith(["--rates", "1000", "--kafka-trace", "on"], repeat), StringComparison.Ordinal);
     }
 
     [Fact]

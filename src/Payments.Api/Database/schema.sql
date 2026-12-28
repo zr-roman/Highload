@@ -104,5 +104,16 @@ CREATE TABLE IF NOT EXISTS outbox (
     topic       text        NOT NULL,
     message_key text        NOT NULL,
     payload     text        NOT NULL,
-    created_at  timestamptz NOT NULL DEFAULT now()
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    traceparent text        -- the trace of the payment, for the header of the message; NULL if it is not sampled
 );
+
+-- An outbox made before the column. Nullable and without a default, so the ALTER rewrites nothing, and a replica of the
+-- version before, still running, names its columns and does not notice.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'outbox'::regclass
+                   AND attname = 'traceparent' AND NOT attisdropped) THEN
+        ALTER TABLE outbox ADD COLUMN traceparent text;
+    END IF;
+END $$;

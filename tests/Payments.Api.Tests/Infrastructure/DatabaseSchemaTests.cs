@@ -128,6 +128,33 @@ public sealed class DatabaseSchemaTests(PostgresFixture db)
     }
 
     [Fact]
+    public async Task Outbox_Without_Traces_Gets_Their_Column_And_Keeps_Its_Rows_And_The_Old_Version_Writes_On()
+    {
+        await WithDatabaseAsync(async connectionString =>
+        {
+            const string oldInsert = "INSERT INTO outbox (topic, message_key, payload) VALUES ('payments.captured', '42', '{}')";
+            await using var dataSource = NpgsqlDataSource.Create(connectionString);
+            await ExecuteAsync(dataSource, """
+                CREATE TABLE outbox (
+                    id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    topic       text        NOT NULL,
+                    message_key text        NOT NULL,
+                    payload     text        NOT NULL,
+                    created_at  timestamptz NOT NULL DEFAULT now()
+                )
+                """);
+            await ExecuteAsync(dataSource, oldInsert);
+
+            await DatabaseSchema.ApplyAsync(dataSource, SchemaPath, SchemaAfterPath, Ct);
+            await DatabaseSchema.ApplyAsync(dataSource, SchemaPath, SchemaAfterPath, Ct);
+            await ExecuteAsync(dataSource, oldInsert);      // a replica of the version before, still running
+
+            await using var rows = dataSource.CreateCommand("SELECT count(*) FROM outbox WHERE traceparent IS NULL");
+            Assert.Equal(2L, await rows.ExecuteScalarAsync(Ct));
+        });
+    }
+
+    [Fact]
     public async Task New_Database_Gets_The_Status_Check_Valid_At_Once()
     {
         await WithDatabaseAsync(async connectionString =>

@@ -23,7 +23,7 @@ public sealed class OutboxRelay(
     ILogger<OutboxRelay> logger,
     LeaderDataSource? leaderDataSource = null) : BackgroundService
 {
-    private sealed record OutboxMessage(long Id, string Topic, string Key, string Payload, DateTimeOffset CreatedAt);
+    private sealed record OutboxMessage(long Id, string Topic, string Key, string Payload, DateTimeOffset CreatedAt, string? TraceParent);
 
     // Every topic the outbox has rows for. One relay and one batch for both: a batch holds the rows of both topics in
     // id order, and the producer sends them in the same requests to the brokers, a partition of each topic per leader.
@@ -120,8 +120,12 @@ public sealed class OutboxRelay(
 
         var read = Stopwatch.GetElapsedTime(started);
 
-        // A publish that actually moves messages is one span; the DELETE below becomes its child.
-        using var activity = PaymentsTelemetry.ActivitySource.StartActivity("outbox publish");
+        // A publish that actually moves messages is one span; the DELETE below becomes its child. In the trace of a payment
+        // it moves, if one is sampled: there it shows how long the event waited in the outbox. Otherwise in one of its own.
+        using var activity =
+            MessageTrace.StartBatch(PaymentsTelemetry.ActivitySource, "outbox publish", ActivityKind.Producer,
+                batch.Where(row => row.TraceParent is not null).Select(row => MessageTrace.Parse(row.TraceParent)))
+            ?? PaymentsTelemetry.ActivitySource.StartActivity("outbox publish", ActivityKind.Producer);
         activity?.SetTag("messaging.destination.name", batch[0].Topic);
         activity?.SetTag("messaging.batch.message_count", batch.Count);
 
@@ -131,7 +135,13 @@ public sealed class OutboxRelay(
         var deliveries = new Task<DeliveryResult<string, string>>[batch.Count];
         for (var i = 0; i < batch.Count; i++)
         {
-            var message = new Message<string, string> { Key = batch[i].Key, Value = batch[i].Payload };
+            // The trace of the row and not of this span: a batch published again carries what it carried the first time.
+            var message = new Message<string, string>
+            {
+                Key = batch[i].Key,
+                Value = batch[i].Payload,
+                Headers = MessageTrace.ToHeaders(batch[i].TraceParent),
+            };
             deliveries[i] = producer.ProduceAsync(batch[i].Topic, message, cancellationToken);
         }
 
@@ -157,7 +167,7 @@ public sealed class OutboxRelay(
 
     private async Task<List<OutboxMessage>> ReadBatchAsync(CancellationToken cancellationToken)
     {
-        await using var command = dataSource.CreateCommand("SELECT id, topic, message_key, payload, created_at FROM outbox ORDER BY id LIMIT $1");
+        await using var command = dataSource.CreateCommand("SELECT id, topic, message_key, payload, created_at, traceparent FROM outbox ORDER BY id LIMIT $1");
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = options.Value.BatchSize });
 
         var batch = new List<OutboxMessage>(options.Value.BatchSize);
@@ -166,7 +176,7 @@ public sealed class OutboxRelay(
 
         while (await reader.ReadAsync(cancellationToken))
             batch.Add(new OutboxMessage(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
-                reader.GetFieldValue<DateTimeOffset>(4)));
+                reader.GetFieldValue<DateTimeOffset>(4), reader.IsDBNull(5) ? null : reader.GetString(5)));
 
         return batch;
     }

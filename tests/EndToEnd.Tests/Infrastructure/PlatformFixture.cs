@@ -156,14 +156,22 @@ public sealed class PlatformFixture : IAsyncLifetime
             end.TopicPartitionOffsetError.Offset.Value - Math.Max(0, committed[end.TopicPartitionOffsetError.TopicPartition]));
     }
 
+    /// <summary>Every PaymentFinalized in Kafka.</summary>
+    public async Task<IReadOnlyList<PaymentFinalized>> FinalizedEventsAsync() =>
+        [.. (await ReadAllAsync(Topics.PaymentsFinalized, Topics.PaymentsFinalizedPartitions))
+            .Select(message => JsonSerializer.Deserialize(message.Value, ContractsJson.Default.PaymentFinalized)!)];
+
+    /// <summary>Every message of payments.captured, with its headers.</summary>
+    public Task<IReadOnlyList<Message<string, string>>> CapturedMessagesAsync() =>
+        ReadAllAsync(Topics.PaymentsCaptured, Topics.PaymentsCapturedPartitions);
+
     /// <summary>
-    /// Every PaymentFinalized in Kafka: payments.finalized read from the start of each partition to its end as it is now.
+    /// The topic read from the start of each partition to its end as it is now.
     /// Assigned partitions, not a subscription: nothing is committed, and the next call reads them all again.
     /// </summary>
-    public async Task<IReadOnlyList<PaymentFinalized>> FinalizedEventsAsync()
+    private async Task<IReadOnlyList<Message<string, string>>> ReadAllAsync(string topic, int partitionCount)
     {
-        var partitions = Enumerable.Range(0, Topics.PaymentsFinalizedPartitions)
-            .Select(partition => new TopicPartition(Topics.PaymentsFinalized, partition));
+        var partitions = Enumerable.Range(0, partitionCount).Select(partition => new TopicPartition(topic, partition));
         var ends = await kafkaAdmin.ListOffsetsAsync(
             partitions.Select(p => new TopicPartitionOffsetSpec { TopicPartition = p, OffsetSpec = OffsetSpec.Latest() }));
 
@@ -173,9 +181,9 @@ public sealed class PlatformFixture : IAsyncLifetime
             .Where(end => end.Offset.Value > 0)
             .ToDictionary(end => end.TopicPartition, end => end.Offset.Value);
 
-        var events = new List<PaymentFinalized>();
+        var messages = new List<Message<string, string>>();
         if (left.Count == 0)
-            return events;
+            return messages;
 
         using var consumer = new ConsumerBuilder<string, string>(new ConsumerConfig
         {
@@ -188,18 +196,20 @@ public sealed class PlatformFixture : IAsyncLifetime
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
         while (left.Count > 0)
         {
-            Assert.True(DateTime.UtcNow < deadline, $"{Topics.PaymentsFinalized} is not read to its end in 30 s: {left.Count} partitions left");
+            Assert.True(DateTime.UtcNow < deadline, $"{topic} is not read to its end in 30 s: {left.Count} partitions left");
 
             var result = consumer.Consume(TimeSpan.FromSeconds(1));
-            if (result is null)
+
+            // A partition read to its end is still assigned, and what has come to it since may come out here.
+            if (result is null || !left.TryGetValue(result.TopicPartition, out var end))
                 continue;
 
-            events.Add(JsonSerializer.Deserialize(result.Message.Value, ContractsJson.Default.PaymentFinalized)!);
-            if (result.Offset.Value + 1 >= left[result.TopicPartition])
+            messages.Add(result.Message);
+            if (result.Offset.Value + 1 >= end)
                 left.Remove(result.TopicPartition);
         }
 
-        return events;
+        return messages;
     }
 
     public async ValueTask DisposeAsync()

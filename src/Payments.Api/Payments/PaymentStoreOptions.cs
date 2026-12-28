@@ -10,4 +10,11 @@ public sealed class PaymentStoreOptions
     /// statuses always wait: idempotency and the outbox rest on them.
     /// </summary>
     public bool AsyncAuthorizedCommit { get; set; }
+
+    /// <summary>
+    /// The event of a payment carries the trace it was written in, through the outbox and Kafka to the batch of the ledger
+    /// (<see cref="Platform.MessageTrace"/>). Sampled traces only, so at 1 % one event of a hundred pays for it. false: the
+    /// trace of a payment ends with its outbox row.
+    /// </summary>
+    public bool TraceEvents { get; set; } = true;
 }

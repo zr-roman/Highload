@@ -4,6 +4,7 @@ using Contracts;
 using Ledger.Service.Ledger;
 using Ledger.Service.Telemetry;
 using Microsoft.Extensions.Options;
+using Platform;
 using System.Text.Json;
 
 namespace Ledger.Service.Consuming;
@@ -262,7 +263,7 @@ public class PaymentsConsumer(
             metrics.MalformedMessage();
         }
 
-        _writers[message.Partition.Value].Add(message.Offset, payment);
+        _writers[message.Partition.Value].Add(message.Offset, payment, MessageTrace.Read(message.Message.Headers));
     }
 
     /// <summary>

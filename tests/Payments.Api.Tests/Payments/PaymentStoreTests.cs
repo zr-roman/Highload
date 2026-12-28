@@ -1,4 +1,5 @@
-﻿using System.Text.Json;
+﻿using System.Diagnostics;
+using System.Text.Json;
 using Contracts;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -221,6 +222,47 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(status, await db.GetStatusAsync(id, Ct));
         Assert.Equal(pending, await db.CountPendingAsync(Ct));
         Assert.Equal(0L, await db.CountOutboxAsync(Ct));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]       // not sampled: its span is kept nowhere, and the event does not refer to it
+    [InlineData(true, false)]       // switched off
+    public async Task Every_Event_Has_The_Trace_It_Was_Written_In(bool sampled, bool on)
+    {
+        var traced = new PaymentStore(db.DataSource, Options.Create(new PaymentStoreOptions { TraceEvents = on }));
+        Guid[] created = [.. await InsertAsync("created", 3)], authorized = [.. await InsertAsync("authorized", 3)];
+        using var request = new Activity("request").SetIdFormat(ActivityIdFormat.W3C);
+        request.ActivityTraceFlags = sampled ? ActivityTraceFlags.Recorded : ActivityTraceFlags.None;
+        request.Start();
+
+        Assert.True(await traced.MarkDeclinedAsync(created[0], "42", Ct));
+        Assert.True(await traced.MarkVoidedAsync(created[1], "42", Ct));
+        Assert.True(await traced.MarkReversedAsync(created[2], "42", Ct));
+        Assert.NotNull(await traced.MarkCapturedAsync(authorized[0], 3_000, "42", Ct));
+
+        // A batch is written outside the requests: each of its payments brings a trace of its own, or none.
+        var other = RecordedSpans.TraceParent(RecordedSpans.NewTrace());
+        await traced.MarkCapturedBatchAsync([new Capture(authorized[1], 3_000, "42", other), new Capture(authorized[2], 3_000, "42")], Ct);
+
+        var trace = sampled && on ? request.Id : null;
+        Assert.Equal(new Dictionary<Guid, string?>
+        {
+            [created[0]] = trace,
+            [created[1]] = trace,
+            [created[2]] = trace,
+            [authorized[0]] = trace,
+            [authorized[1]] = on ? other : null,
+            [authorized[2]] = null,
+        }, await db.OutboxTracesAsync(Ct));
+
+        async Task<List<Guid>> InsertAsync(string status, int count)
+        {
+            var ids = new List<Guid>();
+            for (var i = 0; i < count; i++)
+                ids.Add(await db.InsertPaymentAsync(Age, status, Ct));
+            return ids;
+        }
     }
 
     // The one PaymentFinalized of the payment, read back with the serializer its consumers use, says what the row says.

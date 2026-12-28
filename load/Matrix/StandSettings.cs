@@ -26,6 +26,9 @@ public sealed record StandSettings(
     /// <summary>Whether Payments.Api commits 'authorized' without waiting for the disk.</summary>
     public bool AsyncAuthorized { get; init; }
 
+    /// <summary>Whether the events carry the traces of their payments through Kafka to the ledger.</summary>
+    public bool TracesEvents { get; init; }
+
     /// <summary>How long the relay of the outbox waits after a batch it has published; 0, as OutboxOptions has it, if not set.</summary>
     public int RelayPauseMs { get; init; }
 
@@ -50,6 +53,7 @@ public sealed record StandSettings(
             BatchesInserts = paymentsApi.GetProperty("InsertBatching").GetProperty("Enabled").GetBoolean(),
             BatchesTransitions = paymentsApi.GetProperty("TransitionBatching").GetProperty("Enabled").GetBoolean(),
             AsyncAuthorized = paymentsApi.GetProperty("PaymentStore").GetProperty("AsyncAuthorizedCommit").GetBoolean(),
+            TracesEvents = paymentsApi.GetProperty("PaymentStore").GetProperty("TraceEvents").GetBoolean(),
             RelayPauseMs = paymentsApi.GetProperty("Outbox").TryGetProperty("BusyDelayMs", out var pause) ? pause.GetInt32() : 0,
         };
     }

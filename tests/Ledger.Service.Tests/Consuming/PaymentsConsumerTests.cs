@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Payments.Api.Tests.Infrastructure;
+using Platform;
 
 namespace Ledger.Service.Tests.Consuming;
 
@@ -112,6 +113,24 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
         Assert.Equal(0, second.Total("ledger.payments.applied"));
         Assert.Equal(3 * 200, await db.CountPostingsAsync(Ct));
         Assert.Equal(accounts, await db.AccountsAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Payment_Is_Booked_In_Its_Trace_And_Without_One_If_The_Header_Is_Broken()
+    {
+        const int partition = 6;
+        using var spans = new RecordedSpans(LedgerTelemetry.ActivitySource);
+        var trace = RecordedSpans.NewTrace();
+        var group = await kafka.NewGroupAsync();
+        await using var service = Start(group);
+
+        var broken = await kafka.SendAsync(partition, count: 1, MessageTrace.ToHeaders("no trace"));
+        var traced = await kafka.SendAsync(partition, count: 1, MessageTrace.ToHeaders(RecordedSpans.TraceParent(trace)));
+        await service.WaitUntilCommittedAsync();
+
+        Assert.Equal([.. broken, .. traced], service.Ledger.WrittenOf(partition));
+        await Eventually.WaitUntilAsync(() => spans.LinkedTo(trace.TraceId, "ledger batch").Count == 1);
+        Assert.Equal(partition, spans.LinkedTo(trace.TraceId, "ledger batch")[0].GetTagItem("messaging.destination.partition.id"));
     }
 
     [Fact]
