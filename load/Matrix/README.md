@@ -134,6 +134,7 @@ This is the **requested** rate, not necessarily the achieved one. k6 may drop it
 | `--transition-batching on\|off` | `on`: Payments.Api writes the transitions to `authorized` and to `captured` in batches, one command per batch; `off`: each transition with its own. Without the parameter, as in `appsettings.json`. |
 | `--async-authorized on\|off` | `on`: the transition to `authorized` does not wait for the write to disk (`synchronous_commit = off` for one command); `off`: it waits like the others. Without the parameter, as in `appsettings.json`. |
 | `--relay-pause MS` | How many milliseconds the relay waits after each batch it has sent (`Outbox:BusyDelayMs`): the batches for Kafka are larger, and payments reach the journal later, by the length of the pause at most. `0` means no pauses. Without the parameter, as in `appsettings.json`. |
+| `--kafka-trace on\|off` | `on`: the trace of a sampled payment goes through the outbox and Kafka to the journal (`PaymentStore:TraceEvents`); `off`: it ends with the outbox row. Without the parameter, as in `appsettings.json`. |
 | `--redis-pause S` | Pause Redis commands for the given number of seconds in the middle of each run; the pause must be shorter than the load. The details are in the section on cleanup. |
 | `--hot-quota N` | Give the hot merchant a separate quota in requests per second; the burst is `2N`. |
 | `--bank-fails-hot` | The bank emulator answers 500 to every authorization of the hot merchant and serves the others as usual. |

@@ -187,6 +187,27 @@ docker exec payments-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-s
 ```
 The `LAG` column is the partition's messages after the Ledger's last commit. `LedgerLagAsync` in the end-to-end tests calculates the lag in the same way. The command works even when the Ledger is down: at that time there is nobody to send the metric `ledger.consumer.lag`.
 
+### The trace of a payment through Kafka
+
+The metric `ledger.payment.delay` tells how long a payment took to reach the journal, and the trace tells where that time went. In the telemetry dashboard (http://localhost:18888) open the trace of `POST /payments`: it goes on after the response to the client. An example from the cloud check of 28 Dec 2026, 500 payments per second:
+
+| Start, ms | Duration, ms | Service | Span |
+|---:|---:|---|---|
+| 0.0 | 55.2 | payments-api | `POST /payments` |
+| 1.2 | 1.6 | payments-api | `payment insert batch` |
+| 53.6 | 0.6 | payments-api | `payment authorized batch` |
+| 54.2 | 1.0 | payments-api | `payment captured batch` |
+| 59.4 | 6.6 | payments-api | `outbox publish` |
+| 65.0 | 22.8 | ledger-service | `ledger batch` |
+| 86.1 | 1.7 | ledger-service | the command that writes the journal |
+
+- From the end of `payment captured batch` to the start of `outbox publish` the event waited in the outbox.
+- `outbox publish` is sending the batch to Kafka and deleting its rows from the outbox.
+- `ledger batch` begins when the Ledger has read the first payment of the batch, not when the command starts. The gap before the command is the wait for other payments (`Consumer:MaxBatchDelayMs`, 20 ms) or for the previous batch. A command repeated after an error is one more span inside the same one.
+- Two `outbox publish` spans in one trace mean that the event was published twice.
+
+If a batch has several sampled payments, its span lies in the trace of the first one, and the others show the batch through a link. On one machine the services share a clock; in the cluster the clock difference between nodes shifts the Ledger's spans. The other limits are in [limitations](limitations.md). To stop passing the context on, set `PaymentStore:TraceEvents` to `false`.
+
 ## Experiments: a node failure under load
 
 [load/node-failure.ps1](../load/node-failure.ps1) moves one Payments.Api replica to the chosen node, gives 200 payments per second for 150 seconds, stops the node's container after 30 seconds (as if the machine had died) and starts it again after 90 seconds. Before the experiments the single instances (Traefik, bank-emulator, Redis, metrics-server and one of the two CoreDNS replicas) were moved to server-0: otherwise the node failure mixes with the failure of the only replica of an important service. Kafka cannot be moved: its volume (local-path) is on agent-1.

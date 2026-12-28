@@ -2851,3 +2851,38 @@ dotnet test --project tests\Ledger.Service.Tests\Ledger.Service.Tests.csproj
 ```
 
 They cover a revocation, a service shutdown, canceling a stuck command and losing partitions (`Lost`). A PostgreSQL restart and an unavailable Kafka were checked only in the cloud.
+
+# Stage 7: an end-to-end trace through Kafka
+
+The trace of a payment used to end with its outbox row. Now it goes through the relay and Kafka to the journal batch ([how to read it](observability.md#the-trace-of-a-payment-through-kafka), [the decision](decisions.md)).
+
+Checked on 28 Dec 2026 only in the cloud: 4 cores, Linux, PostgreSQL 16, Kafka 4.3.2, one instance each of Payments.Api and the Ledger in Release, in-process stubs as the bank and the antifraud service, k6 on the same machine. **These are preliminary numbers**: the scripts were written for the cloud machine and are not in the repository. "Before" and "after" are the same code with `PaymentStore:TraceEvents` set to `false` and `true`. Task 9 runs the series on the laptop.
+
+**The cost with 1% sampling.** 500 payments per second, three alternating pairs of 30 s after a warm-up. The table has medians, with the range in brackets:
+
+| | Off | On |
+|---|---:|---:|
+| CPU time per payment: Payments.Api, the Ledger, PostgreSQL and Kafka together, ms | 3.04 (2.82–3.04) | 3.04 (2.71–3.10) |
+| WAL per payment, bytes | 2759 (2738–2766) | 2771 (2740–2791) |
+| Response to the client, median, ms | 56.5 (56.2–56.6) | 56.3 (56.0–56.6) |
+
+The difference is smaller than the spread between runs: at this load the cost is not visible.
+
+**Completeness.** A run at 500 per second with its warm-up, 1% sampling: 170 request traces, all 170 reached `outbox publish`, and 165 reached the journal batch. The check did not look into the other five; about as many are expected with 2% of payments declined by the bank, which never go to the journal.
+
+**All traces, 100% sampling**, one run, 900 per second: no dropped requests, but a span kept at most 128 links, and 1216 links were dropped. This is the default OpenTelemetry limit, and batches of more than 128 payments exceed it ([limitation](limitations.md)). With 1% sampling no links were dropped.
+
+## How to reproduce
+
+The behavior is checked by tests:
+
+```powershell
+dotnet test --project tests\EndToEnd.Tests\EndToEnd.Tests.csproj
+```
+
+The cost on the laptop is measured by two series, with the trace through Kafka and without it:
+
+```powershell
+dotnet run --project load\Matrix -c Release -- --fresh --rates 1250 --repeats 3 --kafka-trace off
+dotnet run --project load\Matrix -c Release -- --fresh --rates 1250 --repeats 3 --kafka-trace on
+```

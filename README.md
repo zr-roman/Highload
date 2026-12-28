@@ -38,7 +38,7 @@ A payment is written before the bank is called. The bank and the antifraud servi
 | 4 | Antifraud in Python, a saga that cancels the authorization (void) | functional scope complete; load targets not confirmed | [stage-4](docs/stage-4.md) |
 | 5 | Payment history in MongoDB (History.Service), recovery and reconciliation | functional scope complete; tested at low load | [stage-5](docs/stage-5.md) |
 | 6 | Merchant notifications in Go: webhooks with retries and a DLQ, driven by the final-status event from stage 5 | functional scope complete; load targets not confirmed | [stage-6](docs/stage-6.md) |
-| 7 | The ceiling of payment intake: micro-batches in Payments.Api, parallel partition writes in the Ledger, and, planned, an end-to-end trace through Kafka | in progress | [stage-7](docs/stage-7.md) |
+| 7 | The ceiling of payment intake: micro-batches in Payments.Api, parallel partition writes in the Ledger, an end-to-end trace through Kafka | in progress | [stage-7](docs/stage-7.md) |
 
 The headline result on a laptop (i5-8250U, 24 GB): payment intake sustains 1500 payments per second with a median p99 of 168 ms over three runs ([report, 26 Dec 2026](docs/load-testing.md#stage-7-parallel-ledger-writers)). In this series the bank is a separate emulator service and the antifraud service is a stub. The knee, the load at which latency starts to climb sharply, has not been found for the current code: 1500 was the highest rate tested. At stage 1, when the bank was a stub inside Payments.Api, p99 at 1500 was 48 ms and the knee was between 1500 and 2000.
 
