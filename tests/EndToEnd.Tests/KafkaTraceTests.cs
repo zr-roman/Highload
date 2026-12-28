@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net.Http.Json;
+using Confluent.Kafka;
 using Contracts;
 using EndToEnd.Tests.Infrastructure;
 using Ledger.Service.Telemetry;
@@ -39,10 +40,13 @@ public sealed class KafkaTraceTests(PlatformFixture platform)
         foreach (var (trace, _) in paid.Where(p => p.Payment.Status is "captured" or "declined" or "voided"))
             await Eventually.WaitUntilAsync(() => spans.LinkedTo(trace.TraceId, "outbox publish").Count > 0, CatchUp);
 
+        // The ledger has written them all, so one reading of the topic finds every message.
+        var messages = await platform.CapturedMessagesAsync();
+
         // The span of the request and not its trace alone: the batch of the ledger hangs right under it.
         foreach (var (trace, payment) in captured)
         {
-            var message = Assert.Single(await MessagesOfAsync(payment.Id));
+            var message = Assert.Single(TracesOf(payment.Id, messages));
             Assert.Equal(trace.TraceId, message.TraceId);
             Assert.NotEqual(trace.SpanId, message.SpanId);
             Assert.Contains(spans.LinkedTo(trace.TraceId, "ledger batch"), batch => batch.Links.Any(link => link.Context.SpanId == message.SpanId));
@@ -63,30 +67,47 @@ public sealed class KafkaTraceTests(PlatformFixture platform)
         PaymentResponse payment;
         try
         {
-            do
-            {
-                trace = RecordedSpans.NewTrace();
-                payment = await PayAsync(trace);
-            }
-            while (payment.Status != "captured");
+            (trace, payment) = await PayUntilCapturedAsync();
 
-            await Eventually.WaitUntilAsync(async () => (await MessagesOfAsync(payment.Id)).Count >= 2, CatchUp);
+            // Read again and again: the second copy is what the test waits for.
+            await Eventually.WaitUntilAsync(
+                async () => TracesOf(payment.Id, await platform.CapturedMessagesAsync()).Count >= 2, CatchUp);
         }
         finally
         {
             await ExecuteAsync("DROP TRIGGER keep_outbox ON outbox; DROP FUNCTION keep_outbox()");
         }
 
-        var message = Assert.Single((await MessagesOfAsync(payment.Id)).Distinct());
+        var message = Assert.Single(TracesOf(payment.Id, await platform.CapturedMessagesAsync()).Distinct());
         Assert.Equal(trace.TraceId, message.TraceId);
 
         // Each time it was published is there to be seen in the trace.
         await Eventually.WaitUntilAsync(() => spans.LinkedTo(trace.TraceId, "outbox publish").Count >= 2, CatchUp);
     }
 
-    /// <summary>What each message of payments.captured with the payment says of its trace.</summary>
-    private async Task<IReadOnlyList<ActivityContext>> MessagesOfAsync(Guid payment) =>
-        [.. (await platform.CapturedMessagesAsync())
+    /// <summary>
+    /// The bank and the antifraud refuse about one payment in seven, so the first or the second try is captured as a rule.
+    /// Twenty refusals in a row mean that the services are broken, and the test says what they answered.
+    /// </summary>
+    private async Task<(ActivityContext Trace, PaymentResponse Payment)> PayUntilCapturedAsync()
+    {
+        const int attempts = 20;
+        var statuses = new List<string>(attempts);
+        while (statuses.Count < attempts)
+        {
+            var trace = RecordedSpans.NewTrace();
+            var payment = await PayAsync(trace);
+            if (payment.Status == "captured")
+                return (trace, payment);
+            statuses.Add(payment.Status);
+        }
+
+        throw new InvalidOperationException($"No payment was captured in {attempts} attempts: {string.Join(", ", statuses)}");
+    }
+
+    /// <summary>What each of the messages with the payment says of its trace.</summary>
+    private static IReadOnlyList<ActivityContext> TracesOf(Guid payment, IReadOnlyList<Message<string, string>> messages) =>
+        [.. messages
             .Where(message => message.Value.Contains(payment.ToString(), StringComparison.Ordinal))
             .Select(message => MessageTrace.Read(message.Headers))];
 

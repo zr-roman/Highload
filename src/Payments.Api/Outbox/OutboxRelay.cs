@@ -126,7 +126,7 @@ public sealed class OutboxRelay(
             MessageTrace.StartBatch(PaymentsTelemetry.ActivitySource, "outbox publish", ActivityKind.Producer,
                 batch.Where(row => row.TraceParent is not null).Select(row => MessageTrace.Parse(row.TraceParent)))
             ?? PaymentsTelemetry.ActivitySource.StartActivity("outbox publish", ActivityKind.Producer);
-        activity?.SetTag("messaging.destination.name", batch[0].Topic);
+        TagTopics(activity, batch.Select(row => row.Topic));
         activity?.SetTag("messaging.batch.message_count", batch.Count);
 
         // No database transaction is open while we wait for Kafka (experiment 2).
@@ -163,6 +163,26 @@ public sealed class OutboxRelay(
         // Stage by stage: under load this shows where a cycle spends its time.
         metrics.OutboxBatch(batch.Count, read, produced - read, deleted - produced);
         return batch.Count;
+    }
+
+    /// <summary>
+    /// The topic of the batch, if it has only one. A batch of both has no single destination: the topic of its first row
+    /// would send whoever reads the trace of a payment to the wrong one. It says how many messages went to each instead.
+    /// </summary>
+    internal static void TagTopics(Activity? activity, IEnumerable<string> topics)
+    {
+        if (activity is null)
+            return;
+
+        var counts = topics.CountBy(topic => topic).ToList();
+        if (counts.Count == 1)
+        {
+            activity.SetTag("messaging.destination.name", counts[0].Key);
+            return;
+        }
+
+        foreach (var (topic, count) in counts)
+            activity.SetTag($"outbox.message_count.{topic}", count);
     }
 
     private async Task<List<OutboxMessage>> ReadBatchAsync(CancellationToken cancellationToken)
