@@ -1492,7 +1492,7 @@ Before every repeat the matrix clears Redis database 1, and after the load it wa
 
 ## What follows from this
 
-- **Run 3 with the antifraud service cannot be measured on this laptop.** The platform is short of processor even without the antifraud service; the check adds about a core for the service itself plus the port forwarding, and the machine goes into breaker oscillations. This is the same limit as in item 9 for the stand in the cluster.
+- **Run 3 with the antifraud service cannot be measured on this laptop.** The platform is short of processor even without the antifraud service; the check adds about a core for the service itself plus the port forwarding, and the machine goes into breaker oscillations. This is the same limit as in item 9 for the k3d cluster.
 - **The breaker or the limit on concurrent checks must not be tuned to the laptop:** that would hide the overload, not measure it.
 - **The matrix code with `--antifraud` stays** for a measurement on a machine where the platform has a reserve: the flags `--antifraud`, `--antifraud-workers`, `--antifraud-velocity`, the payment totals after recovery, the cancellations of the others and of the hot merchant.
 
@@ -2574,7 +2574,7 @@ All runs:
 
 The batches were large without the pause too, and there is almost no point in making them larger.
 
-**Docker became 0.19 ms per payment cheaper.** The check in the cloud saved as much, but there it was half of Kafka's processor time, while on the laptop it is a tenth of Docker's. Matrix does not see where the rest goes: Kafka, Redis, the dashboard and the virtual machine itself are one process for it.
+**Docker CPU time per payment fell by 0.19 ms.** The check in the cloud saved as much, but there it was half of Kafka's processor time, while on the laptop it is a tenth of Docker's. Matrix does not see where the rest goes: Kafka, Redis, the dashboard and the virtual machine itself are one process for it.
 
 ## The 1500 step
 
@@ -2646,7 +2646,7 @@ Run 6 of the matrix: 1500 payments per second, 90% to one merchant. The limiter 
 | The whole test setup, ms of processor time per payment | 8.18 | 5.44 |
 | `/invariants` | ok | ok |
 
-Every payment used to wait for the commit of its offset as well. Now there is one commit for all partitions, once every 50 ms: hence both the speed and a cheaper Docker, where Kafka runs. The hot partition still falls behind: 784 per second is less than the 1337 coming in. The batches of one payment are deliberate here; with ordinary ones there is no lag.
+Every payment used to wait for the commit of its offset as well. Now there is one commit for all partitions, once every 50 ms: hence both the speed and the lower CPU time of Docker, where Kafka runs. The hot partition still falls behind: 784 per second is less than the 1337 coming in. The batches of one payment are deliberate here; with ordinary ones there is no lag.
 
 ### Ordinary load
 
@@ -2657,7 +2657,7 @@ Medians of the valid runs, before → after:
 | 1250 | 5.69 → 5.51 | 1.57 → 1.68 | 1.86 → 1.61 | 89 / 124 → 91 / 132 | 152 → 80 | 300 → 143 | 61 → 35 |
 | 1500 | 4.73 → 4.63 | 1.27 → 1.38 | 1.48 → 1.26 | 95 / 152 → 96 / 168 | 175 → 92 | 346 → 162 | 80 → 51 |
 
-PostgreSQL became 0.11 ms per payment more expensive: the partitions no longer wait for each other, so the batches are smaller, and there are 2.5 times more commits in the journal database. Docker became cheaper by more, 0.22–0.25 ms. The cause was not investigated further.
+PostgreSQL CPU time per payment rose by 0.11 ms: the partitions no longer wait for each other, so the batches are smaller, and there are 2.5 times more commits in the journal database. Docker CPU time per payment fell by more, 0.22–0.25 ms. The cause was not investigated further.
 
 All runs of the new code:
 

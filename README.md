@@ -4,7 +4,7 @@
 
 [![Backend CI](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/zr-roman/Highload/actions/workflows/backend-ci.yml)
 
-A high-load payments platform built from microservices: idempotent payment intake, a bank emulator, an antifraud service, a double-entry journal in the Ledger, and payment history. The architecture is based on measurements on PostgreSQL ([five experiments](docs/postgres-experiments.md)) and was load-tested on a single laptop, both locally and in a k3d Kubernetes cluster ([report](docs/load-testing.md)).
+A high-load payments platform built from microservices: idempotent payment intake, a bank emulator, an antifraud service, a double-entry journal in the Ledger, and payment history. The architecture is informed by [five PostgreSQL performance experiments](docs/postgres-experiments.md) and was load-tested on a single laptop, both locally and in a k3d Kubernetes cluster ([report](docs/load-testing.md)).
 
 ## Architecture
 

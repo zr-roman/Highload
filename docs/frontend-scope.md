@@ -51,7 +51,7 @@ The "Диагностика Ledger" (Ledger diagnostics) link opens the `/diagno
 - Display amounts in roubles with two decimal places; store and pass internal values in kopecks.
 - Set the addresses of the Payments API and the Ledger through the environment configuration. Do not hard-code them in components.
 - For local development, allow only the address of the frontend dev server in CORS. In Kubernetes, serve the UI through the common entry address and route API requests to the corresponding services.
-- The UI is intended only for a private learning stand as long as the API does not check the user's identity and permissions.
+- The UI is intended only for a private test environment as long as the API does not check the user's identity and permissions.
 
 ## Not included in the first version
 

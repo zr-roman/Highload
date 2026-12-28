@@ -81,7 +81,7 @@ flowchart LR
 
    **Changes after the review on 25 Dec 2026.** They did not slow intake noticeably: the difference from the night series is 1–2%, within the spread ([the task 4 series](load-testing.md#stage-7-the-experiment-with-synchronous_commit-for-authorized)).
    - If the writer crashed, the waiting requests get an error at once. Previously they hung until the service finished stopping, 30 s.
-   - A lost response to a single insert after a rejected batch is no longer an error: the retry and the recognition of one's own row are now the same for all inserts (`PaymentInserter`).
+   - A lost response to a single insert after a rejected batch is no longer an error: retrying and recognizing a row written by the first attempt now work the same way for all inserts (`PaymentInserter`).
    - On Windows, stopping does not wait for the end of the window, and without a window the system timer is not created.
    - The order of rows in a batch is set by an `ORDER BY` in the query itself: PostgreSQL does not promise the order of `unnest`.
    - A request canceled before it was queued never enters the queue.
