@@ -57,6 +57,15 @@ function BankStatus([int]$port, [string]$paymentId) {
     } catch { throw "Эмулятор банка недоступен: $($_.Exception.Message)" }
 }
 
+function BankDecision([int]$port, [string]$paymentId) {
+    try {
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$port/v1/authorizations/$paymentId" -SkipHttpErrorCheck -TimeoutSec 10
+    } catch { throw "Эмулятор банка недоступен: $($_.Exception.Message)" }
+    if ($response.StatusCode -eq 404) { throw 'Банк не знает платёж после отмены. Эмулятор хранит решения в памяти: проверьте, не перезапускался ли его под.' }
+    if ($response.StatusCode -ne 200) { throw "Банк ответил HTTP $($response.StatusCode) на запрос решения." }
+    return ($response.Content | ConvertFrom-Json).status
+}
+
 try {
     Note "Учение восстановления. ID: $id."
     if ((Kube @('config', 'current-context')) -ne 'k3d-highload') { throw 'Нужен контекст k3d-highload.' }
@@ -97,6 +106,20 @@ try {
     $changed = $true
     Kube @('-n', 'highload', 'set', 'env', 'deployment/payments-api', 'ASPNETCORE_ENVIRONMENT=RecoveryDrill', "Recovery__DrillPaymentId=$id") | Out-Null
     Kube @('-n', 'highload', 'rollout', 'status', 'deployment/payments-api', '--timeout=240s') | Out-Null
+
+    # The rollout is done when the new pods are ready, while an old one is still shutting down. It has no simulated failure
+    # and would recover the payment as an ordinary one, so the payment is created only after the last old pod is gone.
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+        $pods = (Kube @('-n', 'highload', 'get', 'pods', '-l', 'app.kubernetes.io/name=payments-api', '-o', 'json')) | ConvertFrom-Json
+        $old = @($pods.items | Where-Object {
+            $_.status.phase -notin @('Succeeded', 'Failed') -and
+            @($_.spec.containers.env | Where-Object { $_.name -eq 'Recovery__DrillPaymentId' -and $_.value -eq $id }).Count -eq 0
+        })
+        if ($old.Count -eq 0) { break }
+        Start-Sleep -Seconds 1
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($old.Count -gt 0) { throw "Старые поды Payments API не остановились: $($old.metadata.name -join ', ')." }
 
     # Synthetic created payment: never sent to the bank. Its 404 makes recovery void it after the drill (timeout reversal).
     $sql = "WITH p AS (INSERT INTO payments (id, merchant_id, idempotency_key, request_hash, amount, currency, status, created_at) VALUES ('$id', 889945673, '$id', 'recovery-drill', 10000, 'RUB', 'created', now() - interval '2 minutes') RETURNING id, created_at) INSERT INTO pending_payments (id, created_at) SELECT id, created_at FROM p;"
@@ -145,6 +168,18 @@ try {
         Start-Sleep -Seconds 5
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($status -ne 'voided') { throw "Ожидался статус voided, получен $status." }
+    # The status is written before the void is sent. Until the bank answers, the row in pending_payments is the debt to it.
+    $deadline = [DateTime]::UtcNow.AddMinutes(3)
+    do {
+        $debt = Sql "SELECT recovery_attempts || '|' || manual_review || '|' || bank_void_owed FROM pending_payments WHERE id='$id'"
+        if (-not $debt) { break }
+        Start-Sleep -Seconds 5
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($debt) { throw "Платёж voided, но не ушёл из pending_payments: отмена в банке не подтверждена (recovery_attempts|manual_review|bank_void_owed = $debt)." }
+    # The row also goes away when the bank had declined the payment, so the bank is asked for its own decision.
+    $decision = BankDecision $bankPort $id
+    if ($decision -ne 'voided') { throw "Ожидалось решение банка voided, получено $decision." }
+    Note 'Отмена дошла до банка: запись ушла из pending_payments, решение банка — voided.'
     $ledger = Sql "SELECT (SELECT count(*) FROM postings WHERE payment_id='$id') || '|' || (SELECT count(*) FROM processed_payments WHERE payment_id='$id')" 'ledger'
     if ($ledger -ne '0|0') { throw "Для отменённого платежа обнаружены записи Ledger: $ledger." }
     Note 'На момент проверки проводок и отметки обработки Ledger для платежа нет.'
