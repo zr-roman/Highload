@@ -151,6 +151,18 @@ Two parts, both through the Barman Cloud plugin ([backups.yaml](../deploy/k8s/ba
 
 Recovery goes into a **new** cluster next to the old one, not over it: first check what came back, then move the data or switch the services.
 
+### A backup after the cluster starts
+
+The laptop is usually off at 03:00 UTC, when the daily base backup is scheduled. CloudNativePG starts the missed backup as soon as the cluster is up. All six backups that failed between 24 November and 28 December 2026 had started this way, off schedule; the last one 18 seconds after the node `agent-0` came up. The backup of 21 December started on time, on a running cluster, and succeeded, and so did a manual one on 28 December. The likely cause of the failures is that PostgreSQL or the store was not ready yet. This is a conclusion from the start times: the logs of those failures are gone. Nothing repeated the backup on the same day, and by 28 December the last successful one was more than a week old.
+
+The script [deploy/backup-after-start.ps1](../deploy/backup-after-start.ps1) is run after `k3d cluster start highload`. If the last successful backup is less than a day old, it does nothing. Otherwise it waits until the cluster is ready and takes a backup.
+
+- **It checks readiness by asking the instances, not only by reading statuses.** Right after a start Kubernetes still shows the statuses saved before the stop, and there everything is healthy. So the script goes into each PostgreSQL instance and checks that the database answers and that the port of the store opens from the pod.
+- **Three successful checks in a row are needed**, 10 seconds apart: components restart several times during a start.
+- **If the scheduled backup is already running, the script waits for it.** If it succeeds, no other is needed; if it fails, the script takes its own.
+
+The script has to be run by hand: if it is forgotten, only the `PostgresBackupTooOld` alert reminds of it, when the last backup is older than 26 hours. And it does not check that the backup can be restored: the drill below does that.
+
 ### The drill: deleting all payments
 
 The script [load/backup-drill.ps1](../load/backup-drill.ps1), without load, so that the counters can be compared exactly. The base backup had been taken about twelve minutes before the drill, so there was little WAL to replay.
@@ -320,6 +332,9 @@ The number of payments in the database must be at least the number of successful
 Backups and the drill:
 
 ```powershell
+# After the cluster starts: a backup if the last one is older than a day; -MaxAgeHours 0 takes one anyway
+.\deploy\backup-after-start.ps1
+
 # The WAL archive and the last backup
 kubectl -n highload get cluster pg -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}'
 kubectl -n highload get backups

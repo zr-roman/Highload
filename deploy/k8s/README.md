@@ -51,7 +51,7 @@ The payment list from PostgreSQL is available at `http://localhost:8080/merchant
    ```
    The file lives in the node's container: `k3d cluster delete` erases it.
 
-   After a laptop reboot or a Docker Desktop restart the cluster does not start by itself: `k3d cluster start highload`.
+   After a laptop reboot or a Docker Desktop restart the cluster does not start by itself: `k3d cluster start highload`. After the start run `.\deploy\backup-after-start.ps1`: it backs up PostgreSQL if the last backup is older than a day ([why](../../docs/postgres-failover.md#a-backup-after-the-cluster-starts)).
 2. **The service images** do not need to be built. CI builds them and publishes them to `ghcr.io/zr-roman/<service>:<commit>`, and writes the tags into `kustomization.yaml` (the `images:` block). The cluster pulls the images itself: they are public. The nodes also pull the images of Kafka (the Strimzi operator), Redis and the dashboard themselves.
 
    Without CI or without internet access there is `deploy/release.ps1`: it builds the image on the laptop under the same name, loads it into the nodes (`k3d image import`, `imagePullPolicy: IfNotPresent`, so the cluster will not go to the registry for it), commits the tag and pushes the commit. Without internet access add `-NoPush` ([rolling out a new version](#rolling-out-a-new-version)).
