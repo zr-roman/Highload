@@ -256,8 +256,7 @@ public sealed class HistoryConsumer(
 
             _retryAt = Stopwatch.GetTimestamp() + (long)(settings.RetryDelayMs / 1000.0 * Stopwatch.Frequency);
 
-            HistoryConsumerLog.WriteFailed(logger, e,
-                documents.Count, settings.RetryDelayMs);
+            HistoryConsumerLog.WriteFailed(logger, e, documents.Count, settings.RetryDelayMs);
         }
     }
 

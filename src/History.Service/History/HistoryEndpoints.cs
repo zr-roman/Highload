@@ -34,8 +34,7 @@ public static partial class HistoryEndpoints
             cancellationToken.ThrowIfCancellationRequested();
             metrics.ReadCompleted(Stopwatch.GetElapsedTime(started), null);
             LogReadFailure(logger, ex);
-            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
-                title: "Payment history is temporarily unavailable.");
+            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Payment history is temporarily unavailable.");
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
