@@ -168,12 +168,21 @@ func Store(ctx context.Context, databaseURL, topic string, raw []byte) error {
 }
 
 func processBatch(ctx context.Context, records []*kgo.Record, store func(context.Context, []entry) error, commit func(context.Context, ...*kgo.Record) error) error {
+	entries, err := prepareBatch(records)
+	if err != nil {
+		return err
+	}
+	return storeAndCommit(ctx, records, entries, store, commit)
+}
+
+// prepareBatch runs once per batch, outside the retries, so an invalid event is logged and counted once.
+func prepareBatch(records []*kgo.Record) ([]entry, error) {
 	entries := make([]entry, 0, len(records))
 	for _, record := range records {
 		e, err := prepare(record.Topic, record.Value)
 		if err != nil {
 			if !errors.Is(err, ErrInvalidEvent) {
-				return fmt.Errorf("prepare %s partition %d offset %d: %w", record.Topic, record.Partition, record.Offset, err)
+				return nil, fmt.Errorf("prepare %s partition %d offset %d: %w", record.Topic, record.Partition, record.Offset, err)
 			}
 			slog.Warn("skipping invalid payment event", "topic", record.Topic, "partition", record.Partition, "offset", record.Offset, "reason", err.Error())
 			metrics.Default.InvalidEvent()
@@ -181,6 +190,10 @@ func processBatch(ctx context.Context, records []*kgo.Record, store func(context
 		}
 		entries = append(entries, e)
 	}
+	return entries, nil
+}
+
+func storeAndCommit(ctx context.Context, records []*kgo.Record, entries []entry, store func(context.Context, []entry) error, commit func(context.Context, ...*kgo.Record) error) error {
 	if err := store(ctx, entries); err != nil {
 		return fmt.Errorf("store batch: %w", err)
 	}
@@ -234,14 +247,18 @@ func RunWithHeartbeat(ctx context.Context, client *kgo.Client, databaseURL strin
 			client.AllowRebalance()
 			break
 		}
-		if errs := fetches.Errors(); len(errs) > 0 {
-			for _, fetchErr := range errs {
-				if pollTimedOut && errors.Is(fetchErr.Err, context.DeadlineExceeded) {
-					continue
-				}
-				client.AllowRebalance()
-				return fmt.Errorf("kafka fetch: %w", fetchErr.Err)
+		for _, fetchErr := range fetches.Errors() {
+			if pollTimedOut && errors.Is(fetchErr.Err, context.DeadlineExceeded) {
+				continue
 			}
+			if continuableFetchError(fetchErr.Err) {
+				// Records from other partitions in the same fetch are still processed below: franz-go has
+				// already moved past them and would not return them again.
+				slog.Warn("kafka fetch failed, continuing", "topic", fetchErr.Topic, "partition", fetchErr.Partition, "error", fetchErr.Err)
+				continue
+			}
+			client.AllowRebalance()
+			return fmt.Errorf("kafka fetch: %w", fetchErr.Err)
 		}
 		iter := fetches.RecordIter()
 		if iter.Done() {
@@ -252,7 +269,12 @@ func RunWithHeartbeat(ctx context.Context, client *kgo.Client, databaseURL strin
 		for !iter.Done() {
 			records = append(records, iter.Next())
 		}
-		err := processBatch(ctx, records, func(ctx context.Context, entries []entry) error { return storeBatch(ctx, pool, entries) }, client.CommitRecords)
+		entries, err := prepareBatch(records)
+		if err == nil {
+			err = retryBatch(ctx, batchRetryLimit, sleepContext, func(ctx context.Context) error {
+				return storeAndCommit(ctx, records, entries, func(ctx context.Context, entries []entry) error { return storeBatch(ctx, pool, entries) }, client.CommitRecords)
+			})
+		}
 		if err != nil {
 			client.AllowRebalance()
 			if ctx.Err() != nil {
