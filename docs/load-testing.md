@@ -4,6 +4,8 @@
 
 How many payments per second stage 1 sustains on a laptop, where its knee is, what limits it, and whether the money adds up under overload. The path of a payment: k6 → Payments.Api → the payments database (the payment and an outbox row) → OutboxRelay → Kafka → Ledger.Service → the ledger database.
 
+The reports of the later stages follow in order. The current result is 2000 payments per second: [the final series of stage 7](#stage-7-the-final-series).
+
 ## In short
 
 - **Payment intake sustains 1500 per second with p99 = 48 ms.** The knee is between 1500 and 2000: at 2000 p99 grows sixfold, to 290 ms, and k6 can no longer send 2.3% of the payments in time. The ceiling is about 1850–2100 payments per second, when the laptop's processor is 94% busy.
@@ -2487,7 +2489,7 @@ There is one writer for each transition per instance. If its database connection
 
 - The series went one after the other, not interleaved.
 - Kafka and Redis inside Docker cannot be separated, and Matrix does not measure the relay batch. So the cause of Docker's growth is an assumption, not a measurement.
-- The new knee was not found: 1250 is the top step of these series. The final series (task 9) looks for it.
+- The new knee was not found: 1250 is the top step of these series. The [final series](#stage-7-the-final-series) went up to 2000 and did not find it either.
 - In the cluster the setting will be turned on with the next release: it is taken from the same `appsettings.json`. It was not measured there.
 
 ## How to reproduce
@@ -2593,7 +2595,7 @@ In the stage 3 matrix the same step never passed: p99 was 369–387 ms.
 
 - The series went one after the other, not interleaved.
 - The number of relay passes is calculated from the length of the outbox, measured once a second. The metric `payments.outbox.batch.size` records the exact number, but it is only in the dashboard.
-- The new knee was not found: 1500 is the top step of these series. The final series (task 9) looks for it.
+- The new knee was not found: 1500 is the top step of these series. The [final series](#stage-7-the-final-series) went up to 2000 and did not find it either.
 
 ## How to reproduce
 
@@ -2856,7 +2858,7 @@ They cover a revocation, a service shutdown, canceling a stuck command and losin
 
 The trace of a payment used to end with its outbox row. Now it goes through the relay and Kafka to the journal batch ([how to read it](observability.md#the-trace-of-a-payment-through-kafka), [the decision](decisions.md)).
 
-Checked on 28 Dec 2026 only in the cloud: 4 cores, Linux, PostgreSQL 16, Kafka 4.3.2, one instance each of Payments.Api and the Ledger in Release, in-process stubs as the bank and the antifraud service, k6 on the same machine. **These are preliminary numbers**: the scripts were written for the cloud machine and are not in the repository. "Before" and "after" are the same code with `PaymentStore:TraceEvents` set to `false` and `true`. Task 9 runs the series on the laptop.
+Checked on 28 Dec 2026 in the cloud: 4 cores, Linux, PostgreSQL 16, Kafka 4.3.2, one instance each of Payments.Api and the Ledger in Release, in-process stubs as the bank and the antifraud service, k6 on the same machine. **These are preliminary numbers**: the scripts were written for the cloud machine and are not in the repository. "Before" and "after" are the same code with `PaymentStore:TraceEvents` set to `false` and `true`. The [final series](#the-cost-of-the-trace-through-kafka) measured the cost on the laptop.
 
 **The cost with 1% sampling.** 500 payments per second, three alternating pairs of 30 s after a warm-up. The table has medians, with the range in brackets:
 
@@ -2885,4 +2887,153 @@ The cost on the laptop is measured by two series, with the trace through Kafka a
 ```powershell
 dotnet run --project load\Matrix -c Release -- --fresh --rates 1250 --repeats 3 --kafka-trace off
 dotnet run --project load\Matrix -c Release -- --fresh --rates 1250 --repeats 3 --kafka-trace on
+```
+
+# Stage 7: the final series
+
+What the code sustains after all the changes of stage 7 ([plan](stage-7.md), task 9): the same rates and outcomes as in the [baseline](#stage-7-the-baseline-before-the-changes) of 23 Dec 2026, the cost of the trace through Kafka, and the hot partition. Measured on 29–30 Dec 2026, commit `064dd27`.
+
+## In short
+
+- **The test setup sustains 2000 payments per second; the baseline was 750.** All seven rates, from 500 to 2000, met the thresholds in 3 runs out of 3. At 2000 the median p99 is 230 ms, and k6 could not send 0.42% of the payments in time.
+- **The knee was not found, but there is little headroom at 2000.** It is the top rate of the series. p95 there is 168–190 ms against a threshold of 200, and the laptop's processor is 99% busy.
+- **A payment takes less CPU time.** At 750 per second PostgreSQL spends 2.75 ms on it instead of 3.87 and Payments.Api 1.65 instead of 1.78, with 1.26 commits instead of 6.10.
+- **The journal keeps up at 2000 too:** a payment reaches it in 113 ms (median), and after the load the journal catches up within a second.
+- **The cost of the trace through Kafka is not visible:** 5.76 ms of CPU time per payment with it and 5.75 without.
+- **One exception:** if the antifraud check rejects every single payment, 1000 per second meets the thresholds in only one run out of three. In the baseline none did.
+
+## Test setup and method
+
+The same laptop and the same method as in the baseline: three runs of 120 s, 30 s of background before each, a warm-up of 60 s, `--fresh`; the limiter is on, `FakeAntifraud` allows everything, the bank emulator has its default settings. k3d and `payments-mongo` are stopped, `synchronous_commit` is on, trace sampling is 1%.
+
+| Series | Time | What |
+|---|---|---|
+| `matrix-20261229-212549` | 29 Dec, 21:26–21:46 | 500 and 750 |
+| `matrix-20261229-214645` | 29 Dec, 21:46–22:37 | 1000–2000 |
+| `matrix-20261230-003740` | 30 Dec, 00:37–00:48 | 1250, the trace through Kafka off |
+| `matrix-20261230-004843` | 30 Dec, 00:48–00:59 | 1250, the trace through Kafka on |
+| `matrix-20261230-005936` | 30 Dec, 00:59–01:05 | the hot partition |
+| `matrix-20261230-010525` | 30 Dec, 01:05–01:49 | outcomes at 1000 |
+
+All 40 runs are valid: unrelated processes took 0.18–0.50 of a logical processor against a limit of 0.7. `/invariants` is ok in all of them.
+
+## Steps
+
+Medians of three runs, baseline → final.
+
+| Rate | Reached a final status, /s | Not sent | Response p50, ms | p95, ms | p99, ms | Thresholds |
+|---|---:|---:|---:|---:|---:|---|
+| 500 | 500 → 500 | 0 → 0% | 72 → 77 | 84 → 90 | 91 → 98 | 3 of 3 → 3 of 3 |
+| 750 | 750 → 750 | 0 → 0% | 83 → 82 | 107 → 98 | 127 → 110 | 3 of 3 → 3 of 3 |
+| 1000 | 988 → 1000 | 1.2 → 0.02% | 269 → 89 | 509 → 109 | 552 → 123 | 0 of 3 → 3 of 3 |
+| 1250 | 1042 → 1250 | 17 → 0.01% | 478 → 95 | 541 → 124 | 580 → 151 | 0 of 3 → 3 of 3 |
+| 1500 | 1084 → 1499 | 28 → 0.05% | 462 → 101 | 531 → 134 | 576 → 158 | 0 of 3 → 3 of 3 |
+| 1750 | 1051 → 1745 | 40 → 0.23% | 478 → 108 | 545 → 156 | 576 → 219 | 0 of 3 → 3 of 3 |
+| **2000** | **1102 → 1990** | **45 → 0.42%** | **456 → 117** | **525 → 178** | **562 → 230** | **0 of 3 → 3 of 3** |
+
+CPU time per payment, baseline → final. Matrix did not yet compute the total for the baseline.
+
+| Rate | PostgreSQL, ms | Payments.Api, ms | Ledger, ms | Total, ms | Commits | Payments per `INSERT` |
+|---|---:|---:|---:|---:|---:|---:|
+| 500 | 4.32 → 3.85 | 2.40 → 2.17 | 0.28 → 0.32 | 11.72 | 6.27 → 1.92 | 2.1 |
+| 750 | 3.87 → 2.75 | 1.78 → 1.65 | 0.14 → 0.19 | 8.92 | 6.10 → 1.26 | 3.3 |
+| 1000 | 3.47 → 2.00 | 1.45 → 1.30 | 0.06 → 0.14 | 7.06 | 5.99 → 0.84 | 5.4 |
+| 1250 | 3.37 → 1.54 | 1.35 → 1.10 | 0.05 → 0.11 | 5.62 | 5.97 → 0.60 | 8.1 |
+| 1500 | 3.33 → 1.27 | 1.37 → 0.97 | 0.05 → 0.08 | 4.80 | 5.97 → 0.46 | 10.8 |
+| 1750 | 3.35 → 1.09 | 1.35 → 0.85 | 0.04 → 0.07 | 4.14 | 5.97 → 0.36 | 14.6 |
+| 2000 | 3.30 → 0.93 | 1.34 → 0.78 | 0.04 → 0.05 | 3.63 | 5.97 → 0.29 | 19.7 |
+
+- **The higher the rate, the less CPU time a payment takes:** batches grow by themselves while the previous one is being written. At 2000 one `INSERT` carries 20 payments on average.
+- **Only 500 and 750 give a fair comparison of CPU time.** From 1000 on the baseline was already past the knee: about 1100 payments per second reached the service, whatever the requested rate.
+- **At low load the cost of the stage shows.** At 500 per second p50 grew by 5 ms and p99 by 7: a payment waits for the batch window while the batches are still small.
+- **The Ledger takes more CPU time,** 0.04–0.08 ms more per payment at rates up to 1000 per second: each partition has its own writer, and the batches are smaller.
+
+The journal in the final series, medians of the runs. Lag is the average sum over the eight partitions, with the range over three runs:
+
+| Rate | Journal delay p50 / p99, ms | Lag, first half | Lag, second half | Caught up in, s |
+|---|---:|---:|---:|---:|
+| 1250 | 84 / 152 | 97–106 | 101–106 | ≤ 1 |
+| 1500 | 92 / 174 | 120–131 | 126–142 | ≤ 1 |
+| 1750 | 100 / 197 | 144–175 | 157–170 | ≤ 1 |
+| 2000 | 113 / 232 | 174–217 | 191–197 | ≤ 1 |
+
+These are messages in transit: at 2000 per second two hundred of them pass in 0.1 s. Within the second half the slope is between −48 and +34 messages per minute, in both directions, so there is no growth.
+
+## Outcomes
+
+1000 per second, all payments with one outcome, baseline → final:
+
+| Outcome | Not sent | p50 / p95 / p99, ms | PostgreSQL, ms | Payments.Api, ms | Commits | Thresholds |
+|---|---:|---:|---:|---:|---:|---|
+| mix | 0.81 → 0% | 239 / 436 / 497 → 89 / 109 / 123 | 3.43 → 2.07 | 1.43 → 1.31 | 6.00 → 0.83 | 0 of 3 → 3 of 3 |
+| `captured` | 0.63 → 0% | 219 / 378 / 434 → 89 / 109 / 123 | 3.47 → 2.01 | 1.43 → 1.30 | 6.04 → 0.83 | 0 of 3 → 3 of 3 |
+| `declined` | 0 → 0% | 76 / 96 / 112 → 78 / 96 / 111 | 2.67 → 2.04 | 1.50 → 1.41 | 4.12 → 1.27 | 3 of 3 → 3 of 3 |
+| `voided` | 2.9 → 0.1% | 448 / 543 / 579 → 161 / 210 / 245 | 3.23 → 2.24 | 1.72 → 1.60 | 6.03 → 1.47 | 0 of 3 → 1 of 3 |
+
+- **`voided` missed the thresholds in two runs:** p95 was 222 and 210 ms against a threshold of 200, and 199.4 in the third. Each such payment makes one more call to the bank, the void, and the transitions to `declined` and `voided` are written one at a time, without batches. Which of the two matters more was not measured. The usual mix has no such payments: the antifraud stub allows everything.
+- The CPU time of the mix, added up from the outcomes by their shares, matches the measured one: 2.01 against 2.07 ms for PostgreSQL, 1.30 and 1.31 for Payments.Api, 0.84 and 0.83 commits.
+
+**The money adds up.** In the second and third `captured` runs k6 sent 120,013 and 119,997 payments, and the journal grew by exactly 120,013 and 119,997. The `declined` and `voided` runs added none. After the outcomes series the two databases were reconciled in full, warm-ups included: 824,797 payments in `captured` and exactly 824,797 in the journal, plus 421,812 `declined` and 427,981 `voided`. None were left in `created` or `authorized`.
+
+## The cost of the trace through Kafka
+
+1250 per second, 1% sampling, first three runs without the trace, then three with it. Medians, with the range in brackets:
+
+| | Off | On |
+|---|---:|---:|
+| Total CPU time per payment, ms | 5.75 (5.70–5.76) | 5.76 (5.74–5.76) |
+| PostgreSQL, ms per payment | 1.61 (1.58–1.61) | 1.64 (1.62–1.64) |
+| Response p50 / p99, ms | 94.8 / 141 | 94.1 / 137 |
+| Journal delay p50 / p99, ms | 83 / 141 | 83 / 149 |
+
+The total differs by 0.01 ms, thirty times less than the limit. PostgreSQL took 0.03 ms more, but the series ran one after the other and did not alternate, so this cannot be attributed to the trace. The trace stays on.
+
+## The hot partition
+
+Run 6 with `--ledger-batch 1`, one run of 60 s, as in [task 6](#stage-7-parallel-ledger-writers). It was repeated because task 7 changed the writers.
+
+| | 26 Dec 2026 | 30 Dec 2026 |
+|---|---:|---:|
+| Lag of the other partitions, max. | 7 | 5 |
+| Writes to the hot partition, peak, /s | 784 | 782 |
+| The journal caught up in, s | 82 | 88 |
+| p99 for the other merchants, ms | 132 | 122 |
+| Total CPU time per payment, ms | 5.44 | 6.12 |
+
+The other partitions still do not wait. A payment took 0.68 ms more in total, almost all of it in Docker, where Kafka runs (1.36 instead of 0.71). Under the usual load Docker also took more, by 0.31 ms at 1250 and 0.34 at 1500, but the total grew only by 0.11 and 0.17. The cause was not investigated.
+
+## Conditions recorded before the series
+
+| What | Condition | Result | Met |
+|---|---|---|---|
+| 1000 and 1250 | 3 runs of 3, all valid at 1250 | 3 of 3, all valid | yes |
+| 1500 (desired) | 3 of 3 | 3 of 3, and also 1750 and 2000 | yes |
+| p99 at 750 | at most 152 ms | 110 | yes |
+| CPU time per payment | PostgreSQL, Payments.Api and commits below the baseline | below it at every rate | yes |
+| The trace through Kafka | at most 0.3 ms more per payment | 0.01 | yes |
+| Hot partition: lag of the others | at most 100 | 5 | yes |
+| `/invariants` | ok in every run | ok in 40 of 40 | yes |
+
+## Limitations
+
+- The knee of the current code was not found: 2000 is the top rate. The generator runs on the same machine and itself takes 0.58 ms of CPU time per payment.
+- The antifraud service is a stub inside Payments.Api. These numbers have not been checked with the real service ([backlog, item 13](backlog.md#13-load-criteria-and-antifraud-diagnostics)).
+- Each run is two minutes long. How the setup behaves at 2000 per second for hours was not checked.
+- The pair for the trace ran one after the other, without alternating.
+
+## How to reproduce
+
+Close the browser, messengers, Task Manager and the Claude app. The PostgreSQL disk had 20–22 GB free before the series.
+
+```powershell
+k3d cluster stop highload
+docker compose up -d
+docker stop payments-mongo
+dotnet run --project load\Matrix -c Release -- --fresh --rates 500,750 --repeats 3
+dotnet run --project load\Matrix -c Release -- --fresh --rates 1000,1250,1500,1750,2000 --repeats 3
+dotnet run --project load\Matrix -c Release -- --fresh --rates 1250 --repeats 3 --kafka-trace off
+dotnet run --project load\Matrix -c Release -- --fresh --rates 1250 --repeats 3 --kafka-trace on
+dotnet run --project load\Matrix -c Release -- --fresh --runs 6 --repeats 1 --duration 60 --ledger-batch 1
+dotnet run --project load\Matrix -c Release -- --fresh --rates 1000 --outcomes mix,captured,declined,voided --repeats 3
+docker start payments-mongo
 ```
