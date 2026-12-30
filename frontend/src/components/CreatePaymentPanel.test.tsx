@@ -16,6 +16,16 @@ function submit(merchantId = "42", amount = "1250,50") {
   fireEvent.click(screen.getByRole("button", { name: "Создать платёж" }));
 }
 
+/** Submits and waits until the form takes the next submit: a click on the disabled button would be lost. */
+async function submitAndSettle(merchantId?: string, amount?: string) {
+  const sent = vi.mocked(createPayment).mock.calls.length;
+  submit(merchantId, amount);
+  await vi.waitFor(() => {
+    expect(createPayment).toHaveBeenCalledTimes(sent + 1);
+    expect(screen.getByRole("button", { name: "Создать платёж" })).toBeEnabled();
+  });
+}
+
 const keysSent = () => vi.mocked(createPayment).mock.calls.map((call) => call[1]);
 
 describe("creating a payment", () => {
@@ -111,6 +121,45 @@ describe("creating a payment", () => {
 
     await screen.findByTestId("payment-card");
     expect(keysSent()[1]).toBe(keysSent()[0]);
+  });
+
+  it.each([429, 409, 404, 503])("keeps the key through timeout, %i and retry", async (status) => {
+    vi.mocked(createPayment)
+      .mockRejectedValueOnce(new Error("API не ответил за 15 с."))
+      .mockRejectedValueOnce(new ApiError("Rejected", status))
+      .mockResolvedValueOnce(payment);
+    render(<CreatePaymentPanel />);
+    await submitAndSettle();
+    await submitAndSettle();
+    await submitAndSettle();
+
+    const [lost, rejected, retried] = keysSent();
+    expect(rejected).toBe(lost);
+    expect(retried).toBe(lost);
+  });
+
+  it("keeps the key of A while B is paid: A, B, A", async () => {
+    vi.mocked(createPayment)
+      .mockRejectedValueOnce(new Error("Сеть недоступна"))
+      .mockResolvedValueOnce(payment)
+      .mockResolvedValueOnce(payment);
+    render(<CreatePaymentPanel />);
+    await submitAndSettle("42", "10");
+    await submitAndSettle("42", "20");
+    await submitAndSettle("42", "10");
+
+    const [a, b, aAgain] = keysSent();
+    expect(b).not.toBe(a);
+    expect(aAgain).toBe(a);
+  });
+
+  it("takes a new key after a 422: the old one belongs to another payment", async () => {
+    vi.mocked(createPayment).mockRejectedValueOnce(new ApiError("Reused", 422)).mockResolvedValueOnce(payment);
+    render(<CreatePaymentPanel />);
+    await submitAndSettle();
+    await submitAndSettle();
+
+    expect(keysSent()[1]).not.toBe(keysSent()[0]);
   });
 
   it("takes a new key once the outcome is known", async () => {

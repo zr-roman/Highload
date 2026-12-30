@@ -11,6 +11,16 @@ import { PaymentCard } from "./PaymentCard";
 const POLL_INTERVAL_MS = 1_000;
 const POLL_DEADLINE_MS = 30_000;
 
+/**
+ * The only errors that end an attempt. 400: the request itself is wrong, no attempt with it can have created a payment.
+ * 422: the key belongs to another payment, sending it again cannot succeed. Any other error leaves the outcome unknown,
+ * a 4xx too: a 429 comes from the rate limiter, before Payments API looks for the payment of an earlier attempt whose
+ * response was lost, and a proxy on the way can answer 404 or 408. Keeping a key nobody used costs nothing.
+ */
+function endsAttempt(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 400 || error.status === 422);
+}
+
 export function CreatePaymentPanel() {
   const headingId = useId();
   const amountId = useId();
@@ -61,7 +71,8 @@ export function CreatePaymentPanel() {
     }
 
     // The same payment sent again — after a lost response, even after F5 — goes with the same key.
-    const key = idempotencyKeyFor(`${parsedMerchantId}:${amountInKopecks}:RUB`);
+    const fingerprint = `${parsedMerchantId}:${amountInKopecks}:RUB`;
+    const key = idempotencyKeyFor(fingerprint);
 
     active.current?.abort();
     const controller = new AbortController();
@@ -74,7 +85,7 @@ export function CreatePaymentPanel() {
         key,
         controller.signal,
       );
-      settleIdempotencyKey();
+      settleIdempotencyKey(fingerprint);
       setPayment(created);
 
       if (isPending(created.status)) {
@@ -84,9 +95,7 @@ export function CreatePaymentPanel() {
         setMessage("Ответ получен от Payments API.");
       }
     } catch (createError) {
-      // A 4xx rejects the request itself: nothing was created, and the next try is a new payment. A 5xx, a timeout
-      // or a network error is ambiguous: the key stays for the retry.
-      if (createError instanceof ApiError && createError.status < 500) settleIdempotencyKey();
+      if (endsAttempt(createError)) settleIdempotencyKey(fingerprint);
       if (!controller.signal.aborted) setError(describeError(createError, "create"));
     } finally {
       if (active.current === controller) active.current = null;

@@ -1,59 +1,54 @@
 /**
- * The Idempotency-Key of a payment whose outcome is not known yet, kept in sessionStorage: a lost response followed
+ * The Idempotency-Keys of payments whose outcome is not known yet, kept in sessionStorage: a lost response followed
  * by F5 and the same payment entered again must reuse the key, or Payments API takes it for a new payment.
+ * One key per payment, not one in all: paying B while the outcome of A is unknown must not lose the key of A.
  * sessionStorage, not localStorage: one tab, gone with it, and two tabs do not share an attempt.
- * Storage can be missing or throw (private mode, blocked site data); then the key lives in memory only, as before.
+ * Storage can be missing or throw (private mode, blocked site data); then the keys live in memory only.
  */
-const STORAGE_KEY = "highload.pending-payment";
+const STORAGE_KEY = "highload.pending-payments";
 
-interface PendingAttempt {
-  fingerprint: string;
-  key: string;
-}
+/** The fingerprint of a payment (merchant, amount, currency) to its key. */
+type PendingKeys = ReadonlyMap<string, string>;
 
-let inMemory: PendingAttempt | null = null;
+let inMemory: PendingKeys = new Map();
+/** The last write did not reach the storage: what it holds is older than the memory. */
+let storageFailed = false;
 
-function read(): PendingAttempt | null {
+function read(): PendingKeys {
+  if (storageFailed) return inMemory;
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return inMemory;
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      "fingerprint" in parsed &&
-      "key" in parsed &&
-      typeof parsed.fingerprint === "string" &&
-      typeof parsed.key === "string"
-    ) {
-      return { fingerprint: parsed.fingerprint, key: parsed.key };
-    }
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "{}");
+    if (parsed && typeof parsed === "object")
+      return new Map(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   } catch {
     // Unavailable or corrupted storage: fall back to memory.
   }
   return inMemory;
 }
 
-function write(attempt: PendingAttempt | null): void {
-  inMemory = attempt;
+function write(keys: PendingKeys): void {
+  inMemory = keys;
   try {
-    if (attempt) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(attempt));
-    else sessionStorage.removeItem(STORAGE_KEY);
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(keys)));
+    storageFailed = false;
   } catch {
-    // Memory still has it.
+    storageFailed = true;
   }
 }
 
 /** The key for this payment: the pending one if the same payment is sent again, a new one otherwise. */
 export function idempotencyKeyFor(fingerprint: string): string {
-  const pending = read();
-  if (pending?.fingerprint === fingerprint) return pending.key;
-  const next = { fingerprint, key: crypto.randomUUID() };
-  write(next);
-  return next.key;
+  const keys = read();
+  const pending = keys.get(fingerprint);
+  if (pending) return pending;
+  const key = crypto.randomUUID();
+  write(new Map(keys).set(fingerprint, key));
+  return key;
 }
 
-/** The outcome is known (a response, or a 4xx that rejects the request itself): the next payment gets a new key. */
-export function settleIdempotencyKey(): void {
-  write(null);
+/** The outcome of this payment is known: the next one like it gets a new key. The other pending keys stay. */
+export function settleIdempotencyKey(fingerprint: string): void {
+  const keys = new Map(read());
+  keys.delete(fingerprint);
+  write(keys);
 }
