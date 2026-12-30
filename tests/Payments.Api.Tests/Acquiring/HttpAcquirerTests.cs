@@ -221,8 +221,22 @@ public sealed class HttpAcquirerTests : IDisposable
 
         var decision = await host.Acquirer.FindDecisionAsync(Guid.NewGuid(), Ct);
 
-        Assert.Equal(AcquirerOutcome.Unknown, decision?.Outcome);
+        Assert.Equal(AcquirerDecision.Unknown, decision);           // about this payment only: the circuit is closed
         Assert.Equal(host.Attempts, bank.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Lookups_That_Keep_Failing_Open_The_Circuit_And_Tell_That_The_Bank_Is_Down()
+    {
+        bank.Status(HttpStatusCode.InternalServerError);
+
+        var calls = host.CircuitMinimumThroughput / host.Attempts + 1;
+        for (var i = 0; i < calls; i++)
+            await host.Acquirer.FindDecisionAsync(Guid.NewGuid(), Ct);
+
+        // What stops a pass of recovery: the lookup fails fast, and the bank does not see it.
+        Assert.Equal(AcquirerDecision.Unavailable, await host.Acquirer.FindDecisionAsync(Guid.NewGuid(), Ct));
+        Assert.Equal(host.CircuitMinimumThroughput, bank.Requests.Count);
     }
 
     [Fact]

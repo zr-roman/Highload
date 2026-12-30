@@ -47,6 +47,14 @@ public sealed class FakeBank : IAcquirer
     public void Answer(Guid paymentId, AcquirerOutcome? outcome) =>
         Script(paymentId, _ => Task.FromResult(Decision(outcome)));
 
+    /// <summary>The circuit to the bank is open on the first lookup; then the bank is back with this decision.</summary>
+    public void DownThenAnswer(Guid paymentId, AcquirerOutcome outcome)
+    {
+        var lookup = 0;
+        Script(paymentId, _ => Task.FromResult<AcquirerDecision?>(
+            Interlocked.Increment(ref lookup) == 1 ? AcquirerDecision.Unavailable : new AcquirerDecision(outcome)));
+    }
+
     public void NoDecision(Guid paymentId) => Answer(paymentId, null);
 
     /// <summary>One answer per lookup, in turn; the last one repeats.</summary>

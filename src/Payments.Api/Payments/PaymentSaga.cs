@@ -46,7 +46,7 @@ public sealed class PaymentSaga(
         if (decision.Outcome == AcquirerOutcome.Unknown)
             metrics.Unknown();
 
-        var result = await AfterBankAsync(payment, decision.Outcome, SagaPath.Request, cancellationToken);
+        var result = await AfterBankAsync(payment, decision, SagaPath.Request, cancellationToken);
         return Counted(result, SagaPath.Request).Payment;
     }
 
@@ -66,7 +66,7 @@ public sealed class PaymentSaga(
                 // 404 says that no money is held now, not that none will be: the authorization may still be on its way.
                 return Counted(decision is null
                     ? await ReverseAsync(payment, cancellationToken)
-                    : await AfterBankAsync(payment, decision.Outcome, SagaPath.Recovery, cancellationToken), SagaPath.Recovery);
+                    : await AfterBankAsync(payment, decision, SagaPath.Recovery, cancellationToken), SagaPath.Recovery);
 
             case PaymentStatus.Authorized:
                 return Counted(await CheckAsync(payment, SagaPath.Recovery, cancellationToken), SagaPath.Recovery);
@@ -89,9 +89,9 @@ public sealed class PaymentSaga(
     }
 
     private async Task<SagaResult> AfterBankAsync(
-        Payment payment, AcquirerOutcome outcome, SagaPath path, CancellationToken cancellationToken)
+        Payment payment, AcquirerDecision decision, SagaPath path, CancellationToken cancellationToken)
     {
-        switch (outcome)
+        switch (decision.Outcome)
         {
             case AcquirerOutcome.Approved:
                 // The money is held. 'authorized' is written before the antifraud is asked, so a process that dies
@@ -106,7 +106,9 @@ public sealed class PaymentSaga(
 
             case AcquirerOutcome.Unknown:
                 // The bank may or may not have approved: the payment waits in 'created', and recovery asks the bank.
-                return new SagaResult(payment, SagaStep.WaitsForBank, "no answer from the bank");
+                return decision.CircuitOpen
+                    ? new SagaResult(payment, SagaStep.WaitsForBank, "the circuit to the bank is open") { BankDown = true }
+                    : new SagaResult(payment, SagaStep.WaitsForBank, "no answer from the bank");
 
             case AcquirerOutcome.Voided:
                 // Voided before (HttpAcquirer logs it): no money is held, and approving it again is impossible.
@@ -114,7 +116,7 @@ public sealed class PaymentSaga(
                     cancellationToken);
 
             default:
-                throw new InvalidOperationException($"Unexpected acquirer outcome {outcome} for payment {payment.Id}");
+                throw new InvalidOperationException($"Unexpected acquirer outcome {decision.Outcome} for payment {payment.Id}");
         }
     }
 
@@ -297,6 +299,12 @@ public enum SagaStep
 /// <summary>The payment as the saga left it, where it stopped, and why, in words for the log.</summary>
 public sealed record SagaResult(Payment Payment, SagaStep Step, string Reason)
 {
+    /// <summary>
+    /// With <see cref="SagaStep.WaitsForBank"/>: the circuit to the bank is open, so it is down, not silent about this
+    /// one payment (<see cref="AcquirerDecision.CircuitOpen"/>).
+    /// </summary>
+    public bool BankDown { get; init; }
+
     /// <summary>
     /// With <see cref="SagaStep.WaitsForAntifraud"/>: the circuit to the antifraud is open, so it is down, not short of
     /// a decision on this one payment (<see cref="AntifraudDecision.CircuitOpen"/>).

@@ -111,8 +111,7 @@ public sealed class PaymentRecovery(
 
     private async Task RecoverAsync(Payment payment, PaymentSaga saga, RecoveryPass pass, CancellationToken cancellationToken)
     {
-        // The bank has not answered in this pass, or the circuit to the antifraud is open: the rest of the batch is not
-        // sent to them.
+        // The circuit to the bank or to the antifraud is open: the rest of the batch is not sent to them.
         if (Volatile.Read(ref pass.BankUnavailable) || Volatile.Read(ref pass.AntifraudUnavailable))
         {
             Interlocked.Increment(ref pass.Skipped);
@@ -139,7 +138,19 @@ public sealed class PaymentRecovery(
                     break;
 
                 case SagaStep.WaitsForBank:
-                    Volatile.Write(ref pass.BankUnavailable, true);
+                    // As with the antifraud below: the bank is down when its circuit is open. A lookup without an answer
+                    // holds back this payment alone: when it stopped the pass, eight such payments at the head of the
+                    // queue, one per worker, stopped recovery for everyone. Not counted as an attempt: a bank that is
+                    // down for a few payments, too few to open the circuit, must not send them to manual review.
+                    if (result.BankDown)
+                    {
+                        Volatile.Write(ref pass.BankUnavailable, true);
+                    }
+                    else
+                    {
+                        await store.PostponeLookupAsync(payment.Id, cancellationToken);
+                        Interlocked.Increment(ref pass.Deferred);
+                    }
                     Interlocked.Increment(ref pass.Skipped);
                     break;
 
@@ -157,7 +168,7 @@ public sealed class PaymentRecovery(
                 case SagaStep.OwesVoid:
                     // Its own attempts and pauses, and the pass goes on: the void goes through the pipeline of the
                     // merchant, whose failures say nothing of the bank for the others. If the bank is down for all, the
-                    // first lookup stops the pass.
+                    // lookups open the shared circuit, and that stops the pass.
                     PaymentRecoveryLog.VoidOwed(logger, payment.Id, result.Reason);
                     await DeferAsync(payment, pass, cancellationToken);
                     break;

@@ -32,7 +32,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
             if ((int)response.StatusCode >= (int)HttpStatusCode.InternalServerError)
             {
                 HttpAcquirerLog.AuthorizationRejected(logger, (int)response.StatusCode, payment.Id);
-                return new AcquirerDecision(AcquirerOutcome.Unknown);
+                return AcquirerDecision.Unknown;
             }
 
             if (!response.IsSuccessStatusCode)
@@ -56,14 +56,14 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or ExecutionRejectedException && !cancellationToken.IsCancellationRequested)
         {
             // While the circuit is open every payment fails this way, and Polly logs the opening itself.
-            var level = ex is BrokenCircuitException ? LogLevel.Debug : LogLevel.Warning;
-            HttpAcquirerLog.AuthorizationFailed(logger, level, ex, payment.Id);
-            return new AcquirerDecision(AcquirerOutcome.Unknown);
+            var circuitOpen = ex is BrokenCircuitException;
+            HttpAcquirerLog.AuthorizationFailed(logger, circuitOpen ? LogLevel.Debug : LogLevel.Warning, ex, payment.Id);
+            return circuitOpen ? AcquirerDecision.Unavailable : AcquirerDecision.Unknown;
         }
     }
 
-    // Lookups go through the shared pipeline, whoever the merchant (BankPipeline). Only recovery makes them, and it stops
-    // a pass at the first lookup without an answer, so failed lookups are a small share of the shared calls. When the
+    // Lookups go through the shared pipeline, whoever the merchant (BankPipeline). Only recovery makes them, it puts off a
+    // payment whose lookup got no answer, and it stops a pass once this circuit is open (PaymentRecovery). When the
     // bank fails a large merchant, that merchant's breaker is open, and a lookup through it would not reach the bank;
     // through the shared one it gets its 404, and recovery reverses the payment.
     public async Task<AcquirerDecision?> FindDecisionAsync(Guid paymentId, CancellationToken cancellationToken)
@@ -78,7 +78,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
             if ((int)response.StatusCode >= (int)HttpStatusCode.InternalServerError)
             {
                 HttpAcquirerLog.LookupRejected(logger, (int)response.StatusCode, paymentId);
-                return new AcquirerDecision(AcquirerOutcome.Unknown);
+                return AcquirerDecision.Unknown;
             }
 
             if (!response.IsSuccessStatusCode)
@@ -94,9 +94,9 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or ExecutionRejectedException && !cancellationToken.IsCancellationRequested)
         {
             // While the circuit is open every payment fails this way, and Polly logs the opening itself.
-            var level = ex is BrokenCircuitException ? LogLevel.Debug : LogLevel.Warning;
-            HttpAcquirerLog.LookupFailed(logger, level, ex, paymentId);
-            return new AcquirerDecision(AcquirerOutcome.Unknown);
+            var circuitOpen = ex is BrokenCircuitException;
+            HttpAcquirerLog.LookupFailed(logger, circuitOpen ? LogLevel.Debug : LogLevel.Warning, ex, paymentId);
+            return circuitOpen ? AcquirerDecision.Unavailable : AcquirerDecision.Unknown;
         }
     }
 

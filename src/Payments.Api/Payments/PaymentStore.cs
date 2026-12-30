@@ -316,6 +316,22 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
+    /// <summary>
+    /// The bank gave no answer about this payment: ask again after a pause of half its age, from 30 seconds to 5
+    /// minutes, so an old one does not keep the head of the queue. Unlike <see cref="DeferRecoveryAsync"/>, never leads
+    /// to manual review: PaymentsStuckInCreated tells of a payment that waits too long.
+    /// </summary>
+    public async Task PostponeLookupAsync(Guid id, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand("""
+            UPDATE pending_payments
+            SET retry_after = now() + LEAST(GREATEST((now() - created_at) / 2, interval '30 seconds'), interval '5 minutes')
+            WHERE id = $1
+            """);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<long> CountRecoveryManualReviewAsync(CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand("SELECT count(*) FROM pending_payments WHERE manual_review");

@@ -147,7 +147,8 @@ spec:
             summary: "A payment has waited {{ $value | humanizeDuration }} for the decision of the bank"
             description: >-
               Recovery cannot get a decision from the bank: the bank is down (the log of recovery says
-              "Bank unavailable, recovery paused"), or recovery does not run.
+              "Bank unavailable, recovery paused"), or it gives no answer about some payments only (the log says
+              "decision lookup for payment" with their ids), or recovery does not run.
               kubectl -n highload get pods -l app.kubernetes.io/name=bank-emulator;
               kubectl -n highload logs -l app.kubernetes.io/name=payments-api --prefix --tail=100
 

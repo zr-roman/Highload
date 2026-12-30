@@ -92,10 +92,11 @@ public sealed class RecoveryHost : IAsyncDisposable
     /// </summary>
     public IReadOnlyCollection<Activity> Passes => passes;
 
+    /// <param name="parallelism">By default 1: the bank is asked in batch order, so tests can check the order.</param>
     /// <param name="antifraud">By default one that allows every payment: for tests about the bank.</param>
     public static async Task<RecoveryHost> StartAsync(
         PostgresFixture db, FakeBank bank, FakeTimeProvider time, int batchSize = 100,
-        ScriptedAntifraud? antifraud = null, Guid? drillPaymentId = null, CancellationToken cancellationToken = default)
+        ScriptedAntifraud? antifraud = null, Guid? drillPaymentId = null, int parallelism = 1, CancellationToken cancellationToken = default)
     {
         // A pool of its own: closing it releases the advisory lock at once. A connection returned to a shared
         // pool keeps the lock until Npgsql reuses it and sends DISCARD ALL, and the next test would wait for it.
@@ -124,7 +125,7 @@ public sealed class RecoveryHost : IAsyncDisposable
             options.Interval = Interval;      // fake time: a pause lasts until the test moves the clock
             options.StaleAfter = StaleAfter;
             options.BatchSize = batchSize;
-            options.MaxParallelism = 1;       // the bank is asked in batch order, so tests can check the order
+            options.MaxParallelism = parallelism;
             options.DrillPaymentId = drillPaymentId;
         });
 

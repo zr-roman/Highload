@@ -3,6 +3,7 @@ using Contracts;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using Npgsql;
 using Payments.Api.Acquiring;
 using Payments.Api.Antifraud;
 using Payments.Api.Tests.Infrastructure;
@@ -177,17 +178,17 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Unavailable_Bank_Stops_The_Pass_And_Recovery_Retries_After_Interval()
+    public async Task Open_Circuit_Of_The_Bank_Stops_The_Pass_And_Recovery_Retries_After_Interval()
     {
         var first = await db.InsertPaymentAsync(TimeSpan.FromMinutes(2), cancellationToken: Ct);
         var second = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
-        bank.AnswerInTurn(first, AcquirerOutcome.Unknown, AcquirerOutcome.Approved);    // down at first, then back
+        bank.DownThenAnswer(first, AcquirerOutcome.Approved);
         bank.Answer(second, AcquirerOutcome.Approved);
 
         await using var host = await RecoveryHost.StartAsync(db, bank, time, cancellationToken: Ct);
         await host.WaitForPassesAsync(1);
 
-        // No answer from the bank: the rest of the pass is skipped without asking it again.
+        // The circuit is open, so the bank is down: the rest of the pass is skipped without asking it again.
         Assert.Equal(0, bank.LookupsFor(second));
         Assert.Equal("created", await db.GetStatusAsync(first, Ct));
         Assert.Equal("created", await db.GetStatusAsync(second, Ct));
@@ -200,6 +201,58 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
 
         Assert.Equal("captured", await db.GetStatusAsync(first, Ct));
         Assert.Contains(host.Logs.GetSnapshot(), r => r.Level == LogLevel.Warning && r.Message.StartsWith("Bank unavailable", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Lookups_Without_An_Answer_At_The_Head_Of_The_Queue_Do_Not_Hold_Back_The_Rest()
+    {
+        const int Workers = 8;      // as in RecoveryOptions: a silent payment for every worker
+        var silent = new List<Guid>();
+        for (var i = 0; i < Workers; i++)
+        {
+            var id = await db.InsertPaymentAsync(TimeSpan.FromMinutes(3), cancellationToken: Ct);
+            bank.Answer(id, AcquirerOutcome.Unknown);
+            silent.Add(id);
+        }
+        var answered = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
+        var authorized = await db.InsertPaymentAsync(Stale, "authorized", Ct);
+        bank.Answer(answered, AcquirerOutcome.Approved);
+
+        await using var host = await RecoveryHost.StartAsync(db, bank, time, parallelism: Workers, cancellationToken: Ct);
+        await host.WaitForPassesAsync(1);
+
+        Assert.Equal("captured", await db.GetStatusAsync(answered, Ct));
+        Assert.Equal("captured", await db.GetStatusAsync(authorized, Ct));
+        foreach (var id in silent)
+            Assert.Equal("created", await db.GetStatusAsync(id, Ct));
+
+        var pass = Assert.Single(host.Passes);
+        Assert.NotEqual(ActivityStatusCode.Error, pass.Status);
+        Assert.Equal(Workers, Tag(pass, "recovery.skipped"));
+        Assert.DoesNotContain(host.Logs.GetSnapshot(), r => r.Message.StartsWith("Bank unavailable", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(40, 30)]        // half the age, but not below 30 seconds
+    [InlineData(240, 120)]
+    [InlineData(3600, 300)]     // and not above 5 minutes
+    public async Task Lookup_Without_An_Answer_Is_Postponed_By_Half_The_Age_And_Is_Not_An_Attempt(int ageSeconds, int pauseSeconds)
+    {
+        var id = await db.InsertPaymentAsync(TimeSpan.FromSeconds(ageSeconds), cancellationToken: Ct);
+        bank.Answer(id, AcquirerOutcome.Unknown);
+
+        await using var host = await RecoveryHost.StartAsync(db, bank, time, cancellationToken: Ct);
+        await host.WaitForPassesAsync(1);
+
+        await using var command = db.DataSource.CreateCommand("""
+            SELECT recovery_attempts, manual_review, extract(epoch FROM retry_after - now())::float8 FROM pending_payments WHERE id = $1
+            """);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+        await using var row = await command.ExecuteReaderAsync(Ct);
+        Assert.True(await row.ReadAsync(Ct));
+        Assert.Equal(0, row.GetInt32(0));
+        Assert.False(row.GetBoolean(1));
+        Assert.InRange(row.GetDouble(2), pauseSeconds - 20, pauseSeconds + 10);    // the machine may be slow, the clock is real
     }
 
     [Fact]
