@@ -86,9 +86,27 @@ A run is invalid if:
 
 - the `pending_payments` queue did not empty within 5 minutes after the load;
 - in a run of a single outcome (`--outcomes captured`, `declined` or `voided`) less than 99% of the payments **created** ended with the required outcome, or at least one was left without a final status;
-- unrelated processes (everything that does not belong to the test setup: the browser, the antivirus, Windows itself) took on average more than the threshold over the load window: 0.7 of a logical processor or the value of `--max-foreign-cores`. The threshold was chosen on a laptop with 8 logical processors, where they took 0.2–0.6 in calm series; for another machine it has to be chosen again. The threshold of the series is written in the report, and the reason names the three processes with the highest CPU usage.
+- unrelated processes (everything that does not belong to the test setup: the browser, the antivirus, Windows itself) took on average more than the threshold over the load window: 0.7 of a logical processor or the value of `--max-foreign-cores`. The threshold was chosen on a laptop with 8 logical processors, where they took 0.2–0.6 in calm series; for another machine it has to be chosen again. The threshold of the series is written in the report, and the reason names the three processes with the highest CPU usage;
+- `/invariants` returned `ok: false` or did not answer after the run: the numbers of a platform whose journal is not known to be right are not a result.
 
 Such a run stays in the report with its reason and its numbers, but is not included in the medians or in the check of the outcome costs; next to the name of the run you can see how many runs are in the median. The series continues when the queue empties: Matrix waits for it for up to 15 more minutes and then **stops the series** with an error and the code `1`. The finished runs stay in the report. If only payments in manual review (`manual_review`) are left in the queue, the series stops at once: recovery no longer picks them up, and there is nothing to wait for.
+
+After `ok: false` Matrix also **stops the series** with the code `1`: the check reads the whole journal, so every following run would fail it too. Look into the cause before the next series with `--fresh`: it deletes the data. A run without an answer does not stop the series.
+
+### Which scenarios pass
+
+An overload is a result, not a measurement error, so it is marked separately from invalid runs. The report has four marks:
+
+| Column | Condition | If it does not hold |
+|---|---|---|
+| "(недействителен)" next to the name | the measurement is reliable and the journal is right (see above) | the run is not in the medians |
+| "Нагрузка подана" (load delivered) | k6 dropped no more than 1% of the planned payments (`dropped_iterations`) | the run stays in the medians, and its p99 has the sign "≥" |
+| "Пороги" (thresholds) | the latency and error thresholds of `load/payments.js` hold | the run stays in the medians |
+| "Засчитан" (passed) | all of the above, in every run of the scenario | the platform is not shown to sustain this rate |
+
+Runs with dropped payments are kept in the medians on purpose. k6 usually drops iterations because the platform answers slowly and all virtual users are waiting; without such runs only the lucky ones would be left. The p99 of such a run is a lower bound: the payments that were not sent have no response time.
+
+"Засчитан" does not check the number of runs: the rule of at least three is up to you (`--repeats 3`).
 
 ### Stopping and exit codes
 
@@ -97,7 +115,7 @@ The first Ctrl+C stops the work and starts a regular shutdown of the test setup'
 | Code | Value |
 |---|---|
 | `0` | the series was completed |
-| `1` | error: wrong parameters, the preflight check failed, the platform crashed, or the recovery queue did not empty |
+| `1` | error: wrong parameters, the preflight check failed, the platform crashed, the recovery queue did not empty, or the journal invariants are broken |
 | `130` | stopped with Ctrl+C |
 
 ## Matrix scenarios
@@ -111,7 +129,7 @@ The first Ctrl+C stops the work and starts a regular shutdown of the test setup'
 | 5 | 1500 requests/s | 90% | on |
 | 6 | 1500 requests/s | 90% | off |
 
-This is the **requested** rate, not necessarily the achieved one. k6 may drop iterations if the platform or the generator lacks resources; check `dropped_iterations`, the errors and the actual results. The runs within a group go through the scenarios in round-robin order, so that the influence of a temporary load on the laptop is spread between them.
+This is the **requested** rate, not necessarily the achieved one. k6 may drop iterations if the platform or the generator lacks resources; the report shows this in the column "Нагрузка подана" ([details](#which-scenarios-pass)). The runs within a group go through the scenarios in round-robin order, so that the influence of a temporary load on the laptop is spread between them.
 
 ## Main parameters
 
@@ -218,11 +236,11 @@ The directory also holds the following (where `<label>` is the scenario and run 
 
 The report also records the configuration of the test setup (processor, memory, PostgreSQL settings, connection pool, running containers, warm-up), the commit, the k6 version, the priority of the Docker process and a mark of uncommitted changes. For reproducible measurements keep the repository clean, otherwise the result cannot be tied unambiguously to a version of the code.
 
-During a series Matrix checks that the recovery queue and the outbox are empty and that the Ledger has no lag before a run, and `/invariants` after it. Also look through the service errors and the number of dropped iterations: one successful run does not prove that the platform sustains the given rate on another machine or in another configuration.
+During a series Matrix checks that the recovery queue and the outbox are empty and that the Ledger has no lag before a run, and `/invariants` after it. Also look through the service errors: one successful run does not prove that the platform sustains the given rate on another machine or in another configuration.
 
 ## Tests
 
-Background subtraction, the CPU time per payment, parameter parsing and the rules for invalid runs are covered by the tests in [`tests/Matrix.Tests`](../../tests/Matrix.Tests). They need neither the test setup nor Docker:
+Background subtraction, the CPU time per payment, parameter parsing the rules for invalid runs and the marks of the scenarios that pass are covered by the tests in [`tests/Matrix.Tests`](../../tests/Matrix.Tests). They need neither the test setup nor Docker:
 
 ```powershell
 dotnet test --project tests\Matrix.Tests\Matrix.Tests.csproj

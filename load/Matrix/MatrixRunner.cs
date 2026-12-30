@@ -128,8 +128,15 @@ public static class MatrixRunner
             for (var repeat = 0; repeat < options.Repeats; repeat++)
                 foreach (var run in group)
                 {
-                    results.Add(await MeasureAsync(run, run.Label(repeat)));
+                    var result = await MeasureAsync(run, run.Label(repeat));
+                    results.Add(result);
                     report.Write(results);
+
+                    // The check reads the whole ledger: once broken, it fails in every repeat after this one as well.
+                    if (result.Ledger is { Ok: false })
+                        throw new MatrixException(
+                            $"The invariants of the ledger are broken after run {result.Label}, the series is stopped. " +
+                            $"See run-{result.Label}-invariants.json next to {report.Path}; --fresh would delete the evidence.");
                 }
         }
 
@@ -260,7 +267,7 @@ public static class MatrixRunner
                 {
                     run.Rate, options.Grpc, options.GrpcChannels, result.AntifraudCores,
                     result.K6.P99Other, result.K6.Dropped, result.K6.CrossedThresholds,
-                    result.Valid, Invariants = result.Ledger?.Ok, result.Outcomes.Made, af.FailOpen,
+                    result.Valid, result.LoadDelivered, result.PerformancePassed, result.Passed, Invariants = result.Ledger?.Ok, result.Outcomes.Made, af.FailOpen,
                     OverLimit = result.OverLimit(settings), result.LimiterOutages,
                 };
                 await File.WriteAllTextAsync(Path.Combine(reports, $"run-{label}-summary.json"),
@@ -319,9 +326,9 @@ public static class MatrixRunner
                 $", {(result.AntifraudCores is { } cores ? $"{cores:0.00} cores" : "cpu unknown")}";
 
         return line +
-            $"; dropped {result.K6.Dropped}; outbox max {result.Backlog.OutboxMaxAgeSeconds:0.0} s; lag max {result.Backlog.LagMax.Max()}" +
+            $"; dropped {result.K6.Dropped}{(result.LoadDelivered ? "" : $" ({result.DroppedShare:0.#%}, LOAD NOT DELIVERED)")}; outbox max {result.Backlog.OutboxMaxAgeSeconds:0.0} s; lag max {result.Backlog.LagMax.Max()}" +
             $"; caught up in {result.Backlog.CaughtUpSeconds:0} s; in the ledger after {(result.Delay is { } delay ? $"{delay.P50:0} ms, p99 {delay.P99:0} ms" : "unknown")}; samples at most {result.Backlog.LongestGapSeconds:0} s apart" +
-            $"; thresholds {(result.K6.CrossedThresholds.Count == 0 ? "ok" : "CROSSED")}" +
+            $"; thresholds {(result.PerformancePassed ? "ok" : "CROSSED")}" +
             (result.Ledger is { } check ? $"; invariants {(check.Ok ? "ok" : "BROKEN")} in {check.Took.TotalSeconds:0} s" : "; invariants not checked") +
             string.Concat(result.Flaws.Select(flaw => $"\n  INVALID, out of the medians: {flaw.Log}"));
 

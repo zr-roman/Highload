@@ -4,7 +4,8 @@ namespace Matrix;
 
 /// <summary>
 /// Why a repeat is invalid: it stays in the report, with the reason, and out of the medians and of the prices by
-/// outcome. Log is for the console, Report for table.md.
+/// outcome. Log is for the console, Report for table.md. Dropped iterations are not a flaw: k6 drops them when the stand
+/// answers slowly, and without its slow repeats a run would look faster than it is (RunResult.LoadDelivered).
 /// </summary>
 public sealed record RepeatFlaw(string Log, string Report)
 {
@@ -23,7 +24,18 @@ public sealed record RepeatFlaw(string Log, string Report)
 
     private static readonly NumberFormatInfo Numbers = new() { NumberDecimalSeparator = ",", NumberGroupSeparator = " " };
 
-    /// <summary>All the flaws of a repeat; none: it is valid.</summary>
+    /// <summary>
+    /// The flaw of a repeat whose books are not known to be right: the numbers of a stand that loses money are not a result.
+    /// Null if /invariants says ok. <paramref name="ledger"/> is null if it did not answer.
+    /// </summary>
+    public static RepeatFlaw? OfLedger(LedgerCheck? ledger) => ledger switch
+    {
+        { Ok: true } => null,
+        null => new RepeatFlaw("/invariants did not answer, the ledger is not checked", "`/invariants` не ответил, журнал не проверен"),
+        _ => new RepeatFlaw("the invariants of the ledger are broken", "инварианты журнала нарушены"),
+    };
+
+    /// <summary>What makes the measurement itself unreliable; none: it can be trusted.</summary>
     public static IReadOnlyList<RepeatFlaw> Of(RunOutcome wanted, PaymentOutcomes outcomes, QueueWait queue, PaymentCost cost, double maxForeignCores)
     {
         var flaws = new List<RepeatFlaw>();

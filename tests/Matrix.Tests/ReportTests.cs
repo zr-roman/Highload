@@ -178,6 +178,45 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void Repeat_With_A_Broken_Ledger_Is_Out_Of_The_Medians()
+    {
+        var broken = Samples.Repeat(Mix, 1, Samples.Outcomes(captured: 9800, declined: 200), Samples.Cost(900, 10_000), invariants: false);
+
+        var report = Write(MixRepeat(0, postgres: 40), broken);
+
+        Assert.Equal("4,00", Row(report, Prices, "1000 (повторов 1 из 2)")[Postgres]);
+        Assert.Equal("инварианты журнала нарушены", Row(report, "## Недействительные повторы", "1000b")["Почему"]);
+        Assert.Equal("нет", Row(report, Medians, "1000 (повторов 1 из 2)")["Засчитан"]);
+    }
+
+    [Fact]
+    public void Overloaded_Repeats_Stay_In_The_Median_And_The_Run_Is_Marked()
+    {
+        // The step of 500/s of 23.12: without its two overloaded repeats the p99 would be 114 ms.
+        var report = Write(Loaded(0, p99: 438, dropped: 2600), Loaded(1, p99: 114, dropped: 0), Loaded(2, p99: 2053, dropped: 10_800));
+
+        var median = Row(report, Medians, "1000");
+        Assert.Equal(("≥ 438", "в 1 из 3", "нет"), (median["p99 other, мс"], median["Нагрузка подана"], median["Засчитан"]));
+
+        const string Repeats = "## Все повторы";
+        Assert.Equal(("≥ 438", "нет", "нет"), Marks(Row(report, Repeats, "1000a")));
+        Assert.Equal(("114", "да", "да"), Marks(Row(report, Repeats, "1000b")));
+        Assert.DoesNotContain("## Недействительные повторы", report, StringComparison.Ordinal);
+
+        static RunResult Loaded(int repeat, double p99, long dropped) =>
+            Samples.Repeat(Mix, repeat, Samples.Outcomes(captured: 9800, declined: 200), Samples.Cost(40, 10_000), p99: p99, dropped: dropped);
+
+        static (string, string, string) Marks(Dictionary<string, string> row) => (row["p99 other, мс"], row["Нагрузка подана"], row["Засчитан"]);
+    }
+
+    [Fact]
+    public void Run_Passes_Only_If_Every_Repeat_Does()
+    {
+        Assert.Equal("да", Row(Write(MixRepeat(0, postgres: 40), MixRepeat(1, postgres: 40)), Medians, "1000")["Засчитан"]);
+        Assert.Equal("нет", Row(Write(MixRepeat(0, postgres: 40), MixRepeat(1, postgres: 40, NotEmpty)), Medians, "1000 (повторов 1 из 2)")["Засчитан"]);
+    }
+
+    [Fact]
     public void Series_Without_Invalid_Repeats_Does_Not_Mention_Them()
     {
         var report = Write(MixRepeat(0, postgres: 40));

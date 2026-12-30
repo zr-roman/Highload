@@ -114,12 +114,13 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("Фон перед повторами, логических процессоров:\n\n");
         Table(text, ["Повтор", "Фон, с", "Окно нагрузки, с", "PostgreSQL", "Payments.Api", "Ledger", "Коммитов payments, /с"], results.Select(BackgroundRow));
 
+        string[] checkHeaders = ["Нагрузка подана", "Пороги", "`/invariants`", "Засчитан"];
         text.Append("## Медиана повторов\n\n");
-        Table(text, ["Прогон", .. RunHeaders, .. columns.Select(column => column.Header), "Пороги", "`/invariants`"],
+        Table(text, ["Прогон", .. RunHeaders, .. columns.Select(column => column.Header), .. checkHeaders],
             runs.Select(MedianRow));
 
         text.Append("## Все повторы\n\n");
-        Table(text, ["Повтор", .. RunHeaders, .. columns.Select(column => column.Header), "Пороги", "`/invariants`"],
+        Table(text, ["Повтор", .. RunHeaders, .. columns.Select(column => column.Header), .. checkHeaders],
             results.Select(RepeatRow));
 
         text.Append("## Окна повторов\n\n");
@@ -167,13 +168,17 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("Одна строка — один сбой: лимит на это время у каждого экземпляра Payments.Api свой, в памяти, пока пробный запрос не получит ответ Redis. ");
         text.Append("До шага 4а этапа 3 лимит в такие моменты не действовал совсем, а breaker мерцал, и строк на один сбой было много. Сколько платежей прошло сверх лимита, видно по «Сверх лимита».\n");
         text.Append("- **Не отправлено** — `dropped_iterations` от числа запланированных платежей.\n");
+        text.Append(Numbers, $"- **Нагрузка подана** — не отправлено не больше {RunResult.MaxDroppedPercent} % запланированных платежей. Повтор, где нагрузка не подана, остаётся в медианах: k6 пропускает платежи, когда стенд отвечает медленно, ");
+        text.Append("и без таких повторов прогон выглядел бы быстрее, чем он есть. Знак «≥» у p99 — задержка занижена: ответов на неотправленные платежи в ней нет.\n");
+        text.Append("- **Пороги** — задержка и ошибки из `load/payments.js`; потерянные платежи — в «Нагрузка подана».\n");
+        text.Append("- **Засчитан** — в каждом повторе прогона замер действителен, нагрузка подана, пороги пройдены и журнал сошёлся. Сколько было повторов, эта отметка не проверяет.\n");
         text.Append("- **Через восстановление** — доля платежей повтора, которым итоговый статус дало восстановление: последнее изменение пришло через `Recovery:StaleAfter` ");
         text.Append(Numbers, $"({Count(settings.StaleAfter.TotalSeconds)} с) или позже после создания. Без антифрода это платежи без ответа банка (те же 202), с ним — ещё и без решения антифрода от порога fail open. ");
         text.Append("**Отменено у other** — сколько платежей остальных продавцов `voided`, **у hot** — доля `voided` от платежей горячего продавца в базе (без 429). **Очередь пуста через** — когда после нагрузки опустела очередь восстановления `pending_payments`; ");
         text.Append("следующий повтор начинается только после этого, и итоги платежей читаются тоже после.\n");
         text.Append(Numbers, $"- **Недействителен** — повтор, после которого очередь восстановления не опустела за {RecoveryWait.AfterLoadTimeout.TotalMinutes:0} мин, или чистый прогон (`--outcomes`), ");
-        text.Append(Numbers, $"где нужным исходом закончилось меньше {RepeatFlaw.PurePercent} % созданных платежей или остались платежи без итогового статуса, или повтор, во время которого посторонние процессы заняли больше {options.MaxForeignCores} логического процессора. ");
-        text.Append("В медианы он не входит; «повторов 2 из 3» в названии прогона — сколько повторов в медиане. `/invariants` в медианах — по всем повторам: нарушенный журнал — ошибка в любом из них.\n");
+        text.Append(Numbers, $"где нужным исходом закончилось меньше {RepeatFlaw.PurePercent} % созданных платежей или остались платежи без итогового статуса, или повтор, во время которого посторонние процессы заняли больше {options.MaxForeignCores} логического процессора, или повтор, после которого `/invariants` нарушены или не ответили. ");
+        text.Append("В медианы он не входит; «повторов 2 из 3» в названии прогона — сколько повторов в медиане. `/invariants` в медианах — по всем повторам: нарушенный журнал — ошибка в любом из них, и серия на нём останавливается.\n");
         if (options.Antifraud)
         {
             text.Append("- **Без решения антифрода** — предупреждений HttpAntifraud в логах Payments.Api за прогон, в секунду: 5xx или таймаут, в запросе и в восстановлении. ");
@@ -189,7 +194,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(Numbers, $"- **Запись, пик** — быстрее всего Ledger записывал горячую партицию и весь журнал: на сколько продвинулись закоммиченные смещения за {Count(BacklogSummary.PeakWindow.TotalSeconds)} с замеров, в секунду. ");
         text.Append("Пока партиция отстаёт, это скорость её писателя; пока не отстаёт — только то, что в неё приходит.\n");
         text.Append("- **`/invariants`** — проверка журнала после повтора: двойная запись, балансы равны проводкам, сумма всех балансов — ноль. ");
-        text.Append("«нет ответа» — Ledger не ответил, и у повтора проверки нет.\n");
+        text.Append("«нет ответа» — Ledger не ответил, журнал не проверен, и повтор недействителен.\n");
         text.Append(Numbers, $"- **Самый долгий промежуток между замерами** — обычно секунда. Дольше — замер не удался или отброшен: Postgres или Kafka отвечали дольше {Count(Backlog.SlowSample.TotalSeconds)} с, ");
         text.Append("и lag в нём был бы завышен. За такой промежуток максимумы outbox и lag не видны.\n");
         text.Append("- **Платежей в журнале** — `payments` из ответа `/invariants`: журнал растёт от повтора к повтору, и проверка вместе с ним.\n");
@@ -211,19 +216,24 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         [
             MedianName(repeats),
             .. RunCells(repeats.First().Run),
-            .. columns.Select(column => column.Format(Median(Counted(repeats).Select(column.Value)))),
-            Agreed(Counted(repeats).Select(result => (bool?)(result.K6.CrossedThresholds.Count == 0)).ToList(), "не прошли"),
+            .. columns.Select(column => column.Cell(Median(Counted(repeats).Select(column.Value)), Counted(repeats).All(result => result.LoadDelivered))),
+            Delivered(Counted(repeats)),
+            Agreed(Counted(repeats).Select(result => (bool?)result.PerformancePassed).ToList(), "не прошли"),
             // Of the invalid repeats as well: a broken ledger is a bug in any of them.
             Agreed(repeats.Select(result => result.Ledger?.Ok).ToList(), "нарушены"),
+            // Of all the repeats too: an invalid one confirms nothing.
+            YesNo(repeats.All(result => result.Passed)),
         ];
 
         string[] RepeatRow(RunResult result) =>
         [
             RepeatName(result),
             .. RunCells(result.Run),
-            .. columns.Select(column => column.Format(column.Value(result))),
-            result.K6.CrossedThresholds.Count == 0 ? "ok" : string.Join(", ", result.K6.CrossedThresholds.Select(threshold => $"`{threshold}`")),
+            .. columns.Select(column => column.Cell(column.Value(result), result.LoadDelivered)),
+            YesNo(result.LoadDelivered),
+            result.PerformancePassed ? "ok" : string.Join(", ", result.K6.CrossedPerformance.Select(threshold => $"`{threshold}`")),
             result.Ledger switch { null => "нет ответа", { Ok: true } => "ok", _ => "нарушены" },
+            YesNo(result.Passed),
         ];
     }
 
@@ -332,15 +342,22 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         Count(result.Cost.Background.PaymentsCommitsPerSecond),
     ];
 
-    /// <summary>A number of the tables: its header, its value in a repeat (null: does not apply to the run), how to print it.</summary>
-    private sealed record Column(string Header, Func<RunResult, double?> Value, Func<double?, string> Format);
+    /// <summary>
+    /// A number of the tables: its header, its value in a repeat (null: does not apply to the run), how to print it.
+    /// CutByDrops: the payments k6 did not send are missing from it, so without the whole load it is a lower bound.
+    /// </summary>
+    private sealed record Column(string Header, Func<RunResult, double?> Value, Func<double?, string> Format, bool CutByDrops = false)
+    {
+        public string Cell(double? value, bool loadDelivered) =>
+            CutByDrops && !loadDelivered && value is not null ? $"≥ {Format(value)}" : Format(value);
+    }
 
     private static Column[] Columns(StandSettings settings, MatrixOptions options) =>
     [
         new("p50 other, мс", r => r.K6.P50Other, value => value is { } v ? v.ToString("0.0", Numbers) : "—"),
-        new("p99 other, мс", r => r.K6.P99Other, Milliseconds),
-        new("p99 hot, мс", r => r.Run.HasHotMerchant ? r.K6.P99Hot : null, Milliseconds),
-        new("p99 hot 201, мс", r => r.Run.HasHotMerchant ? r.K6.P99Hot201 : null, Milliseconds),
+        new("p99 other, мс", r => r.K6.P99Other, Milliseconds, CutByDrops: true),
+        new("p99 hot, мс", r => r.Run.HasHotMerchant ? r.K6.P99Hot : null, Milliseconds, CutByDrops: true),
+        new("p99 hot 201, мс", r => r.Run.HasHotMerchant ? r.K6.P99Hot201 : null, Milliseconds, CutByDrops: true),
         new("202 у other", r => r.K6.Other202Share, Percent),
         new("202 у hot", r => r.Run.HasHotMerchant ? r.K6.Hot202Share : null, Percent),
         new("429 у hot", r => r.Run.HasHotMerchant ? (double)r.K6.HotRateLimited / r.K6.HotRequests : null, Percent),
@@ -374,7 +391,15 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
             : [],
     ];
 
-    private static double? DroppedShare(RunResult r) => (double)r.K6.Dropped / ((long)r.Run.Rate * r.DurationSeconds);
+    private static double? DroppedShare(RunResult r) => r.DroppedShare;
+
+    private static string YesNo(bool value) => value ? "да" : "нет";
+
+    // In how many of the repeats of the median the stand got the load of the run.
+    private static string Delivered(List<RunResult> repeats) =>
+        repeats.Count == 0 ? "—"
+        : repeats.Count(result => result.LoadDelivered) is var delivered && delivered == repeats.Count ? "да"
+        : $"в {delivered} из {repeats.Count}";
 
     private static double? Share(long part, long whole) => whole > 0 ? (double)part / whole : null;
 

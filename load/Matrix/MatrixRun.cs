@@ -83,10 +83,33 @@ public sealed record RunResult(
     PaymentCost Cost,
     double MaxForeignCores)
 {
-    /// <summary>Why the repeat does not count; empty if it does.</summary>
-    public IReadOnlyList<RepeatFlaw> Flaws { get; } = RepeatFlaw.Of(Run.Outcome, Outcomes, Queue, Cost, MaxForeignCores);
+    /// <summary>The most planned payments k6 may fail to send, in percent: the threshold of dropped_iterations in payments.js.</summary>
+    public const int MaxDroppedPercent = 1;
 
+    /// <summary>Why the repeat is out of the medians; empty if it is in them.</summary>
+    public IReadOnlyList<RepeatFlaw> Flaws { get; } =
+    [
+        .. RepeatFlaw.Of(Run.Outcome, Outcomes, Queue, Cost, MaxForeignCores),
+        .. RepeatFlaw.OfLedger(Ledger) is { } broken ? [broken] : Array.Empty<RepeatFlaw>(),
+    ];
+
+    /// <summary>The measurement can be trusted and the books are right: the repeat is in the medians.</summary>
     public bool Valid => Flaws.Count == 0;
+
+    /// <summary>The share of the planned payments that k6 did not send.</summary>
+    public double DroppedShare => (double)K6.Dropped / ((long)Run.Rate * DurationSeconds);
+
+    /// <summary>
+    /// The stand got the load of the run. If not, the repeat stays in the medians as a result of an overload, but the rate
+    /// is not sustained, and the percentiles are too low: the answers to the payments not sent are missing from them.
+    /// </summary>
+    public bool LoadDelivered => K6.Dropped * 100 <= (long)Run.Rate * DurationSeconds * MaxDroppedPercent;
+
+    /// <summary>The thresholds of latency and errors held.</summary>
+    public bool PerformancePassed => K6.CrossedPerformance.Count == 0;
+
+    /// <summary>The repeat confirms that the stand sustains the rate of the run.</summary>
+    public bool Passed => Valid && LoadDelivered && PerformancePassed;
 
     /// <summary>When after the load the queue of recovery was empty; null: not within the wait.</summary>
     public double? QueueEmptySeconds => Queue.EmptyAt is { } empty ? Math.Max(0, (empty - K6.Finished).TotalSeconds) : null;

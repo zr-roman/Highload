@@ -33,18 +33,19 @@ internal static class Samples
         PaymentsCommits: commits,
         LedgerCommits: 0);
 
-    public static RunResult Repeat(MatrixRun run, int repeat, PaymentOutcomes outcomes, PaymentCost cost, QueueWait? queue = null, bool invariants = true,
+    public static RunResult Repeat(MatrixRun run, int repeat, PaymentOutcomes outcomes, PaymentCost cost, QueueWait? queue = null, bool? invariants = true,
         double maxForeignCores = RepeatFlaw.DefaultMaxForeignCores,
-        StatementSizes? inserts = null, StatementSizes? captures = null, LedgerDelay? delay = null) => new(
+        StatementSizes? inserts = null, StatementSizes? captures = null, LedgerDelay? delay = null,
+        double p99 = 10, long dropped = 0, params string[] crossed) => new(
         run,
         run.Label(repeat),
         DurationSeconds: 100,
         new K6Result(
-            Started: LoadFinished.AddSeconds(-100), Finished: LoadFinished, P50Other: 5, P99Other: 10, P99Hot: 0, P99Hot201: 0, HotRequests: 0, HotRateLimited: 0,
-            HotFailed: 0, Hot202: 0, OtherRequests: outcomes.Made, Other202: 0, Dropped: 0, CrossedThresholds: []),
+            Started: LoadFinished.AddSeconds(-100), Finished: LoadFinished, P50Other: 5, P99Other: p99, P99Hot: 0, P99Hot201: 0, HotRequests: 0, HotRateLimited: 0,
+            HotFailed: 0, Hot202: 0, OtherRequests: outcomes.Made, Other202: 0, Dropped: dropped, CrossedThresholds: crossed),
         new BacklogSummary(OutboxMaxAgeSeconds: 0, LagMax: new long[8], Messages: new long[8], CaughtUpSeconds: 1, LongestGapSeconds: 1, PeakWrite: new double[8], PeakWriteTotal: 0),
         LimiterOutages: 0,
-        new LedgerCheck(invariants, Payments: outcomes.Captured, Took: TimeSpan.FromSeconds(1)),
+        invariants is { } ok ? new LedgerCheck(ok, Payments: outcomes.Captured, Took: TimeSpan.FromSeconds(1)) : null,
         LedgerMembers: null,
         HotShare: 1,
         new StaleSearchPlan(Milliseconds: 1, Scan: "Index Scan", Pages: 1),

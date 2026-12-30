@@ -120,7 +120,7 @@ Two tests follow the trace of a payment (`KafkaTraceTests`): the request's span 
 - **processor time**: processes with the same name are added up, a process that ended is counted up to its last snapshot, and a reissued process number does not inherit the time of another process; unrelated processes are everything except the test setup and its Docker;
 - **parameters**: steps and outcomes unfold into runs, and wrong parameters stop the matrix with a reason;
 - **waiting for recovery**: 5 minutes after the load, up to 15 more before the next measurement, and then the series stops; payments in manual review are not waited for;
-- **invalid runs**: the queue did not empty, a clean run was not clean, or the laptop was busy with something else: the reason is in the report, and such a run is absent from the medians and from the check of the outcome costs.
+- **invalid runs**: the queue did not empty, a clean run was not clean, the laptop was busy with something else, or the journal did not pass `/invariants`: the reason is in the report, and such a run is absent from the medians and from the check of the outcome costs.
 
 How it works:
 - the tests register the bank client with the same `AddHttpAcquirer` as `Program.cs`, so the pipeline being checked is the one that works in the service;

@@ -1,6 +1,6 @@
 namespace Matrix.Tests;
 
-/// <summary>Which repeats count: the queue of recovery was empty in time, and a pure run is pure.</summary>
+/// <summary>Which repeats count: the queue of recovery was empty in time, a pure run is pure, the laptop was quiet and the ledger is right.</summary>
 public class RepeatFlawTests
 {
     private static readonly QueueWait NotEmpty = new(null, new QueueState(1200, 7));
@@ -74,6 +74,42 @@ public class RepeatFlawTests
         Assert.Contains("more than 0.25:", flaw.Log, StringComparison.Ordinal);
         Assert.Contains("больше 0,25:", flaw.Report, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(false, "инварианты журнала нарушены")]
+    [InlineData(null, "`/invariants` не ответил, журнал не проверен")]
+    public void Ledger_That_Is_Not_Known_To_Be_Right_Makes_The_Repeat_Invalid(bool? invariants, string reason)
+    {
+        var result = Repeat(invariants: invariants);
+
+        Assert.Equal(reason, Assert.Single(result.Flaws).Report);
+        Assert.False(result.Valid);
+        Assert.False(result.Passed);
+    }
+
+    [Theory]
+    [InlineData(1000, true)]    // 1 % of the 100 000 planned: 1000/s for 100 s
+    [InlineData(1001, false)]
+    public void Repeat_Without_The_Whole_Load_Is_Valid_But_Does_Not_Pass(long dropped, bool delivered)
+    {
+        var result = Repeat(dropped: dropped);
+
+        Assert.True(result.Valid);
+        Assert.Equal((delivered, delivered), (result.LoadDelivered, result.Passed));
+    }
+
+    [Fact]
+    public void Threshold_Of_The_Dropped_Iterations_Is_Not_One_Of_Performance()
+    {
+        Assert.True(Repeat(crossed: "dropped_iterations rate<10").PerformancePassed);
+
+        var slow = Repeat(crossed: "http_req_duration{merchant:other} p(99)<500");
+        Assert.True(slow.Valid);
+        Assert.Equal((false, false), (slow.PerformancePassed, slow.Passed));
+    }
+
+    private static RunResult Repeat(bool? invariants = true, long dropped = 0, params string[] crossed) =>
+        Samples.Repeat(MatrixRun.Step(1000), 0, Samples.Outcomes(captured: 100), Quiet, invariants: invariants, dropped: dropped, crossed: crossed);
 
     private static IReadOnlyList<RepeatFlaw> FlawsOf(
         RunOutcome wanted, PaymentOutcomes outcomes, QueueWait queue, PaymentCost cost, double maxForeignCores = RepeatFlaw.DefaultMaxForeignCores) =>

@@ -85,6 +85,12 @@ public sealed record K6Result(
     long Dropped,
     IReadOnlyList<string> CrossedThresholds)
 {
+    private const string DroppedMetric = "dropped_iterations";
+
+    /// <summary>The crossed thresholds of latency and errors. Of the dropped iterations RunResult.LoadDelivered tells.</summary>
+    public IReadOnlyList<string> CrossedPerformance { get; } =
+        [.. CrossedThresholds.Where(threshold => !threshold.StartsWith($"{DroppedMetric} ", StringComparison.Ordinal))];
+
     /// <summary>
     /// The share of 202 among the requests of the other merchants: the bank gave no decision in time, by a timeout,
     /// a 500 or an open circuit, and the payment waits for recovery. 0 if there were no such requests.
@@ -124,7 +130,7 @@ public sealed record K6Result(
             Hot202: (long)Get("http_reqs{merchant:hot,status:202}", "count"),
             OtherRequests: (long)Get("http_reqs{merchant:other}", "count"),
             Other202: (long)Get("http_reqs{merchant:other,status:202}", "count"),
-            Dropped: (long)Get("dropped_iterations", "count"),
+            Dropped: (long)Get(DroppedMetric, "count"),
             CrossedThresholds: crossed);
     }
 }
