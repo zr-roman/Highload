@@ -78,6 +78,51 @@ The smoke test can also be run on its own, after a push of manifests once Argo C
 
 The rollout uses everything that was set up at stage 2: readiness, the `preStop` pause, the PDB.
 
+### Upgrading Payments.Api from a version before 30 Dec 2026
+
+Needed once, when crossing commit `70aeb60`. The old version sent the void before writing `voided`. If the bank's answer was lost, the payment stayed in `authorized` although its authorization was already canceled. The new version does not create such rows, but it would take an old one for an ordinary payment: it would ask the antifraud service and, on "allow", capture the payment without a hold ([Decisions](decisions.md)). During a rolling update old and new pods run together, so the queue is checked before the rollout.
+
+**The usual way.** Stop the load, wait a minute and make sure that no payments are in `authorized`:
+
+```powershell
+$pg = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'
+kubectl -n highload exec $pg -c postgres -- psql -d payments -c "SELECT count(*) FROM payments p JOIN pending_payments q USING (id) WHERE p.status = 'authorized'"
+```
+
+If the count is zero, roll out. Keep the load off until the rollout has finished.
+
+**If the queue does not drain.** Payments.Api is stopped completely, and payment intake is interrupted meanwhile:
+
+1. Stop all pods and wait until they are gone. The HPA does not act at zero replicas, and Argo CD does not restore the number of replicas (`ignoreDifferences`).
+
+   ```powershell
+   kubectl -n highload scale deployment/payments-api --replicas=0
+   kubectl -n highload wait --for=delete pod -l app.kubernetes.io/name=payments-api --timeout=120s
+   ```
+
+2. Move the payments back to `created`. **Only with no pods running:** otherwise the query interferes with payments in progress.
+
+   ```powershell
+   kubectl -n highload exec $pg -c postgres -- psql -d payments -c "UPDATE payments p SET status = 'created', updated_at = now() FROM pending_payments q WHERE q.id = p.id AND p.status = 'authorized'"
+   ```
+
+3. Release the new tag, wait until Argo CD has applied it, and bring the replicas back:
+
+   ```powershell
+   kubectl -n highload scale deployment/payments-api --replicas=2
+   kubectl -n highload rollout status deployment/payments-api
+   ```
+
+Recovery then asks the bank about each payment: a canceled one becomes `voided`, an approved one returns to `authorized` and goes to the antifraud service, and one the bank does not know (the emulator was restarted) is canceled, not captured. Recovery does not take payments in manual review (`manual_review`): a person checks those against the bank.
+
+**After the upgrade** no old pods may remain, and all of them have the new tag:
+
+```powershell
+kubectl -n highload get pods -l app.kubernetes.io/name=payments-api -o custom-columns="POD:.metadata.name,IMAGE:.spec.containers[*].image"
+```
+
+The procedure with the status change has not been tried in the cluster. The transition `authorized` → `created` itself is not new: a payment whose `authorized` was lost in a PostgreSQL crash looks the same, and that case is covered by tests (`AuthorizedCommitTests`).
+
 ## What was verified
 
 | Demonstration | Result |
