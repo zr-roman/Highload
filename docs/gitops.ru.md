@@ -80,48 +80,54 @@ Smoke-тест можно запустить и сам — после push ма�
 
 ### Обновление Payments.Api с версии до 30.12.2026
 
-Нужно один раз, при переходе через коммит `70aeb60`. Старая версия отправляла void до записи `voided`. Если ответ банка терялся, платёж оставался в `authorized`, хотя авторизация уже отменена. Новая версия таких строк не создаёт, но старую приняла бы за обычную: спросила бы антифрод и при allow провела бы платёж без холда ([«Решения»](decisions.ru.md)). Во время rolling update старые и новые поды работают вместе, поэтому очередь проверяется до выкатки.
+Нужно один раз, при переходе через коммит `70aeb60`. Старая версия отправляла void до записи `voided`. Если ответ банка терялся, платёж оставался в `authorized`, хотя авторизация уже отменена. Новая версия таких строк не создаёт, но старую приняла бы за обычную: спросила бы антифрод и при allow провела бы платёж без холда ([«Решения»](decisions.ru.md)).
 
-**Обычный путь.** Остановить нагрузку, подождать минуту и убедиться, что платежей в `authorized` нет:
+Поэтому старые и новые поды не должны работать вместе, и обычный rolling update здесь не подходит. Проверить перед ним, что очередь пуста, недостаточно: старое восстановление берёт и `created` и может создать такую строку сразу после проверки. Payments.Api останавливается целиком, приём платежей прерывается с шага 3 до конца шага 6.
 
-```powershell
-$pg = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'
-kubectl -n highload exec $pg -c postgres -- psql -d payments -c "SELECT count(*) FROM payments p JOIN pending_payments q USING (id) WHERE p.status = 'authorized'"
-```
+1. Приостановить автоматическую синхронизацию Argo CD, чтобы новый тег не выкатился раньше времени:
 
-Ноль — можно выкатывать. До конца выкатки нагрузку не включать.
+   ```powershell
+   kubectl -n argocd patch application highload --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
+   ```
 
-**Если очередь не пустеет.** Payments.Api останавливается целиком, приём платежей на это время прерывается:
+2. Отправить новую версию и дождаться коммита бота «Release: payments-api … (CI)». Поды пока старые.
 
-1. Остановить все поды и дождаться, пока они исчезнут. HPA при нуле реплик не вмешивается, а Argo CD число реплик не возвращает (`ignoreDifferences`).
+3. Остановить все поды. Последняя команда не должна показать ни одного. HPA при нуле реплик не вмешивается, а Argo CD число реплик не возвращает (`ignoreDifferences`).
 
    ```powershell
    kubectl -n highload scale deployment/payments-api --replicas=0
    kubectl -n highload wait --for=delete pod -l app.kubernetes.io/name=payments-api --timeout=120s
+   kubectl -n highload get pods -l app.kubernetes.io/name=payments-api
    ```
 
-2. Вернуть платежи в `created`. **Только без работающих подов:** иначе запрос вмешается в текущие платежи.
+4. Вернуть платежи из `authorized` в `created`. **Только без работающих подов:** иначе запрос вмешается в текущие платежи. `UPDATE 0` значит, что таких платежей не было. Строки, которые уже в `created`, менять не нужно.
 
    ```powershell
+   $pg = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'
    kubectl -n highload exec $pg -c postgres -- psql -d payments -c "UPDATE payments p SET status = 'created', updated_at = now() FROM pending_payments q WHERE q.id = p.id AND p.status = 'authorized'"
    ```
 
-3. Выкатить новый тег, дождаться, пока Argo CD его применит, и вернуть реплики:
+5. Вернуть синхронизацию и дождаться нового тега в Deployment. Вторую команду повторять, пока тег не сменится: **со старым тегом реплики не возвращать**, иначе снова поднимутся старые поды.
+
+   ```powershell
+   kubectl apply -f deploy/argocd/highload.yaml
+   kubectl -n highload get deployment payments-api -o jsonpath='{.spec.template.spec.containers[*].image}'
+   ```
+
+6. Вернуть реплики, убедиться, что у всех подов новый тег, и провести проверочный платёж:
 
    ```powershell
    kubectl -n highload scale deployment/payments-api --replicas=2
    kubectl -n highload rollout status deployment/payments-api
+   kubectl -n highload get pods -l app.kubernetes.io/name=payments-api -o custom-columns="POD:.metadata.name,IMAGE:.spec.containers[*].image"
+   .\deploy\smoke.ps1
    ```
 
-Дальше восстановление само спросит банк о каждом платеже: отменённый станет `voided`, одобренный вернётся в `authorized` и пойдёт к антифроду, а незнакомый банку (эмулятор перезапускался) будет отменён, а не проведён. Платежи на ручном разборе (`manual_review`) восстановление не берёт: их сверяет с банком человек.
+Дальше восстановление само спросит банк о каждом незавершённом платеже: отменённый станет `voided`, одобренный перейдёт в `authorized` и пойдёт к антифроду, а незнакомый банку (эмулятор перезапускался) будет отменён, а не проведён. Платежи на ручном разборе (`manual_review`) восстановление не берёт: их сверяет с банком человек.
 
-**После обновления** старых подов остаться не должно, у всех новый тег:
+**Откат.** Версия до `70aeb60` возвращает и саму ошибку. После отката на неё переход нужно проходить заново, с первого шага.
 
-```powershell
-kubectl -n highload get pods -l app.kubernetes.io/name=payments-api -o custom-columns="POD:.metadata.name,IMAGE:.spec.containers[*].image"
-```
-
-Порядок со сменой статуса на стенде не проверялся. Сам переход `authorized` → `created` не новый: так же выглядит платёж, чей `authorized` пропал при падении PostgreSQL, и этот случай покрыт тестами (`AuthorizedCommitTests`).
+Весь порядок на стенде пока не пройден. Сам переход `authorized` → `created` не новый: так же выглядит платёж, чей `authorized` пропал при падении PostgreSQL, и этот случай покрыт тестами (`AuthorizedCommitTests`).
 
 ## Что проверено
 

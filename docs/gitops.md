@@ -80,48 +80,54 @@ The rollout uses everything that was set up at stage 2: readiness, the `preStop`
 
 ### Upgrading Payments.Api from a version before 30 Dec 2026
 
-Needed once, when crossing commit `70aeb60`. The old version sent the void before writing `voided`. If the bank's answer was lost, the payment stayed in `authorized` although its authorization was already canceled. The new version does not create such rows, but it would take an old one for an ordinary payment: it would ask the antifraud service and, on "allow", capture the payment without a hold ([Decisions](decisions.md)). During a rolling update old and new pods run together, so the queue is checked before the rollout.
+Needed once, when crossing commit `70aeb60`. The old version sent the void before writing `voided`. If the bank's answer was lost, the payment stayed in `authorized` although its authorization was already canceled. The new version does not create such rows, but it would take an old one for an ordinary payment: it would ask the antifraud service and, on "allow", capture the payment without a hold ([Decisions](decisions.md)).
 
-**The usual way.** Stop the load, wait a minute and make sure that no payments are in `authorized`:
+So old and new pods must not run together, and an ordinary rolling update does not fit here. Checking beforehand that the queue is empty is not enough: the old recovery takes `created` payments too and can create such a row right after the check. Payments.Api is stopped completely, and payment intake is interrupted from step 3 to the end of step 6.
 
-```powershell
-$pg = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'
-kubectl -n highload exec $pg -c postgres -- psql -d payments -c "SELECT count(*) FROM payments p JOIN pending_payments q USING (id) WHERE p.status = 'authorized'"
-```
+1. Pause the automatic sync of Argo CD, so that the new tag does not roll out too early:
 
-If the count is zero, roll out. Keep the load off until the rollout has finished.
+   ```powershell
+   kubectl -n argocd patch application highload --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
+   ```
 
-**If the queue does not drain.** Payments.Api is stopped completely, and payment intake is interrupted meanwhile:
+2. Push the new version and wait for the bot's commit "Release: payments-api … (CI)". The pods are still the old ones.
 
-1. Stop all pods and wait until they are gone. The HPA does not act at zero replicas, and Argo CD does not restore the number of replicas (`ignoreDifferences`).
+3. Stop all pods. The last command must show none. The HPA does not act at zero replicas, and Argo CD does not restore the number of replicas (`ignoreDifferences`).
 
    ```powershell
    kubectl -n highload scale deployment/payments-api --replicas=0
    kubectl -n highload wait --for=delete pod -l app.kubernetes.io/name=payments-api --timeout=120s
+   kubectl -n highload get pods -l app.kubernetes.io/name=payments-api
    ```
 
-2. Move the payments back to `created`. **Only with no pods running:** otherwise the query interferes with payments in progress.
+4. Move the payments from `authorized` back to `created`. **Only with no pods running:** otherwise the query interferes with payments in progress. `UPDATE 0` means there were no such payments. Rows already in `created` need no change.
 
    ```powershell
+   $pg = kubectl -n highload get cluster pg -o jsonpath='{.status.currentPrimary}'
    kubectl -n highload exec $pg -c postgres -- psql -d payments -c "UPDATE payments p SET status = 'created', updated_at = now() FROM pending_payments q WHERE q.id = p.id AND p.status = 'authorized'"
    ```
 
-3. Release the new tag, wait until Argo CD has applied it, and bring the replicas back:
+5. Turn the sync back on and wait for the new tag in the Deployment. Repeat the second command until the tag changes: **do not bring the replicas back with the old tag**, or the old pods will start again.
+
+   ```powershell
+   kubectl apply -f deploy/argocd/highload.yaml
+   kubectl -n highload get deployment payments-api -o jsonpath='{.spec.template.spec.containers[*].image}'
+   ```
+
+6. Bring the replicas back, make sure that all pods have the new tag, and make a test payment:
 
    ```powershell
    kubectl -n highload scale deployment/payments-api --replicas=2
    kubectl -n highload rollout status deployment/payments-api
+   kubectl -n highload get pods -l app.kubernetes.io/name=payments-api -o custom-columns="POD:.metadata.name,IMAGE:.spec.containers[*].image"
+   .\deploy\smoke.ps1
    ```
 
-Recovery then asks the bank about each payment: a canceled one becomes `voided`, an approved one returns to `authorized` and goes to the antifraud service, and one the bank does not know (the emulator was restarted) is canceled, not captured. Recovery does not take payments in manual review (`manual_review`): a person checks those against the bank.
+Recovery then asks the bank about each unfinished payment: a canceled one becomes `voided`, an approved one moves to `authorized` and goes to the antifraud service, and one the bank does not know (the emulator was restarted) is canceled, not captured. Recovery does not take payments in manual review (`manual_review`): a person checks those against the bank.
 
-**After the upgrade** no old pods may remain, and all of them have the new tag:
+**Rollback.** A version before `70aeb60` brings the error back too. After a rollback to it, go through the upgrade again from the first step.
 
-```powershell
-kubectl -n highload get pods -l app.kubernetes.io/name=payments-api -o custom-columns="POD:.metadata.name,IMAGE:.spec.containers[*].image"
-```
-
-The procedure with the status change has not been tried in the cluster. The transition `authorized` → `created` itself is not new: a payment whose `authorized` was lost in a PostgreSQL crash looks the same, and that case is covered by tests (`AuthorizedCommitTests`).
+The whole procedure has not been carried out in the cluster yet. The transition `authorized` → `created` itself is not new: a payment whose `authorized` was lost in a PostgreSQL crash looks the same, and that case is covered by tests (`AuthorizedCommitTests`).
 
 ## What was verified
 
