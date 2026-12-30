@@ -124,6 +124,37 @@ public sealed class Stand(string repository, string reports, StandSettings stand
         ]);
     }
 
+    /// <summary>
+    /// Ledger.Service --verify, with the stand still up: the ledger may yet book a payment that is only late. The address
+    /// of both databases goes through the environment, as the mode wants it.
+    /// </summary>
+    public async Task<SeriesVerification> VerifyLedgerAsync(bool ownData, CancellationToken ct)
+    {
+        var settings = new Dictionary<string, string>
+        {
+            ["ConnectionStrings__Payments"] = stand.PaymentsDatabase,
+            ["ConnectionStrings__Ledger"] = stand.LedgerDatabase,
+        };
+        var info = Processes.Info("dotnet",
+            ["run", "--no-build", "-c", "Release", "--no-launch-profile", "--project", Path.Combine("src", "Ledger.Service"), "--", "--verify"], repository, settings);
+
+        var output = new List<string>();
+        int exitCode;
+        // The lines come on two threads, one per stream. Dispose waits for the last of them, so they are read after it.
+        using (var process = new LoggedProcess("Ledger verification", info, Log("ledger-verify.log"), line =>
+        {
+            lock (output)
+                output.Add(line);
+        }))
+        {
+            await process.WaitForExitAsync(ct);
+            exitCode = process.ExitCode;
+        }
+
+        lock (output)
+            return SeriesVerification.Of(exitCode, output, ownData);
+    }
+
     /// <summary>Before the matrix, not in the middle of its first repeat: --redis-pause needs docker and the container.</summary>
     public async Task EnsureRedisCanPauseAsync(CancellationToken ct)
     {

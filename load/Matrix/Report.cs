@@ -18,8 +18,10 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
 
     public string Path => path;
 
-    public void Write(IReadOnlyList<RunResult> results)
+    /// <summary><paramref name="verification"/> is null while the series goes on.</summary>
+    public void Write(IReadOnlyList<RunResult> results, SeriesVerification? verification = null)
     {
+        verification ??= SeriesVerification.Pending(options.Fresh);
         var columns = Columns(settings, options);
         var text = new StringBuilder();
         var resets = options.ResetOnClose ?? settings.ResetsOnClose;
@@ -105,6 +107,8 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
                 .Select(result => (string[])[result.Label, string.Join("; ", result.Flaws.Select(flaw => flaw.Report))]));
         }
 
+        WriteVerification(text, verification);
+
         text.Append("## Цена платежа\n\n");
         string[] costHeaders = ["Исходы", "Платежей/с", .. CostColumns.Select(column => column.Header)];
         Table(text, ["Прогон", .. costHeaders], runs.Select(repeats => CostRow(MedianName(repeats), repeats.First().Run, Counted(repeats))));
@@ -171,13 +175,13 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append(Numbers, $"- **Нагрузка подана** — не отправлено не больше {RunResult.MaxDroppedPercent} % запланированных платежей. Повтор, где нагрузка не подана, остаётся в медианах: k6 пропускает платежи, когда стенд отвечает медленно, ");
         text.Append("и без таких повторов прогон выглядел бы быстрее, чем он есть. Знак «≥» у p99 — задержка занижена: ответов на неотправленные платежи в ней нет.\n");
         text.Append("- **Пороги** — задержка и ошибки из `load/payments.js`; потерянные платежи — в «Нагрузка подана».\n");
-        text.Append("- **Засчитан** — в каждом повторе прогона замер действителен, нагрузка подана, пороги пройдены и журнал сошёлся. Сколько было повторов, эта отметка не проверяет.\n");
+        text.Append("- **Засчитан** — в каждом повторе прогона замер действителен, нагрузка подана, пороги пройдены и журнал сошёлся, а сверка после серии с `--fresh` не нашла расхождений. Сколько было повторов, эта отметка не проверяет.\n");
         text.Append("- **Через восстановление** — доля платежей повтора, которым итоговый статус дало восстановление: последнее изменение пришло через `Recovery:StaleAfter` ");
         text.Append(Numbers, $"({Count(settings.StaleAfter.TotalSeconds)} с) или позже после создания. Без антифрода это платежи без ответа банка (те же 202), с ним — ещё и без решения антифрода от порога fail open. ");
         text.Append("**Отменено у other** — сколько платежей остальных продавцов `voided`, **у hot** — доля `voided` от платежей горячего продавца в базе (без 429). **Очередь пуста через** — когда после нагрузки опустела очередь восстановления `pending_payments`; ");
         text.Append("следующий повтор начинается только после этого, и итоги платежей читаются тоже после.\n");
         text.Append(Numbers, $"- **Недействителен** — повтор, после которого очередь восстановления не опустела за {RecoveryWait.AfterLoadTimeout.TotalMinutes:0} мин, или чистый прогон (`--outcomes`), ");
-        text.Append(Numbers, $"где нужным исходом закончилось меньше {RepeatFlaw.PurePercent} % созданных платежей или остались платежи без итогового статуса, или повтор, во время которого посторонние процессы заняли больше {options.MaxForeignCores} логического процессора, или повтор, после которого `/invariants` нарушены или не ответили. ");
+        text.Append(Numbers, $"где нужным исходом закончилось меньше {RepeatFlaw.PurePercent} % созданных платежей или остались платежи без итогового статуса, или повтор, во время которого посторонние процессы заняли больше {options.MaxForeignCores} логического процессора, или повтор, после которого `/invariants` нарушены или не ответили, у проведённого платежа нет проводок или Ledger отклонил событие. ");
         text.Append("В медианы он не входит; «повторов 2 из 3» в названии прогона — сколько повторов в медиане. `/invariants` в медианах — по всем повторам: нарушенный журнал — ошибка в любом из них, и серия на нём останавливается.\n");
         if (options.Antifraud)
         {
@@ -190,7 +194,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
         text.Append("Горячая партиция — та, в которую за прогон пришло больше всего сообщений.\n");
         text.Append("- **Догнал за** — сколько после конца нагрузки outbox пустел, а lag всех партиций становился 0. Замер раз в секунду, поэтому «≤ 1» — догнал сразу.\n");
         text.Append("- **Задержка журнала** — от команды, которая перевела платёж в `captured`, до команды Ledger, которая записала его проводки: outbox, relay, Kafka и пачка Ledger. ");
-        text.Append("По проведённым платежам повтора; время — начало обеих транзакций в PostgreSQL.\n");
+        text.Append("По проведённым платежам повтора, у которых есть проводки; время — начало обеих транзакций в PostgreSQL.\n");
         text.Append(Numbers, $"- **Запись, пик** — быстрее всего Ledger записывал горячую партицию и весь журнал: на сколько продвинулись закоммиченные смещения за {Count(BacklogSummary.PeakWindow.TotalSeconds)} с замеров, в секунду. ");
         text.Append("Пока партиция отстаёт, это скорость её писателя; пока не отстаёт — только то, что в неё приходит.\n");
         text.Append("- **`/invariants`** — проверка журнала после повтора: двойная запись, балансы равны проводкам, сумма всех балансов — ноль. ");
@@ -222,7 +226,7 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
             // Of the invalid repeats as well: a broken ledger is a bug in any of them.
             Agreed(repeats.Select(result => result.Ledger?.Ok).ToList(), "нарушены"),
             // Of all the repeats too: an invalid one confirms nothing.
-            YesNo(repeats.All(result => result.Passed)),
+            YesNo(!verification.RejectsSeries && repeats.All(result => result.Passed)),
         ];
 
         string[] RepeatRow(RunResult result) =>
@@ -233,8 +237,29 @@ public sealed class Report(string path, StandInfo stand, StandSettings settings,
             YesNo(result.LoadDelivered),
             result.PerformancePassed ? "ok" : string.Join(", ", result.K6.CrossedPerformance.Select(threshold => $"`{threshold}`")),
             result.Ledger switch { null => "нет ответа", { Ok: true } => "ok", _ => "нарушены" },
-            YesNo(result.Passed),
+            YesNo(!verification.RejectsSeries && result.Passed),
         ];
+    }
+
+    private static void WriteVerification(StringBuilder text, SeriesVerification verification)
+    {
+        text.Append("## Сверка журнала с Payments.Api\n\n");
+        text.Append(verification.Status switch
+        {
+            VerificationStatus.Pending => "Ещё не выполнялась: она идёт после последнего повтора. До неё отметки «Засчитан» предварительные.",
+            VerificationStatus.Skipped => "Пропущена: платежей `--prefill` намеренно нет в журнале, и сверка нашла бы их все.",
+            VerificationStatus.Passed => "Пройдена: у каждого проведённого платежа есть его проводки, суммы и счета совпадают.",
+            VerificationStatus.Failed => "**Не пройдена.** ",
+            _ => "**Не завершилась**, причина — в `ledger-verify.log`. ",
+        });
+        if (verification.RejectsSeries)
+            text.Append("Базы перед серией очищены, поэтому ни один её прогон не засчитан.");
+        else if (verification.Status is VerificationStatus.Failed or VerificationStatus.NotCompleted)
+            text.Append("Это предупреждение: серия шла без `--fresh`, и расхождение могло остаться от прошлых серий.");
+        text.Append("\n\n");
+
+        if (verification.Findings.Count > 0)
+            text.Append("```text\n").AppendJoin('\n', verification.Findings).Append("\n```\n\n");
     }
 
     private static readonly Column[] CostColumns =

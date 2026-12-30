@@ -57,7 +57,7 @@ public enum RunOutcome
 /// of PaymentRecovery after it (PaymentsTable). Outcomes are the payments of the repeat from the database, once recovery
 /// has finished them; Queue is how the wait for that ended. Inserts and Captures are how many payments one INSERT and
 /// one transition to 'captured' wrote. Delay is how long the captured ones took to reach the ledger, null if there were
-/// none. Antifraud is what the logs of
+/// none; Losses are the payments that did not reach it. Antifraud is what the logs of
 /// Payments.Api tell of its checks, and AntifraudCores the processor of its container, both with --antifraud alone.
 /// Cost is the processor time and the commits of the repeat, for the price of a payment.
 /// MaxForeignCores is what the processes outside the stand may use before the repeat is invalid (--max-foreign-cores).
@@ -77,6 +77,7 @@ public sealed record RunResult(
     StatementSizes Inserts,
     StatementSizes Captures,
     LedgerDelay? Delay,
+    LedgerLosses Losses,
     QueueWait Queue,
     AntifraudEvents? Antifraud,
     double? AntifraudCores,
@@ -91,6 +92,7 @@ public sealed record RunResult(
     [
         .. RepeatFlaw.Of(Run.Outcome, Outcomes, Queue, Cost, MaxForeignCores),
         .. RepeatFlaw.OfLedger(Ledger) is { } broken ? [broken] : Array.Empty<RepeatFlaw>(),
+        .. RepeatFlaw.OfLosses(Losses, Outcomes, Queue),
     ];
 
     /// <summary>The measurement can be trusted and the books are right: the repeat is in the medians.</summary>

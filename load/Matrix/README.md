@@ -87,11 +87,23 @@ A run is invalid if:
 - the `pending_payments` queue did not empty within 5 minutes after the load;
 - in a run of a single outcome (`--outcomes captured`, `declined` or `voided`) less than 99% of the payments **created** ended with the required outcome, or at least one was left without a final status;
 - unrelated processes (everything that does not belong to the test setup: the browser, the antivirus, Windows itself) took on average more than the threshold over the load window: 0.7 of a logical processor or the value of `--max-foreign-cores`. The threshold was chosen on a laptop with 8 logical processors, where they took 0.2–0.6 in calm series; for another machine it has to be chosen again. The threshold of the series is written in the report, and the reason names the three processes with the highest CPU usage;
-- `/invariants` returned `ok: false` or did not answer after the run: the numbers of a platform whose journal is not known to be right are not a result.
+- `/invariants` returned `ok: false` or did not answer after the run: the numbers of a platform whose journal is not known to be right are not a result;
+- a captured payment has no postings in the journal although the outbox and the Ledger lag are empty: `/invariants` does not see such a loss. The first 20 identifiers are in `run-<label>-missing.txt`;
+- the Ledger rejected at least one event during the run (the table `rejected_events` grew).
 
 Such a run stays in the report with its reason and its numbers, but is not included in the medians or in the check of the outcome costs; next to the name of the run you can see how many runs are in the median. The series continues when the queue empties: Matrix waits for it for up to 15 more minutes and then **stops the series** with an error and the code `1`. The finished runs stay in the report. If only payments in manual review (`manual_review`) are left in the queue, the series stops at once: recovery no longer picks them up, and there is nothing to wait for.
 
-After `ok: false` Matrix also **stops the series** with the code `1`: the check reads the whole journal, so every following run would fail it too. Look into the cause before the next series with `--fresh`: it deletes the data. A run without an answer does not stop the series.
+After `ok: false` Matrix also **stops the series** with the code `1`: the check reads the whole journal, so every following run would fail it too. Look into the cause before the next series with `--fresh`: it deletes the data. A run without an answer, with lost postings or with rejected events does not stop the series: it does not affect the check of the following ones.
+
+### Verification after the series
+
+After the last run, while the platform is still up, Matrix runs [`Ledger.Service --verify`](../../docs/observability.md#reconciling-the-ledger-with-paymentsapi---verify): it compares every captured payment with its postings, including the amounts and the accounts. The output is in `table.md` and `ledger-verify.log`.
+
+- With `--fresh` all the data in the databases belongs to this series. If the verification found a difference or did not finish, no scenario passes, and the exit code is `1`.
+- Without `--fresh` it is only a warning: the difference may be left from earlier series.
+- With `--prefill` the verification is skipped: those payments are not in the journal on purpose.
+
+If the series was stopped earlier, there was no verification, and the "Засчитан" marks in the report are preliminary.
 
 ### Which scenarios pass
 
@@ -102,7 +114,7 @@ An overload is a result, not a measurement error, so it is marked separately fro
 | "(недействителен)" next to the name | the measurement is reliable and the journal is right (see above) | the run is not in the medians |
 | "Нагрузка подана" (load delivered) | k6 dropped no more than 1% of the planned payments (`dropped_iterations`) | the run stays in the medians, and its p99 has the sign "≥" |
 | "Пороги" (thresholds) | the latency and error thresholds of `load/payments.js` hold | the run stays in the medians |
-| "Засчитан" (passed) | all of the above, in every run of the scenario | the platform is not shown to sustain this rate |
+| "Засчитан" (passed) | all of the above, in every run of the scenario, and the verification of a series with `--fresh` found no differences | the platform is not shown to sustain this rate |
 
 Runs with dropped payments are kept in the medians on purpose. k6 usually drops iterations because the platform answers slowly and all virtual users are waiting; without such runs only the lucky ones would be left. The p99 of such a run is a lower bound: the payments that were not sent have no response time.
 
@@ -115,7 +127,7 @@ The first Ctrl+C stops the work and starts a regular shutdown of the test setup'
 | Code | Value |
 |---|---|
 | `0` | the series was completed |
-| `1` | error: wrong parameters, the preflight check failed, the platform crashed, the recovery queue did not empty, or the journal invariants are broken |
+| `1` | error: wrong parameters, the preflight check failed, the platform crashed, the recovery queue did not empty, the journal invariants are broken, or the verification after a series with `--fresh` did not pass |
 | `130` | stopped with Ctrl+C |
 
 ## Matrix scenarios
@@ -197,7 +209,7 @@ For every run Matrix calculates how much CPU time of PostgreSQL, Payments.Api, t
 - **WAL writes** show how many times PostgreSQL wrote the log to disk (`wal_write` in `pg_stat_wal`), for the whole server. A commit that does not wait for the disk stays in "Commits" but saves a write. The flush counter `wal_sync` would not do here: on Windows PostgreSQL writes the log in the `open_datasync` mode by default, where the write itself waits for the disk, and `wal_sync` is always zero. Since PostgreSQL 18 there is no `wal_write` in `pg_stat_wal`, and the column shows a dash.
 - **Payments per INSERT** shows how many rows one command wrote, the average and p95. It is calculated from the database: `created_at` is the start of the transaction, and it is the same for the payments of one command. Commands that wrote no rows are not visible, and two commands started in the same microsecond count as one (about 0.1% at 1000 per second). Without the batched insert this is 1.0.
 - **Payments per captured write** is the same for the transition to `captured`, among the payments created during the run: those moved by one command have the same `updated_at`. There is no such number for `authorized`: the next transition writes its own time over it. Without transitions written in batches this is 1.0.
-- **Journal delay** (in the medians and in the table of runs) is the time from a payment's transition to `captured` until its postings, p50 and p99: the outbox, the relay with its pause, Kafka and the Ledger batch. It is calculated from `payments.updated_at` and `postings.created_at`: both databases are on one server and share one clock. Payments that are not in the journal are not included; they are visible in the lag.
+- **Journal delay** (in the medians and in the table of runs) is the time from a payment's transition to `captured` until its postings, p50 and p99: the outbox, the relay with its pause, Kafka and the Ledger batch. It is calculated from `payments.updated_at` and `postings.created_at`: both databases are on one server and share one clock. Payments that are not in the journal are not included: they make the run [invalid](#invalid-runs).
 - **By outcome**, the CPU time is measured in separate runs (`--outcomes`). In a mixed run the processor time belongs to processes, not to payments, and it cannot be divided between `captured` and `declined`. `captured` means the bank declines nothing, `declined` means it declines everything, and `voided` means it approves everything while `FakeAntifraud` denies everything. If the series also has `mix`, the report compares the CPU time of the mix calculated from the outcome shares with the measured one.
 - **Limitation:** the outcome groups go one after another, not in round-robin order, so slow minutes of the laptop may fall on one outcome. A difference smaller than the spread between runs should not be treated as a conclusion.
 - Processor time is read only on Windows; administrator rights are not needed. Processes are told apart only by name, and this has a cost:
@@ -230,17 +242,19 @@ The directory also holds the following (where `<label>` is the scenario and run 
 - `run-<label>.html`: the export of the k6 dashboard;
 - `run-<label>-backlog.csv`: the outbox and Ledger lag by second;
 - `run-<label>-cpu.csv`: all processes of the laptop: how many logical processors each took in the background and in the load window;
-- `run-<label>-summary.json`: the summary of the run, only with `--antifraud`;
+- `run-<label>-summary.json`: the summary of the run, only with `--antifraud`; its `Passed` does not take the verification after the series into account;
 - `run-<label>-invariants.json`: the response of the Ledger's `/invariants`;
+- `run-<label>-missing.txt`: the first 20 captured payments without postings, if there are any;
+- `ledger-verify.log`: the verification of the journal against Payments.Api after the series;
 - the logs of the test setup's processes: the bank emulator, Payments.Api, Ledger.Service, and with `--antifraud` also the antifraud service and the build of its image.
 
 The report also records the configuration of the test setup (processor, memory, PostgreSQL settings, connection pool, running containers, warm-up), the commit, the k6 version, the priority of the Docker process and a mark of uncommitted changes. For reproducible measurements keep the repository clean, otherwise the result cannot be tied unambiguously to a version of the code.
 
-During a series Matrix checks that the recovery queue and the outbox are empty and that the Ledger has no lag before a run, and `/invariants` after it. Also look through the service errors: one successful run does not prove that the platform sustains the given rate on another machine or in another configuration.
+During a series Matrix checks that the recovery queue and the outbox are empty and that the Ledger has no lag before a run, and `/invariants`, the postings of every captured payment and the rejected events after it. Also look through the service errors: one successful run does not prove that the platform sustains the given rate on another machine or in another configuration.
 
 ## Tests
 
-Background subtraction, the CPU time per payment, parameter parsing the rules for invalid runs and the marks of the scenarios that pass are covered by the tests in [`tests/Matrix.Tests`](../../tests/Matrix.Tests). They need neither the test setup nor Docker:
+Background subtraction, the CPU time per payment, parameter parsing, the rules for invalid runs and the marks of the scenarios that pass are covered by the tests in [`tests/Matrix.Tests`](../../tests/Matrix.Tests). They need neither the test setup nor Docker:
 
 ```powershell
 dotnet test --project tests\Matrix.Tests\Matrix.Tests.csproj

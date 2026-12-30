@@ -216,6 +216,29 @@ public sealed class ReportTests : IDisposable
         Assert.Equal("нет", Row(Write(MixRepeat(0, postgres: 40), MixRepeat(1, postgres: 40, NotEmpty)), Medians, "1000 (повторов 1 из 2)")["Засчитан"]);
     }
 
+    [Theory]
+    [InlineData(true, "нет", "ни один её прогон не засчитан")]
+    [InlineData(false, "да", "Это предупреждение")]
+    public void Failed_Verification_Rejects_The_Series_Only_If_The_Data_Is_Its_Own(bool ownData, string passed, string explanation)
+    {
+        var report = Write(new SeriesVerification(VerificationStatus.Failed, ownData, ["mismatched: 1."]), MixRepeat(0, postgres: 40));
+
+        Assert.Equal(passed, Row(report, Medians, "1000")["Засчитан"]);
+        Assert.Equal(passed, Row(report, "## Все повторы", "1000a")["Засчитан"]);
+        Assert.Contains(explanation, report, StringComparison.Ordinal);
+        Assert.Contains("mismatched: 1.", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Report_Says_Why_There_Is_No_Verification()
+    {
+        Assert.Contains("отметки «Засчитан» предварительные", Write(MixRepeat(0, postgres: 40)), StringComparison.Ordinal);
+
+        var skipped = Write(SeriesVerification.Skipped, MixRepeat(0, postgres: 40));
+        Assert.Contains("Пропущена: платежей `--prefill`", skipped, StringComparison.Ordinal);
+        Assert.Equal("да", Row(skipped, Medians, "1000")["Засчитан"]);
+    }
+
     [Fact]
     public void Series_Without_Invalid_Repeats_Does_Not_Mention_Them()
     {
@@ -268,6 +291,12 @@ public sealed class ReportTests : IDisposable
         Samples.Repeat(Mix, repeat, Samples.Outcomes(captured: 9800, declined: 200), Samples.Cost(postgres, 10_000), queue);
 
     private string Write(params RunResult[] results) => WriteWith(["--rates", "1000"], results);
+
+    private string Write(SeriesVerification verification, params RunResult[] results)
+    {
+        new Report(path, Samples.Stand, Samples.Settings, MatrixOptions.Parse(["--rates", "1000"])).Write(results, verification);
+        return File.ReadAllText(path);
+    }
 
     private string WriteWith(string[] options, params RunResult[] results)
     {

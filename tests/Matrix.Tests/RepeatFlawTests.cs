@@ -87,6 +87,27 @@ public class RepeatFlawTests
         Assert.False(result.Passed);
     }
 
+    [Fact]
+    public void Lost_Posting_Makes_The_Repeat_Invalid_Though_The_Invariants_Hold()
+    {
+        // Two payments captured, one booked, one event rejected: the books that are there are right.
+        var result = Samples.Repeat(MatrixRun.Step(1000), 0, Samples.Outcomes(captured: 2), Quiet, invariants: true, losses: new LedgerLosses(Missing: 1, RejectedEvents: 1));
+
+        Assert.Equal(
+            ["проведённых платежей без проводок в журнале: 1 из 2", "Ledger отклонил событий за повтор: 1 (таблица `rejected_events`)"],
+            result.Flaws.Select(flaw => flaw.Report));
+        Assert.False(result.Passed);
+    }
+
+    [Fact]
+    public void Rejected_Event_Alone_Makes_The_Repeat_Invalid() =>
+        Assert.Contains("rejected 3 events",
+            Assert.Single(RepeatFlaw.OfLosses(new LedgerLosses(Missing: 0, RejectedEvents: 3), Samples.Outcomes(captured: 2), Samples.EmptyQueue)).Log, StringComparison.Ordinal);
+
+    [Fact]
+    public void Payment_Without_Postings_May_Only_Be_Late_While_Recovery_Is_At_Work() =>
+        Assert.Empty(RepeatFlaw.OfLosses(new LedgerLosses(Missing: 5, RejectedEvents: 0), Samples.Outcomes(captured: 100), NotEmpty));
+
     [Theory]
     [InlineData(1000, true)]    // 1 % of the 100 000 planned: 1000/s for 100 s
     [InlineData(1001, false)]

@@ -140,8 +140,30 @@ public static class MatrixRunner
                 }
         }
 
+        SeriesVerification verification;
+        if (options.PrefillRows > 0)
+        {
+            verification = SeriesVerification.Skipped;
+            Console.WriteLine("The ledger is not verified against Payments.Api: the payments of --prefill are not in it on purpose");
+        }
+        else
+        {
+            Console.WriteLine("Verifying the ledger against Payments.Api");
+            verification = await stand.VerifyLedgerAsync(ownData: options.Fresh, ct);
+            foreach (var finding in verification.Findings)
+                Console.WriteLine($"  {finding}");
+        }
+        report.Write(results, verification);
+
         var invalid = results.Count(result => !result.Valid);
         Console.WriteLine($"Done{(invalid > 0 ? $", {invalid} of {results.Count} repeats INVALID and out of the medians" : "")}: {report.Path}");
+
+        if (verification.RejectsSeries)
+            throw new MatrixException(
+                $"The ledger {(verification.Status == VerificationStatus.Failed ? "does not match Payments.Api" : "could not be verified against Payments.Api")}, " +
+                $"no run of the series passes. See ledger-verify.log next to {report.Path}; --fresh would delete the evidence.");
+        if (verification.Status is VerificationStatus.Failed or VerificationStatus.NotCompleted)
+            Console.WriteLine("  WARNING: the verification of the ledger did not pass. Without --fresh the cause may be the data of an earlier series.");
 
         async Task<RunResult> MeasureAsync(MatrixRun run, string label)
         {
@@ -167,6 +189,7 @@ public static class MatrixRunner
             // A sample of its own, not the last of the background: that one is older by the wait of StopAsync, and the
             // record of every repeat would begin with a gap of 12 s, hiding the real ones.
             var start = await backlog.WaitCaughtUpAsync(ct);
+            var rejectedBefore = await LedgerLosses.CountRejectedAsync(ledgerDatabase, ct);
 
             if (stand.Antifraud is { } antifraud)
             {
@@ -227,7 +250,11 @@ public static class MatrixRunner
             var outcomes = await table.ReadOutcomesAsync(k6Result.Started, k6Result.Finished, settings.StaleAfter, K6.HotMerchant, ct);
             var inserts = await table.ReadInsertSizesAsync(k6Result.Started, k6Result.Finished, ct);
             var captures = await table.ReadCaptureSizesAsync(k6Result.Started, k6Result.Finished, ct);
-            var delay = await LedgerDelay.ReadAsync(payments, ledgerDatabase, k6Result.Started, k6Result.Finished, ct);
+            var arrival = await LedgerDelay.ReadAsync(payments, ledgerDatabase, k6Result.Started, k6Result.Finished, ct);
+            var losses = new LedgerLosses(arrival.Missing.Count, await LedgerLosses.CountRejectedAsync(ledgerDatabase, ct) - rejectedBefore);
+            if (losses.Missing > 0 && queueWait.EmptyAt is not null)
+                await File.WriteAllLinesAsync(Path.Combine(reports, $"run-{label}-missing.txt"),
+                    arrival.Missing.Take(LedgerLosses.SampleSize).Select(payment => payment.ToString()), ct);
 
             var check = await CheckLedgerAsync(label);
             var updatesAfter = await table.ReadUpdatesAsync(ct);
@@ -254,7 +281,8 @@ public static class MatrixRunner
                 Outcomes: outcomes,
                 Inserts: inserts,
                 Captures: captures,
-                Delay: delay,
+                Delay: arrival.Delay,
+                Losses: losses,
                 Queue: queueWait,
                 Antifraud: stand.Antifraud is null ? null : stand.AntifraudEvents(k6Result.Started, k6Result.Finished),
                 AntifraudCores: antifraudCores,

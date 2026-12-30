@@ -35,6 +35,28 @@ public sealed record RepeatFlaw(string Log, string Report)
         _ => new RepeatFlaw("the invariants of the ledger are broken", "инварианты журнала нарушены"),
     };
 
+    /// <summary>
+    /// The flaws of a repeat whose payments did not all reach the ledger; /invariants is ok with that, it is about what is
+    /// booked. If recovery was still at work, a payment without postings may only be late: the repeat is invalid for its
+    /// queue already, and nothing is said of a loss.
+    /// </summary>
+    public static IReadOnlyList<RepeatFlaw> OfLosses(LedgerLosses losses, PaymentOutcomes outcomes, QueueWait queue)
+    {
+        var flaws = new List<RepeatFlaw>();
+
+        if (losses.Missing > 0 && queue.EmptyAt is not null)
+            flaws.Add(new RepeatFlaw(
+                $"{losses.Missing} of {outcomes.Captured} captured payments have no postings in the ledger",
+                string.Create(Numbers, $"проведённых платежей без проводок в журнале: {losses.Missing:#,0} из {outcomes.Captured:#,0}")));
+
+        if (losses.RejectedEvents > 0)
+            flaws.Add(new RepeatFlaw(
+                $"the ledger rejected {losses.RejectedEvents} events during the repeat, see rejected_events",
+                string.Create(Numbers, $"Ledger отклонил событий за повтор: {losses.RejectedEvents:#,0} (таблица `rejected_events`)")));
+
+        return flaws;
+    }
+
     /// <summary>What makes the measurement itself unreliable; none: it can be trusted.</summary>
     public static IReadOnlyList<RepeatFlaw> Of(RunOutcome wanted, PaymentOutcomes outcomes, QueueWait queue, PaymentCost cost, double maxForeignCores)
     {

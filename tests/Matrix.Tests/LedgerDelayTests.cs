@@ -37,4 +37,15 @@ public class LedgerDelayTests
             LedgerDelay.Of(captured, new Dictionary<Guid, DateTime> { [both] = CapturedAt.AddMilliseconds(7), [ofTheWarmUp] = CapturedAt.AddMilliseconds(900) }));
         Assert.Null(LedgerDelay.Of(captured, new Dictionary<Guid, DateTime>()));
     }
+
+    [Fact]
+    public void Captured_Payment_Without_A_Posting_Is_Missing_And_Not_Only_Left_Out()
+    {
+        var (booked, lost, ofTheWarmUp) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var captured = new Dictionary<Guid, DateTime> { [booked] = CapturedAt, [lost] = CapturedAt };
+        var written = new Dictionary<Guid, DateTime> { [booked] = CapturedAt.AddMilliseconds(10), [ofTheWarmUp] = CapturedAt };
+
+        Assert.Equal([lost], LedgerDelay.MissingOf(captured, written));
+        Assert.Equal(new LedgerDelay(P50: 10, P99: 10), LedgerDelay.Of(captured, written));
+    }
 }
