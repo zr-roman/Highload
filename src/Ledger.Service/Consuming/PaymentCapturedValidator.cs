@@ -3,9 +3,8 @@ using Contracts;
 namespace Ledger.Service.Consuming;
 
 /// <summary>
-/// Whether an event may be booked. JSON alone does not tell: a missing field becomes a zero or a null, all but the fee,
-/// which is required, so even {"fee":0} is a <see cref="PaymentCaptured"/>. The invariants do not tell either: whatever
-/// the amount and the fee are, the three postings sum to zero.
+/// Whether an event may be booked: the rules of every consumer (<see cref="PaymentEventRules"/>) and the limits of the
+/// ledger. The invariants do not tell a wrong event: whatever the amount and the fee are, the three postings sum to zero.
 /// </summary>
 public static class PaymentCapturedValidator
 {
@@ -19,25 +18,16 @@ public static class PaymentCapturedValidator
     /// </remarks>
     public static string? Validate(PaymentCaptured payment)
     {
-        if (payment.PaymentId == Guid.Empty)
-            return "paymentId is missing or empty";
-
-        if (payment.MerchantId <= 0)
-            return "merchantId is missing or not positive";
+        if (PaymentEventRules.Validate(payment) is { } reason)
+            return reason;
 
         // Not only a wrong posting: an amount near the end of bigint overflows the balance, the statement fails, and the
         // writer repeats the batch without end.
-        if (payment.Amount is <= 0 or > PaymentLimits.MaxAmount)
-            return "amount is missing or out of range";
-
-        if (payment.Fee < 0 || payment.Fee > payment.Amount)
-            return "fee is not between 0 and amount";
+        if (payment.Amount > PaymentLimits.MaxAmount)
+            return "amount is over the limit";
 
         if (payment.Currency != PaymentLimits.SupportedCurrency)
-            return "currency is missing or not supported";
-
-        if (payment.CapturedAt == default)
-            return "capturedAt is missing";
+            return "currency is not supported";
 
         return null;
     }

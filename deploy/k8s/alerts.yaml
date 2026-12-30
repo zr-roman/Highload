@@ -106,6 +106,30 @@ spec:
               Their payments have no postings. The events and the reasons are in rejected_events of the ledger database,
               rows with resolved_at IS NULL (docs/observability.md). The alert clears by itself, the rows stay.
 
+        # The history skips an event it must not write and commits its offset, so no lag shows it. A warning and not
+        # critical as for the Ledger: the history is a copy. Clears by itself 15 minutes after the last event.
+        - alert: HistoryEventsSkipped
+          expr: sum(increase(history_messages_malformed_total{job="history-service"}[15m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "The history skips payment events it must not write"
+            description: "The payments behind them are missing from the history, not from PostgreSQL. kubectl -n highload logs -l app.kubernetes.io/name=history-service --tail=-1 | grep 'Skipping malformed message' gives the partition, the offset and the reason; the backfill brings the payments in (docs/observability.md)."
+
+        # Two ways to fall behind: many events wait, or a few wait and nothing is written for 10 minutes. The second one
+        # sees a history that stands still while there is little traffic; the threshold alone would not.
+        - alert: HistoryConsumerBacklog
+          expr: |
+            sum(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"} >= 0) > 1000
+            or (sum(history_consumer_lag{job="history-service"}) > 0
+              and sum(increase(history_payments_written_total{job="history-service"}[10m])) == 0)
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The history of payments is behind"
+            description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+
         # Payments are taken but do not reach the Ledger: Kafka is down or the relay is stuck. Normally the oldest
         # message waits well under a second. The gauge comes over OTLP and has no staleness marker: after the relay's
         # pod dies, Prometheus keeps its last value for 5 minutes (docs/observability.md, lesson 7).

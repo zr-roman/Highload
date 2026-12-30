@@ -77,6 +77,9 @@ func TestInvalidEventsAreClassifiedBeforeDatabase(t *testing.T) {
 		"uuid":          strings.Replace(captured, `0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42`, `not-a-uuid`, 1),
 		"bad-delimiter": strings.Replace(captured, `0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42`, `0198d3a4X7b2e-7c11-9a55-3f0e6d1b8c42`, 1),
 		"invalid-utf8":  string([]byte{0xff}),
+		"year-10000":    strings.Replace(captured, `2026-12-13T10:15:30.123456Z`, `9999-12-31T23:59:59-01:00`, 1),
+		"year-0":        strings.Replace(captured, `2026-12-13T10:15:30.123456Z`, `0000-06-01T00:00:00Z`, 1),
+		"created-10000": strings.Replace(captured, `2026-12-13T10:15:29.987654Z`, `9999-12-31T23:59:59-01:00`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := Store(context.Background(), "invalid database", "payments.captured", []byte(raw))

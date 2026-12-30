@@ -56,6 +56,39 @@ public sealed class HistoryConsumerTests(ConsumerFixture platform)
     }
 
     [Fact]
+    public async Task Invalid_Event_Does_Not_Block_Valid_History_Documents()
+    {
+        var group = $"history_{Guid.NewGuid():N}";
+        var store = platform.Mongo.NewStore(out _);
+        await using var consumer = await StartAsync(store, group);
+
+        // One merchant, so one key: the valid events share a partition with the wrong ones before and after them.
+        PaymentCaptured[] captured = [Captured() with { MerchantId = 42 }, Captured() with { MerchantId = 42 }];
+        PaymentFinalized[] voided = [Finalized(PaymentFinalStatus.Voided) with { MerchantId = 42 }, Finalized(PaymentFinalStatus.Voided) with { MerchantId = 42 }];
+        var withoutCurrency = Captured() with { MerchantId = 42, Currency = null! };
+        var feeOverAmount = Captured() with { MerchantId = 42, Fee = 160_000 };
+        var withoutStatus = Finalized(null!) with { MerchantId = 42 };
+
+        using (var producer = platform.Kafka.NewProducer())
+        {
+            await ProduceAsync(producer, captured[0]);
+            await ProduceAsync(producer, withoutCurrency);
+            await ProduceAsync(producer, feeOverAmount);
+            await ProduceAsync(producer, captured[1]);
+            await ProduceAsync(producer, voided[0]);
+            await ProduceAsync(producer, withoutStatus);
+            await ProduceAsync(producer, voided[1]);
+        }
+
+        var valid = captured.Select(p => p.PaymentId).Concat(voided.Select(p => p.PaymentId)).ToHashSet();
+        await Eventually.WaitUntilAsync(async () => await CountAsync(store, valid) == valid.Count, CatchUp);
+        await Eventually.WaitUntilAsync(async () => await platform.Kafka.UncommittedAsync(group) == 0, CatchUp);
+
+        Assert.Equal(0, await CountAsync(store, [withoutCurrency.PaymentId, feeOverAmount.PaymentId, withoutStatus.PaymentId]));
+        Assert.Equal(0, consumer.FailedWrites);                                  // skipped, not repeated
+    }
+
+    [Fact]
     public async Task While_MongoDB_Does_Not_Answer_Nothing_Is_Committed_And_The_Batch_Is_Written_After()
     {
         var group = $"history_{Guid.NewGuid():N}";

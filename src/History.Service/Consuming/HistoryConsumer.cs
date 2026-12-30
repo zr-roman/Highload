@@ -183,29 +183,40 @@ public sealed class HistoryConsumer(
         }
         catch (JsonException e)
         {
-            // A broken message must not stop its partition: it is logged and skipped, and its offset is committed with
-            // the batch. The ledger keeps such events in a table (rejected_events); here only the log and the metric tell.
-            HistoryConsumerLog.Malformed(logger, e, result.TopicPartitionOffset);
+            // A wrong event is wrong however often it is read, so it never gets into the batch: what fails in FlushAsync
+            // is then only what may pass when repeated. It is logged and skipped, and its offset is committed with the
+            // batch. No table of such events as in the ledger: PostgreSQL has the payment, and the backfill brings it in.
+            HistoryConsumerLog.Malformed(logger, e, result.TopicPartitionOffset, e.Message);
             metrics.MalformedMessage();
         }
     }
 
-    /// <summary>The document of an event; JsonException for a message that is not one.</summary>
+    /// <summary>The document of an event; JsonException, with the reason, for a message the history must not write.</summary>
     public static PaymentDocument Parse(string topic, string? json)
     {
         if (json is null)
             throw new JsonException("Empty message");
 
-        var document = topic == global::Contracts.Topics.PaymentsCaptured
-            ? JsonSerializer.Deserialize(json, ContractsJson.Default.PaymentCaptured) is { } captured ? PaymentDocument.From(captured) : null
-            : JsonSerializer.Deserialize(json, ContractsJson.Default.PaymentFinalized) is { } finalized ? PaymentDocument.From(finalized) : null;
+        if (topic == global::Contracts.Topics.PaymentsCaptured)
+        {
+            var captured = JsonSerializer.Deserialize(json, ContractsJson.Default.PaymentCaptured);
+            ThrowIfInvalid(captured is null ? "no payment" : PaymentEventRules.Validate(captured));
 
-        // A PaymentCaptured written before stage 5 has no createdAt: the history could not order it. Such messages
-        // are gone from the topic within its retention; the backfill from PostgreSQL brings those payments in.
-        if (document is null || document.CreatedAt == default)
-            throw new JsonException("Not a payment of the history: no payment, or no createdAt");
+            // A PaymentCaptured written before stage 5 has no createdAt: the history could not order it. Such messages
+            // are gone from the topic within its retention; the backfill from PostgreSQL brings those payments in.
+            ThrowIfInvalid(captured!.CreatedAt == default ? "createdAt is missing" : null);
+            return PaymentDocument.From(captured);
+        }
 
-        return document;
+        var finalized = JsonSerializer.Deserialize(json, ContractsJson.Default.PaymentFinalized);
+        ThrowIfInvalid(finalized is null ? "no payment" : PaymentEventRules.Validate(finalized));
+        return PaymentDocument.From(finalized!);
+    }
+
+    private static void ThrowIfInvalid(string? reason)
+    {
+        if (reason is not null)
+            throw new JsonException(reason);
     }
 
     private bool Due(ConsumerOptions settings)
@@ -300,8 +311,8 @@ internal static partial class HistoryConsumerLog
     [LoggerMessage(EventId = 1004, Level = LogLevel.Error, Message = "Kafka consume failed: {Reason}")]
     internal static partial void ConsumeFailed(ILogger logger, Exception? exception, string reason);
 
-    [LoggerMessage(EventId = 1005, Level = LogLevel.Error, Message = "Skipping malformed message at {Offset}")]
-    internal static partial void Malformed(ILogger logger, Exception? exception, TopicPartitionOffset offset);
+    [LoggerMessage(EventId = 1005, Level = LogLevel.Error, Message = "Skipping malformed message at {Offset}: {Reason}")]
+    internal static partial void Malformed(ILogger logger, Exception? exception, TopicPartitionOffset offset, string reason);
 
     [LoggerMessage(EventId = 1006, Level = LogLevel.Information, Message = "The history is written again: {Count} payments, the partitions resumed")]
     internal static partial void Resumed(ILogger logger, int count);

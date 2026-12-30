@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Contracts;
 using History.Service.Consuming;
 using History.Service.History;
@@ -21,5 +23,37 @@ public sealed class EventContractTests
             Guid.Parse(id), MerchantId: 42, Amount: 150_000, fee, "RUB", status,
             CreatedAt: DateTimeOffset.Parse("2026-12-30T10:15:29.987654Z", CultureInfo.InvariantCulture),
             FinalizedAt: DateTimeOffset.Parse(finalizedAt, CultureInfo.InvariantCulture)), document);
+    }
+
+    /// <summary>The same events with one field spoiled; no value: the field is not there.</summary>
+    [Theory]
+    [InlineData("captured", "paymentId", null)]
+    [InlineData("captured", "merchantId", null)]
+    [InlineData("captured", "amount", "-1")]
+    [InlineData("captured", "fee", "160000")]
+    [InlineData("captured", "currency", null)]
+    [InlineData("captured", "currency", "null")]
+    [InlineData("captured", "capturedAt", null)]
+    [InlineData("captured", "createdAt", null)]
+    [InlineData("voided", "paymentId", null)]
+    [InlineData("voided", "merchantId", "0")]
+    [InlineData("voided", "amount", null)]
+    [InlineData("voided", "currency", "null")]
+    [InlineData("voided", "status", null)]
+    [InlineData("voided", "status", "null")]
+    [InlineData("voided", "status", "\"captured\"")]
+    [InlineData("voided", "createdAt", null)]
+    [InlineData("voided", "finalizedAt", null)]
+    public void Event_With_A_Wrong_Field_Is_Refused_For_That_Field(string status, string field, string? value)
+    {
+        var json = JsonNode.Parse(ContractFile.Read($"payment-{status}.json"))!.AsObject();
+        Assert.True(json.Remove(field));
+        if (value is not null)
+            json[field] = JsonNode.Parse(value);
+
+        var topic = status == "captured" ? Topics.PaymentsCaptured : Topics.PaymentsFinalized;
+        var error = Assert.Throws<JsonException>(() => HistoryConsumer.Parse(topic, json.ToJsonString()));
+
+        Assert.StartsWith(field + " ", error.Message, StringComparison.Ordinal);
     }
 }

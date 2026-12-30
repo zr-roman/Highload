@@ -53,6 +53,13 @@ type envelope struct {
 
 func timestamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000Z") }
 
+// representable tells whether timestamp gives a time that can be read back and stored. An offset can move a time that
+// JSON accepts out of the years 1 to 9999 in UTC; without this check such an event stopped the consumer at every start.
+func representable(t time.Time) bool {
+	year := t.UTC().Year()
+	return year >= 1 && year <= 9999
+}
+
 func decode(topic string, raw []byte) (payment, envelope, error) {
 	var p payment
 	if !utf8.Valid(raw) {
@@ -76,6 +83,9 @@ func decode(topic string, raw []byte) (payment, envelope, error) {
 	}
 	if p.PaymentID == "" || p.MerchantID <= 0 || p.Amount <= 0 || p.Currency == "" || p.CreatedAt.IsZero() || final.IsZero() {
 		return p, envelope{}, fmt.Errorf("%w: missing or invalid required fields", ErrInvalidEvent)
+	}
+	if !representable(p.CreatedAt) || !representable(final) {
+		return p, envelope{}, fmt.Errorf("%w: time out of range", ErrInvalidEvent)
 	}
 	var uuid pgtype.UUID
 	if len(p.PaymentID) != 36 || p.PaymentID[8] != '-' || p.PaymentID[13] != '-' || p.PaymentID[18] != '-' || p.PaymentID[23] != '-' || uuid.Scan(p.PaymentID) != nil {

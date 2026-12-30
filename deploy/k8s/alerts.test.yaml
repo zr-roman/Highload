@@ -228,6 +228,77 @@ tests:
         alertname: WebhookEventsSkipped
         exp_alerts: []
 
+  # And for one the history has skipped.
+  - interval: 30s
+    input_series:
+      - series: 'history_messages_malformed_total{job="history-service",instance="pod1"}'
+        values: '0x4 1x60'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: HistoryEventsSkipped
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: HistoryEventsSkipped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The history skips payment events it must not write"
+              description: "The payments behind them are missing from the history, not from PostgreSQL. kubectl -n highload logs -l app.kubernetes.io/name=history-service --tail=-1 | grep 'Skipping malformed message' gives the partition, the offset and the reason; the backfill brings the payments in (docs/observability.md)."
+      - eval_time: 20m
+        alertname: HistoryEventsSkipped
+        exp_alerts: []
+
+  # Many events wait for the history, although it writes.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '0 1200 1200 1200 1200 1200 0'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: HistoryConsumerBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The history of payments is behind"
+              description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+      - eval_time: 3m
+        alertname: HistoryConsumerBacklog
+        exp_alerts: []
+
+  # A few events wait. While the history writes that is ordinary work; once it has written nothing for 10 minutes it stands.
+  - interval: 30s
+    input_series:
+      - series: 'history_consumer_lag{job="history-service",instance="pod1",topic="payments.captured",partition="0"}'
+        values: '3x80'
+      - series: 'history_payments_written_total{job="history-service",instance="pod1",status="captured"}'
+        values: '0+5x20 100x60'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HistoryConsumerBacklog
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HistoryConsumerBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The history of payments is behind"
+              description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+
+  # Nothing written and nothing waiting: no payments, no alert.
+  - interval: 30s
+    input_series:
+      - series: 'history_consumer_lag{job="history-service",instance="pod1",topic="payments.captured",partition="0"}'
+        values: '0x80'
+      - series: 'history_payments_written_total{job="history-service",instance="pod1",status="captured"}'
+        values: '100x80'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: HistoryConsumerBacklog
+        exp_alerts: []
+
   # A missing group (including a group without committed offsets) must not look like zero lag.
   - interval: 30s
     input_series:
