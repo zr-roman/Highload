@@ -86,21 +86,37 @@ The payment status is also the state of the saga ([`PaymentSaga`](src/Payments.A
 
 ```mermaid
 stateDiagram-v2
+    state "voided, void not yet confirmed by the bank" as owed
     [*] --> created: POST /payments
     created --> authorized: bank approved
-    created --> voided: bank does not know the payment (recovery, void at the bank) or has already cancelled the authorization
     created --> declined: bank declined
+    created --> voided: bank has already cancelled the authorization
+    created --> owed: bank does not know the payment (recovery)
     authorized --> captured: antifraud allowed or fail open
-    authorized --> voided: antifraud denied, then void at the bank
+    authorized --> owed: antifraud denied
+    owed --> voided: bank confirmed that nothing is held
     captured --> [*]: payments.captured, then the Ledger
-    voided --> [*]: payments.finalized
+    voided --> [*]
     declined --> [*]: payments.finalized
 ```
 
 - **`created` and `authorized`: the payment is in progress.** It sits in the `pending_payments` recovery queue; the client got a 202 and learns the outcome through `GET /payments/{id}`. A payment stays in `created` if the bank did not answer. It stays in `authorized` if the antifraud service did not answer and the payment is 500 ₽ or more (or is being checked by recovery). In the Kubernetes cluster, a payment that is in progress for more than 5 minutes raises the `PaymentsStuckInCreated` or `PaymentsStuckInAuthorized` alert.
 - **Recovery continues from the recorded status.** From `created` it asks the bank for its decision instead of authorizing again. If there is no decision (404), the payment becomes `voided`, and only then does a void go to the bank: an authorization that reaches the bank later will not place a hold. From `authorized` it goes to the antifraud service, which answers a repeated check with its stored decision. A denial is first written as `voided`, and only then does the void go to the bank, so a payment with a canceled authorization cannot be captured. Only a payment under 500 ₽ (`Antifraud:FailOpenBelowAmount`) can be captured without a check (fail open), and only within the original request. Background recovery always requires a decision, because no client is waiting.
 - **`captured`, `declined` and `voided` are final.** Each of them writes an event to the outbox: a captured payment writes `PaymentCaptured` to the `payments.captured` topic, and a declined or voided one writes `PaymentFinalized` to `payments.finalized`. The Ledger reads only `payments.captured`. With `declined` and `voided` no money has moved: the hold at the bank was released or never placed. There is one temporary exception: for a payment canceled by recovery or denied by the antifraud service, the void may not have reached the bank yet, and until the bank answers the payment stays in the recovery queue.
-- **`created` → `voided`** is a rare case: either the authorization never reached the bank and recovery canceled the payment itself, or the bank answered that the authorization of this payment had already been canceled.
+- **`created` → `voided`** is a rare case: either the authorization never reached the bank and recovery canceled the payment itself, or the bank answered that the authorization of this payment had already been canceled. A third case is possible only with `PaymentStore:AsyncAuthorizedCommit` (off by default): the antifraud service denied the payment, and the `authorized` record was lost in a PostgreSQL crash.
+
+All transitions. Each is one SQL statement with the source status in its `WHERE`: of two simultaneous transitions of one payment one wins, and the other changes nothing. There are no other transitions; [`PaymentTransitionTableTests`](tests/Payments.Api.Tests/Payments/PaymentTransitionTableTests.cs) checks every statement from every status.
+
+| What happened | `PaymentStore` statement | From | To | Outbox event | `pending_payments` |
+|---|---|---|---|---|---|
+| Bank approved | `MarkAuthorizedAsync`, `MarkAuthorizedBatchAsync` | `created` | `authorized` | none | stays |
+| Antifraud allowed or fail open | `MarkCapturedAsync`, `MarkCapturedBatchAsync` | `authorized` | `captured` | `payments.captured` | deleted |
+| Bank declined | `MarkDeclinedAsync` | `created` | `declined` | `payments.finalized` | deleted |
+| Bank has already cancelled the authorization | `MarkVoidedAsync` | `created`, `authorized` | `voided` | `payments.finalized` | deleted |
+| Antifraud denied | `MarkDeniedAsync` | `created`, `authorized` | `voided` | `payments.finalized` | stays with `bank_void_owed` |
+| Bank does not know the payment | `MarkReversedAsync` | `created` | `voided` | `payments.finalized` | stays with `bank_void_owed` |
+
+`bank_void_owed` is a debt to the bank: the void is not confirmed yet. The status is already final and the event is already written. Once the bank confirms that nothing is held, `SettleVoidAsync` deletes the row from the queue. After five failures the payment stays `voided` with the debt and waits for manual review.
 
 ## Guarantees and their cost
 

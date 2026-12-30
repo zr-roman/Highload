@@ -86,21 +86,37 @@ Invoke-RestMethod http://localhost:5200/balances/merchants/42
 
 ```mermaid
 stateDiagram-v2
+    state "voided, void в банк ещё не подтверждён" as owed
     [*] --> created: POST /payments
     created --> authorized: банк одобрил
-    created --> voided: банк о платеже не знает (восстановление, void в банке) или уже отменил авторизацию
     created --> declined: банк отклонил
+    created --> voided: банк уже отменил авторизацию
+    created --> owed: банк о платеже не знает (восстановление)
     authorized --> captured: антифрод разрешил или fail open
-    authorized --> voided: антифрод отказал, затем void в банке
+    authorized --> owed: антифрод отказал
+    owed --> voided: банк подтвердил, что холда нет
     captured --> [*]: payments.captured, затем Ledger
-    voided --> [*]: payments.finalized
+    voided --> [*]
     declined --> [*]: payments.finalized
 ```
 
 - **`created` и `authorized` — платёж в работе.** Он лежит в очереди восстановления `pending_payments`, клиент получил 202 и узнаёт итог через `GET /payments/{id}`. В `created` платёж остаётся, если банк не ответил. В `authorized` — если не ответил антифрод, а платёж от 500 ₽ или его проверяет восстановление. На стенде в Kubernetes платёж, который в работе дольше 5 минут, поднимает алерт `PaymentsStuckInCreated` или `PaymentsStuckInAuthorized`.
 - **Восстановление продолжает с записанного статуса.** Из `created` оно спрашивает у банка решение, а не авторизует заново; если решения нет (404), платёж становится `voided`, и только после этого в банк уходит void: авторизация, которая дойдёт до банка позже, холда не поставит. Из `authorized` оно идёт к антифроду, и тот на повторную проверку отвечает сохранённым решением. Отказ сначала записывается как `voided`, и только потом в банк уходит void, поэтому платёж с отменённой авторизацией провести нельзя. Без проверки (fail open) проводится только платёж меньше 500 ₽ (`Antifraud:FailOpenBelowAmount`) и только в запросе: в фоне клиент не ждёт.
 - **`captured`, `declined` и `voided` — итоговые.** Каждый пишет событие в outbox: проведённый платёж — `PaymentCaptured` в топик `payments.captured`, отклонённый и отменённый — `PaymentFinalized` в `payments.finalized`. Ledger читает только `payments.captured`. У `declined` и `voided` деньги не двигались: холд в банке снят или не ставился. Исключение на время: у платежа, отменённого восстановлением или отклонённого антифродом, void может ещё не дойти до банка, и до ответа банка платёж остаётся в очереди восстановления.
-- **`created` → `voided`** — редкий случай: авторизация не дошла до банка, и восстановление отменило платёж само, или банк ответил, что авторизацию этого платежа уже отменили.
+- **`created` → `voided`** — редкий случай: авторизация не дошла до банка, и восстановление отменило платёж само, или банк ответил, что авторизацию этого платежа уже отменили. Третий случай возможен только с `PaymentStore:AsyncAuthorizedCommit` (по умолчанию выключено): антифрод отказал, а запись `authorized` пропала при падении PostgreSQL.
+
+Все переходы. Каждый — одна SQL-команда с исходным статусом в `WHERE`: из двух одновременных переходов одного платежа выигрывает один, второй ничего не меняет. Других переходов нет, это проверяет [`PaymentTransitionTableTests`](tests/Payments.Api.Tests/Payments/PaymentTransitionTableTests.cs): каждая команда из каждого статуса.
+
+| Что случилось | Команда `PaymentStore` | Из | В | Событие в outbox | `pending_payments` |
+|---|---|---|---|---|---|
+| Банк одобрил | `MarkAuthorizedAsync`, `MarkAuthorizedBatchAsync` | `created` | `authorized` | нет | остаётся |
+| Антифрод разрешил или fail open | `MarkCapturedAsync`, `MarkCapturedBatchAsync` | `authorized` | `captured` | `payments.captured` | удаляется |
+| Банк отклонил | `MarkDeclinedAsync` | `created` | `declined` | `payments.finalized` | удаляется |
+| Банк уже отменил авторизацию | `MarkVoidedAsync` | `created`, `authorized` | `voided` | `payments.finalized` | удаляется |
+| Антифрод отказал | `MarkDeniedAsync` | `created`, `authorized` | `voided` | `payments.finalized` | остаётся с `bank_void_owed` |
+| Банк о платеже не знает | `MarkReversedAsync` | `created` | `voided` | `payments.finalized` | остаётся с `bank_void_owed` |
+
+`bank_void_owed` — долг перед банком: void ещё не подтверждён. Статус при этом уже итоговый, и событие уже записано. Когда банк подтвердит, что холда нет, `SettleVoidAsync` удалит строку из очереди. После пяти неудач платёж остаётся в `voided` с долгом и ждёт ручного разбора.
 
 ## Гарантии и их цена
 
