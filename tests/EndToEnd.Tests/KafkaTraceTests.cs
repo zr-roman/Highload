@@ -58,10 +58,20 @@ public sealed class KafkaTraceTests(PlatformFixture platform)
     {
         using var spans = new RecordedSpans(PaymentsTelemetry.ActivitySource, LedgerTelemetry.ActivitySource);
 
-        // The relay publishes a batch, cannot delete it and publishes it again, as after a crash between the two.
+        // The relay publishes the event, its row survives the first DELETE, and the relay publishes it again, as after a
+        // crash between the two. Only events of captured payments: the bank or the antifraud may refuse the first tries,
+        // and a second PaymentFinalized would stay in the topic and break the count of MoneyAddsUpTests.
         await ExecuteAsync("""
-            CREATE FUNCTION keep_outbox() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the outbox stays'; END $$;
-            CREATE TRIGGER keep_outbox BEFORE DELETE ON outbox EXECUTE FUNCTION keep_outbox();
+            CREATE TABLE outbox_kept (id bigint PRIMARY KEY);
+            CREATE FUNCTION keep_outbox() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF OLD.topic = 'payments.captured' THEN
+                    INSERT INTO outbox_kept VALUES (OLD.id) ON CONFLICT DO NOTHING;
+                    IF FOUND THEN RETURN NULL; END IF;
+                END IF;
+                RETURN OLD;
+            END $$;
+            CREATE TRIGGER keep_outbox BEFORE DELETE ON outbox FOR EACH ROW EXECUTE FUNCTION keep_outbox();
             """);
         ActivityContext trace;
         PaymentResponse payment;
@@ -74,7 +84,7 @@ public sealed class KafkaTraceTests(PlatformFixture platform)
         }
         finally
         {
-            await ExecuteAsync("DROP TRIGGER keep_outbox ON outbox; DROP FUNCTION keep_outbox()");
+            await ExecuteAsync("DROP TRIGGER keep_outbox ON outbox; DROP FUNCTION keep_outbox(); DROP TABLE outbox_kept");
         }
 
         var message = Assert.Single((await CapturedTracesAsync())[payment.Id].Distinct());
