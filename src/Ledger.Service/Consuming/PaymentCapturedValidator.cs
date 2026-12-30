@@ -3,9 +3,9 @@ using Contracts;
 namespace Ledger.Service.Consuming;
 
 /// <summary>
-/// Whether an event may be booked. JSON alone does not tell: a missing field becomes a zero or a null, so even {} is a
-/// <see cref="PaymentCaptured"/>. The invariants do not tell either: whatever the amount and the fee are, the three
-/// postings sum to zero.
+/// Whether an event may be booked. JSON alone does not tell: a missing field becomes a zero or a null, all but the fee,
+/// which is required, so even {"fee":0} is a <see cref="PaymentCaptured"/>. The invariants do not tell either: whatever
+/// the amount and the fee are, the three postings sum to zero.
 /// </summary>
 public static class PaymentCapturedValidator
 {

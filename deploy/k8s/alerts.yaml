@@ -258,6 +258,15 @@ spec:
           annotations:
             summary: "Webhook Kafka consumer is behind"
             description: "Check the webhook service, database and Kafka; missing offsets are not zero."
+        # The consumer skips an event it cannot decode and commits its offset, so no lag shows it. One is enough: Payments.Api
+        # writes all events with the same SQL, and the next ones are likely to be the same. Clears 15 minutes after the last.
+        - alert: WebhookEventsSkipped
+          expr: sum(increase(webhook_inbox_invalid_events_total{job="webhook-service"}[15m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "Webhook-service skips payment events it cannot read"
+            description: "Merchants with a subscription get no webhook for them. kubectl -n highload logs -l app.kubernetes.io/name=webhook-service --tail=-1 | grep 'skipping invalid payment event' gives the partition and the offset; Kafka keeps the event for an hour (docs/observability.md)."
         - alert: WebhookKafkaOffsetsIncomplete
           expr: |
             (count(kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured"} >= 0) < 8)

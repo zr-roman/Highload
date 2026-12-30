@@ -12,7 +12,7 @@ public sealed class PaymentCapturedValidatorTests
 
     public static TheoryData<PaymentCaptured, string> Invalid => new()
     {
-        { JsonSerializer.Deserialize("{}", ContractsJson.Default.PaymentCaptured)!, "paymentId" },
+        { JsonSerializer.Deserialize("""{"fee":0}""", ContractsJson.Default.PaymentCaptured)!, "paymentId" },
         { Valid with { PaymentId = Guid.Empty }, "paymentId" },
         { Valid with { MerchantId = 0 }, "merchantId" },
         { Valid with { MerchantId = -1 }, "merchantId" },

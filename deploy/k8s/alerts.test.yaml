@@ -205,6 +205,29 @@ tests:
         alertname: LedgerEventsRejected
         exp_alerts: []
 
+  # The same for an event webhook-service has skipped.
+  - interval: 30s
+    input_series:
+      - series: 'webhook_inbox_invalid_events_total{job="webhook-service",instance="pod1"}'
+        values: '0x4 1x60'
+      - series: 'webhook_inbox_invalid_events_total{job="webhook-service",instance="pod2"}'
+        values: '0x64'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WebhookEventsSkipped
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: WebhookEventsSkipped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook-service skips payment events it cannot read"
+              description: "Merchants with a subscription get no webhook for them. kubectl -n highload logs -l app.kubernetes.io/name=webhook-service --tail=-1 | grep 'skipping invalid payment event' gives the partition and the offset; Kafka keeps the event for an hour (docs/observability.md)."
+      - eval_time: 20m
+        alertname: WebhookEventsSkipped
+        exp_alerts: []
+
   # A missing group (including a group without committed offsets) must not look like zero lag.
   - interval: 30s
     input_series:

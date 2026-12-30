@@ -280,7 +280,7 @@ public class PaymentsConsumer(
         }
         catch (JsonException e)
         {
-            return (null, "the message is not the JSON of a payment", e);
+            return (null, "the message is not the JSON of a payment, or it has no fee", e);
         }
     }
 

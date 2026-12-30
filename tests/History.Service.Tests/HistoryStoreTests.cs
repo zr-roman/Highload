@@ -89,6 +89,8 @@ public sealed class HistoryStoreTests(MongoFixture mongo)
     [InlineData("payments.captured", "null")]
     // A PaymentCaptured from before stage 5: no createdAt.
     [InlineData("payments.captured", """{"paymentId":"0193a0a0-0000-7000-8000-000000000001","merchantId":42,"amount":150000,"fee":3000,"currency":"RUB","capturedAt":"2026-11-24T12:00:00Z"}""")]
+    // No fee: it would go to the history as a payment that was free.
+    [InlineData("payments.captured", """{"paymentId":"0193a0a0-0000-7000-8000-000000000001","merchantId":42,"amount":150000,"currency":"RUB","capturedAt":"2026-11-24T12:00:00Z","createdAt":"2026-11-24T12:00:00Z"}""")]
     public void Message_That_Is_Not_A_Payment_Of_The_History_Is_Malformed(string topic, string? json) =>
         Assert.Throws<JsonException>(() => HistoryConsumer.Parse(topic, json));
 

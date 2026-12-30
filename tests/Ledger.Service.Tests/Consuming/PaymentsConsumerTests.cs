@@ -143,6 +143,8 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
         string?[] events =
         [
             "{}",
+            """{"fee":0}""",
+            valid.Replace("\"fee\":3000,", "", StringComparison.Ordinal),      // would be booked without its fee
             "not json",
             "null",
             null,
