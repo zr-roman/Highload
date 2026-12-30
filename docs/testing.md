@@ -9,19 +9,19 @@ Docker Desktop must be running: the tests start Postgres, Kafka and Redis in con
 
 Twelve parts are covered at the moment.
 
-**The bank client** ([`tests/Payments.Api.Tests/Acquiring`](../tests/Payments.Api.Tests/Acquiring)): 27 tests that make no network calls: `HttpAcquirer` with the real resilience pipeline over a stub `HttpMessageHandler`, with the settings from `appsettings.json` (only the pause between attempts is removed). The tests advance a simulated clock, so a busy laptop does not run into the timeouts:
+**The bank client** ([`tests/Payments.Api.Tests/Acquiring`](../tests/Payments.Api.Tests/Acquiring)): 34 tests that make no network calls: `HttpAcquirer` with the real resilience pipeline over a stub `HttpMessageHandler`, with the settings from `appsettings.json` (only the pause between attempts is removed). The tests advance a simulated clock, so a busy laptop does not run into the timeouts:
 - **responses**: approved, declined and voided earlier (a repeated authorization of a canceled payment), with the authorization code; the contract with the emulator: the path and the fields of the request;
 - **failures**: 500 and then 200, a retry with the same `paymentId`; the bank keeps answering 5xx or is unavailable, `Unknown` after all attempts; the bank is silent, `Unknown` before the total timeout;
-- **errors that are not retried**: 400 and 409, an unfamiliar status in the response; a cancellation by the caller is a cancellation, not `Unknown`;
+- **errors that are not retried**: 400 and 409, an unfamiliar status in the response, a response about another payment or without a `paymentId` (to an authorization, a lookup or a void); a cancellation by the caller is a cancellation, not `Unknown`;
 - **circuit breaker**: it opens after a series of failures, and the bank no longer gets requests;
 - **a large merchant's own pipeline**: the bank fails for a merchant with its own quota, that merchant's breaker opens, and the other merchants still get responses from the bank;
 - **looking up a decision**: 200 is a decision, including "voided", and it is a response rather than an error; 404 is "no decision", without retries; 5xx is `Unknown`;
 - **canceling an authorization (void)**: a POST without a body to the payment's path; 404 and 409 are outcomes of their own, without retries; 5xx is a retry with the same `paymentId`, and after all attempts `Unknown`; the bank is silent, `Unknown` within the total timeout; an unfamiliar status in the response is a breach of contract; failed voids of a large merchant open only its own breaker.
 
-**The antifraud client** ([`tests/Payments.Api.Tests/Antifraud`](../tests/Payments.Api.Tests/Antifraud)): 14 tests that make no network calls: `HttpAntifraud` with the real resilience pipeline over a stub handler, as for the bank client, and the `FakeAntifraud` stub. The clock is simulated here too, because an attempt has only 50 ms and a busy machine can miss that deadline:
+**The antifraud client** ([`tests/Payments.Api.Tests/Antifraud`](../tests/Payments.Api.Tests/Antifraud)): 17 tests that make no network calls: `HttpAntifraud` with the real resilience pipeline over a stub handler, as for the bank client, and the `FakeAntifraud` stub. The clock is simulated here too, because an attempt has only 50 ms and a busy machine can miss that deadline:
 - **responses**: allow and deny with the score, the reasons and the version of the rules; the contract with the Python service: the path, camelCase fields, `createdAt` with an offset; an ordinary merchant does not send a class or a quota, a large one sends `large` and its quota;
 - **failures**: a failed attempt is repeated with the same `paymentId`; 500 and 503 (the antifraud service without Redis) give `Unknown` after all attempts; a hung antifraud gives `Unknown` before the total timeout;
-- **contract errors**: 400 and an unfamiliar decision in the response give an exception, not `Unknown`, otherwise fail open would hide the error;
+- **contract errors**: 400, an unfamiliar decision in the response, and a decision on another payment or without a `paymentId` give an exception, not `Unknown`, otherwise fail open would hide the error;
 - **circuit breaker**: an open antifraud breaker stops calling it and does not get in the way of bank calls; the decision notes that the breaker is open, while a 5xx after all attempts does not give such a note;
 - **the stub**: by default it allows everything, it denies approximately the given share of payments, and a repeated check gets the same answer.
 
