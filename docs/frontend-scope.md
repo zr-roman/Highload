@@ -18,7 +18,8 @@ This is not a UI for a real buyer or merchant: the current API has no user authe
 - The frontend sends `POST /payments` with a new unique `Idempotency-Key` and the fields `merchantId`, `amount` (in kopecks), `currency`.
 - After the response it shows the payment ID, the merchant, the amount, the currency, the fee, the creation time and the status.
 - On `202 Accepted` it shows "Обрабатывается" (Processing) and polls `GET /payments/{id}` once a second for up to 30 seconds. Polling stops earlier at a final status: `captured`, `declined` or `voided`. With `created` and `authorized` the payment is considered unfinished; after 30 seconds it can be checked again with the "Обновить статус" (Refresh status) button.
-- When retrying after a network error, the UI reuses the same idempotency key until the outcome of the previous request is known. A new, intentional payment gets a new key.
+- When a payment is sent again, the UI reuses its idempotency key until the outcome is known: a successful response, a `400` or a `422`. After a network error, a timeout, a `429`, a `409`, any other `4xx` or a `5xx` the key is kept. Each unfinished payment (merchant, amount, currency) has its own key, so paying another one does not lose it.
+- If the fields hold a payment whose outcome is unknown, the form says so and offers two actions: "Повторить попытку" (Retry) sends the same key, "Создать новый платёж" (Create a new payment) takes a new one and warns that there may be two payments.
 
 ### 2. Find a payment by ID
 
