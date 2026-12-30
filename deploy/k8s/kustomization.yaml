@@ -62,7 +62,7 @@ configMapGenerator:
 # look unchanged. The tag is the commit the image was built from; newName appears with the first release to ghcr.io.
 images:
   - name: payments-api
-    newTag: 1497dceb34c2
+    newTag: 0b3217baa6e2
     newName: ghcr.io/zr-roman/payments-api
   - name: ledger-service
     newTag: 1497dceb34c2
