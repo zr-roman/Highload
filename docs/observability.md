@@ -157,7 +157,8 @@ The user repeated the drill on 8 December 2026: after four batches the lag grew 
 `LedgerEventsRejected` fires on the first event the Ledger refuses to book: the message is not the JSON of a payment, or a field is missing or out of range. The payment behind such an event is `captured` in Payments.Api and has no postings, so the severity is critical. The rule looks at the growth of `ledger_messages_malformed_total` over 15 minutes and then clears by itself. That does not mean the event is sorted out: the number of those left is `rejectedEvents` in `/invariants`, and the events are in the `ledger` database:
 
 ```sql
-SELECT partition, kafka_offset, reason, convert_from(payload, 'UTF8') AS event, rejected_at
+SELECT topic, partition, kafka_offset, message_timestamp_ms, reason,
+       convert_from(payload, 'UTF8') AS event, rejected_at
 FROM rejected_events WHERE resolved_at IS NULL ORDER BY rejected_at;
 ```
 
@@ -175,8 +176,12 @@ SELECT EXISTS (SELECT FROM processed_payments WHERE payment_id = '00000000-0000-
 
 ```sql
 UPDATE rejected_events SET resolved_at = now()
-WHERE topic = 'payments.captured' AND partition = 0 AND kafka_offset = 123 AND resolved_at IS NULL;
+WHERE topic = 'payments.captured' AND partition = 0 AND kafka_offset = 123
+  AND message_timestamp_ms = 1234567890000 AND resolved_at IS NULL
+RETURNING topic, partition, kafka_offset, message_timestamp_ms, reason, resolved_at;
 ```
+
+Copy all four values of the key from the first query. The time of the message is needed because a topic that was deleted and created anew has the same offsets again: without it the command could mark two events. Exactly one row must come back; none means that the key is wrong or the event is already marked.
 
 ### Events the history has skipped
 

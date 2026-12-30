@@ -157,7 +157,8 @@ History.Service экспортирует метрики чтения через 
 `LedgerEventsRejected` срабатывает на первое же событие, которое Ledger отказался проводить: сообщение — не JSON платежа, либо поле отсутствует или вне допустимых границ. Платёж за таким событием в Payments.Api уже `captured`, а проводок у него нет, поэтому уровень — critical. Правило смотрит на прирост `ledger_messages_malformed_total` за 15 минут и потом гаснет само. Это не значит, что событие разобрано: сколько их осталось, показывает `rejectedEvents` в `/invariants`, а сами события лежат в базе `ledger`:
 
 ```sql
-SELECT partition, kafka_offset, reason, convert_from(payload, 'UTF8') AS event, rejected_at
+SELECT topic, partition, kafka_offset, message_timestamp_ms, reason,
+       convert_from(payload, 'UTF8') AS event, rejected_at
 FROM rejected_events WHERE resolved_at IS NULL ORDER BY rejected_at;
 ```
 
@@ -175,8 +176,12 @@ SELECT EXISTS (SELECT FROM processed_payments WHERE payment_id = '00000000-0000-
 
 ```sql
 UPDATE rejected_events SET resolved_at = now()
-WHERE topic = 'payments.captured' AND partition = 0 AND kafka_offset = 123 AND resolved_at IS NULL;
+WHERE topic = 'payments.captured' AND partition = 0 AND kafka_offset = 123
+  AND message_timestamp_ms = 1234567890000 AND resolved_at IS NULL
+RETURNING topic, partition, kafka_offset, message_timestamp_ms, reason, resolved_at;
 ```
+
+Все четыре значения ключа возьми из первого запроса. Время сообщения нужно потому, что у удалённого и созданного заново топика смещения повторяются: без него команда могла бы отметить два события. Вернуться должна ровно одна строка; ни одной — ключ указан неверно или событие уже отмечено.
 
 ### События, которые пропустила история
 
