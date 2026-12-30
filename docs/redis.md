@@ -22,6 +22,38 @@ Redis holds the per-merchant rate limits of Payments.Api (a token bucket) and th
 | No operator | Three pods and a short script are easier to understand than one more CRD | Version upgrades and topology changes are done by hand |
 | Sentinel in the Redis pod | Three quorum votes without extra pods | A node takes away both an instance and its vote; a quorum of 2 out of 3 survives that |
 
+## Memory
+
+Almost all the memory goes to the keys of the antifraud service. Measured on 30 Dec 2026 on Redis 7.0.15 on Linux, 1 million keys of each kind:
+
+| Key | Bytes per key | Lives | At 50 checks per second | At 500 |
+|---|---|---|---|---|
+| `af:decision:*` | 289 | 1 hour | 52 MB | 520 MB |
+| `af:counted:*` | 145 | 1 hour | 26 MB | 261 MB |
+| `af:velocity:*` | 113 | 1 hour | up to 20 MB | up to 203 MB |
+
+The upper bound for the counters is one merchant per payment. The memory for a rate is calculated: bytes per key × rate × 3600.
+
+The same day the three keys were written together on the cluster's version, 8.12, with its limits (`load/redis-memory.ps1`, Docker on a cloud machine, an hour of payments at each rate):
+
+| Checks per second | Payments | Redis data | Redis process | Keys dropped |
+|---|---|---|---|---|
+| 50 | 180,000 | 90 MB | 104 MB | 0 |
+| 100 | 360,000 | 179 MB | 203 MB | 0 |
+| 200 | 720,000 | 192 MB | 212 MB | 853,371 |
+
+- **Decisions used to live for a day.** At a constant 50 checks per second that is about 1.2 GB, and by calculation the pod's 256 MB would run out in about 4.5 hours. This was not reproduced in the cluster.
+- **The limit is `maxmemory 192mb`** with a pod limit of 256 MB: the rest is for the overhead of the process. The limit is enough for about 100 checks per second held constantly.
+- **Above that Redis drops the keys unused for longest** (`volatile-lru`). At 200 per second there were no write errors. In a separate trial on 7.0.15 with 600,000 payments the fresh counters and the rate limits survived. `volatile-ttl` dropped them: they expire first. A dropped counter gives a merchant up to one more limit for its minute ([limitations](limitations.md)).
+- **There is no alert on Redis memory.** Dropped keys are seen in `evicted_keys` ("How to check").
+- **In docker-compose there is no limit:** the load matrix runs there at higher rates.
+
+To repeat the measurement on 8.12 (needs Docker, does not touch the stand):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File load\redis-memory.ps1
+```
+
 ## Experiment: master failure under load
 
 A load of 50 payments per second for 90 s; at second 20 the master's pod (`redis-1`) was deleted.
@@ -51,6 +83,8 @@ The other instances were alive: nobody answers a new pod during its first second
 kubectl -n highload get pods -l app.kubernetes.io/name=redis -o wide
 kubectl -n highload exec redis-0 -c sentinel -- redis-cli -p 26379 sentinel get-master-addr-by-name mymaster
 kubectl -n highload exec redis-0 -c redis -- redis-cli info replication
+kubectl -n highload exec redis-0 -c redis -- redis-cli info memory   # maxmemory, used_memory; the same on each instance
+kubectl -n highload exec redis-0 -c redis -- redis-cli info stats    # evicted_keys: grows on the master
 
 # Master failure under load: delete the master's pod and watch who gets elected
 $m = (kubectl -n highload exec redis-0 -c sentinel -- redis-cli -p 26379 sentinel get-master-addr-by-name mymaster)[0].Split('.')[0]

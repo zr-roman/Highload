@@ -55,7 +55,7 @@ At most N payments of one merchant per window, otherwise `deny` with the reason 
 | `ANTIFRAUD_VELOCITY_LIMIT` | 100 | the maximum number of payments of one ordinary merchant per window |
 | `ANTIFRAUD_VELOCITY_WINDOW_SECONDS` | 60 | the length of the window in seconds |
 | `ANTIFRAUD_VELOCITY_TTL_SECONDS` | 3600 | how long the window counter and the payment marks are kept; at least two windows |
-| `ANTIFRAUD_DECISION_TTL_SECONDS` | 86400 | how long a decision is kept for repeated requests |
+| `ANTIFRAUD_DECISION_TTL_SECONDS` | 3600 | how long a decision is kept for repeated requests. Decisions take the most Redis memory of all the keys ([docs/redis.md](../../docs/redis.md#memory)) |
 | `ANTIFRAUD_MAX_IN_FLIGHT` | 8 | how many checks a process takes at a time; the next one gets a 503 at once. 0 means no limit. Without it an overloaded process takes everything, checks run past the Redis timeout, and the number of decisions drops to almost zero ([docs/load-testing.md](../../docs/load-testing.md), "Collapse beyond capacity") |
 | `ANTIFRAUD_REDIS_TIMEOUT_MS` | 20 | a Redis that did not answer within this time is considered unavailable: a 503 response. The timeout of one Payments.Api attempt is 50 ms locally and 150 ms in the k3d cluster |
 | `ANTIFRAUD_DENY_MERCHANTS` | empty | the merchant range `FROM-TO` (inclusive) that the check always denies with the reason `test_merchant`; empty means there is none. In k3d the range `9900000000-9999999999` is reserved for the smoke test: the bank approves the payment, and the saga cancels the authorization and gets `voided` |
