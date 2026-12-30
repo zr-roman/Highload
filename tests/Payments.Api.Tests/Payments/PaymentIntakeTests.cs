@@ -28,6 +28,7 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
     private const string InsertStatement = "INSERT INTO payments";
 
     private readonly CountingBank bank = new();
+    private readonly ScriptedAntifraud antifraud = new(otherwise: AntifraudOutcome.Allow);
     private LossyProxy proxy = null!;
     private WebApplication? app;
     private NpgsqlDataSource? dataSource;
@@ -67,6 +68,28 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(1L, await ScalarAsync("SELECT count(*) FROM payments"));
         Assert.Equal(0L, await db.CountPendingAsync(Ct));
         Assert.Equal(1L, await db.CountOutboxAsync(Ct));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Payment_Has_One_Time_Of_Creation_For_The_Client_The_Antifraud_And_The_Database(bool batching, bool answerLost)
+    {
+        using var client = await StartAsync(batching);
+        if (answerLost)
+            proxy.LoseAnswersTo(InsertStatement);
+
+        using var response = await PayAsync(client, "order-1");
+        var created = await response.Content.ReadFromJsonAsync<PaymentResponse>(Ct);
+        var read = await client.GetFromJsonAsync<PaymentResponse>($"/payments/{created!.Id}", Ct);
+
+        Assert.Equal(answerLost ? 1 : 0, proxy.Lost);
+        var recorded = (await db.CapturedFromRowAsync(created.Id, Ct)).CreatedAt;
+        Assert.Equal(recorded, created.CreatedAt);
+        Assert.Equal(recorded, read!.CreatedAt);
+        Assert.Equal(recorded, Assert.Single(antifraud.Checked).CreatedAt);     // recovery would send the same: one window
     }
 
     [Theory]
@@ -215,7 +238,7 @@ public sealed class PaymentIntakeTests(PostgresFixture db) : IAsyncLifetime
             .AddSingleton(dataSource)
             .AddSingleton(clock ?? TimeProvider.System)
             .AddSingleton<IAcquirer>(bank)
-            .AddSingleton<IAntifraud>(new ScriptedAntifraud(otherwise: AntifraudOutcome.Allow))
+            .AddSingleton<IAntifraud>(antifraud)
             .AddSingleton<IMerchantRateLimitStore, NoLimitStore>()
             .AddSingleton<RedisCircuitBreaker>()
             .AddSingleton<LocalMerchantLimiter>()

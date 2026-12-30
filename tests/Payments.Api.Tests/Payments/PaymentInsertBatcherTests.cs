@@ -149,7 +149,7 @@ public sealed class PaymentInsertBatcherTests(PostgresFixture db) : IAsyncLifeti
         var batcher = Batcher(options => options.MaxBatchSize = 1, through: proxy);
         await batcher.StartAsync(Ct);
         var written = NewPayment();
-        Assert.True(await store.TryInsertAsync(written, Ct));
+        Assert.NotNull(await store.TryInsertAsync(written, Ct));
         proxy.LoseAnswersTo("VALUES ($1, $2");                             // the insert of one payment, if there is any
 
         var bad = Insert(batcher, NewPayment() with { Amount = 0 });
@@ -180,7 +180,7 @@ public sealed class PaymentInsertBatcherTests(PostgresFixture db) : IAsyncLifeti
         var intake = services.GetRequiredService<PaymentIntake>();
         await batcher.StartAsync(Ct);
         var paid = NewPayment();                                           // there before the batch
-        Assert.True(await store.TryInsertAsync(paid, Ct));
+        Assert.NotNull(await store.TryInsertAsync(paid, Ct));
         var first = NewPayment();
         var copy = NewPayment(first.IdempotencyKey);
         var other = NewPayment();
@@ -253,7 +253,7 @@ public sealed class PaymentInsertBatcherTests(PostgresFixture db) : IAsyncLifeti
         {
             var batcher = Batcher(options => (options.Window, options.MaxBatchSize) = (TimeSpan.Zero, 1), TimeProvider.System);
             var inserter = services.GetRequiredService<PaymentInserter>();
-            return (Batcher: batcher, Insert: batching ? payment => Insert(batcher, payment) : (Func<Payment, Task<bool>>)(payment => inserter.TryInsertAsync(payment, Ct)));
+            return (Batcher: batcher, Insert: batching ? payment => Insert(batcher, payment) : (Func<Payment, Task<bool>>)(async payment => await inserter.TryInsertAsync(payment, Ct) is not null));
         }).ToList();
         foreach (var attempt in attempts)
             await attempt.Batcher.StartAsync(Ct);
@@ -311,7 +311,7 @@ public sealed class PaymentInsertBatcherTests(PostgresFixture db) : IAsyncLifeti
             var written = await Task.WhenAll(
                 Task.Run(() => store.InsertBatchAsync(one, Ct), Ct), Task.Run(() => store.InsertBatchAsync(two, Ct), Ct));
 
-            Assert.Equal(100, written.Sum(ids => ids.Count));
+            Assert.Equal(100, written.Sum(rows => rows.Count));
         }
     }
 
@@ -527,10 +527,10 @@ public sealed class PaymentInsertBatcherTests(PostgresFixture db) : IAsyncLifeti
             throw new InvalidOperationException("No timer");
     }
 
-    private static Task<bool> Insert(PaymentInsertBatcher batcher, Payment payment, CancellationToken? cancellationToken = null)
+    private static async Task<bool> Insert(PaymentInsertBatcher batcher, Payment payment, CancellationToken? cancellationToken = null)
     {
         Assert.True(batcher.TryInsert(payment, cancellationToken ?? Ct, out var inserted));
-        return inserted;
+        return await inserted is not null;
     }
 
     // The writer may not have opened its window yet when the clock moves the first time: until the answers are there.

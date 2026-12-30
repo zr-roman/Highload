@@ -38,7 +38,7 @@ public static class PaymentEndpoints
             Currency: request.Currency!,
             Fee: null,
             Status: PaymentStatus.Created,
-            CreatedAt: DateTimeOffset.UtcNow);
+            CreatedAt: default);         // the database sets it: from here on only the recorded payment is used
 
         // 1. A short write before talking to the bank: if the process dies later,
         // the payment exists in 'created' and can be resolved by a recovery job.
@@ -65,7 +65,7 @@ public static class PaymentEndpoints
         // recorded.
 
         // Not 'created' any more only if the answer to the insert was lost and took so long that recovery came first.
-        var result = recorded!.Status == PaymentStatus.Created ? await saga.RunAsync(payment, CancellationToken.None) : recorded;
+        var result = recorded!.Status == PaymentStatus.Created ? await saga.RunAsync(recorded, CancellationToken.None) : recorded;
 
         // Step 3. A final status is the answer. A payment still in progress, the bank or the antifraud silent, gets 202:
         // recovery finishes it, and the client asks GET /payments/{id}.

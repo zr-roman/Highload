@@ -160,7 +160,7 @@ public sealed class AntifraudTransportTests(PostgresFixture db)
         var payment = new Payment(Guid.CreateVersion7(), merchant, Guid.NewGuid().ToString(), "test",
             amount, "RUB", null, PaymentStatus.Created, now);
 
-        Assert.True(await store.TryInsertAsync(payment, Ct));
+        Assert.NotNull(await store.TryInsertAsync(payment, Ct));
 
         bank.AnswerAuthorization(payment.Id, AcquirerOutcome.Approved);
 

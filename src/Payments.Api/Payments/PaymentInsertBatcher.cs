@@ -54,13 +54,13 @@ public sealed class PaymentInsertBatcher : BackgroundService
     /// Queues the payment for the next batch. False if the queue is full, the writer has stopped or the group insert is
     /// off: nothing is written, and the client may repeat the request.
     /// </summary>
-    /// <param name="inserted">As <see cref="PaymentStore.TryInsertAsync"/>: false if its idempotency key was taken.</param>
-    public bool TryInsert(Payment payment, CancellationToken cancellationToken, [NotNullWhen(true)] out Task<bool>? inserted)
+    /// <param name="inserted">As <see cref="PaymentStore.TryInsertAsync"/>: null if its idempotency key was taken.</param>
+    public bool TryInsert(Payment payment, CancellationToken cancellationToken, [NotNullWhen(true)] out Task<DateTimeOffset?>? inserted)
     {
         // The client has gone already: no place in the queue for nobody.
         if (cancellationToken.IsCancellationRequested)
         {
-            inserted = Task.FromCanceled<bool>(cancellationToken);
+            inserted = Task.FromCanceled<DateTimeOffset?>(cancellationToken);
             return true;
         }
 
@@ -140,14 +140,14 @@ public sealed class PaymentInsertBatcher : BackgroundService
                     () => store.InsertBatchAsync(payments, CancellationToken.None), Retrying);
 
                 foreach (var waiting in batch)
-                    waiting.Inserted.TrySetResult(inserted.Contains(waiting.Payment.Id));
+                    waiting.Inserted.TrySetResult(inserted.TryGetValue(waiting.Payment.Id, out var createdAt) ? createdAt : null);
             }
 
             metrics.Batch(batch.Count);
         }
         catch (PostgresException e) when (batch.Count == 1 && PaymentInserter.IsWrittenAlready(e))
         {
-            batch[0].Inserted.TrySetResult(false);
+            batch[0].Inserted.TrySetResult(null);
         }
         catch (PostgresException e) when (batch.Count > 1 && WriteBatch.IsOfOneRow(e))
         {
@@ -197,7 +197,7 @@ public sealed class PaymentInsertBatcher : BackgroundService
     private sealed record Waiting(Payment Payment, long Queued, ActivityContext Trace, CancellationToken Cancellation)
     {
         // Asynchronously: the saga of a request must not run on the writer before the other requests have their answers.
-        public TaskCompletionSource<bool> Inserted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<DateTimeOffset?> Inserted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }
 

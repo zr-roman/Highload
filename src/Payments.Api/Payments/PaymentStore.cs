@@ -44,11 +44,13 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
         """;
 
     /// <summary>
-    /// Returns false when a payment with the same (merchant_id, idempotency_key) already exists:
-    /// the unique constraint, not a SELECT before the INSERT, decides who was first.
+    /// Returns the created_at of the new row, null when a payment with the same (merchant_id, idempotency_key) already
+    /// exists: the unique constraint, not a SELECT before the INSERT, decides who was first.
+    /// The time is the database's, and the caller goes on with it: the answer to the client and the window of the
+    /// antifraud are then the same now as when the row is read later.
     /// A new payment also gets its row in pending_payments, in the same statement: recovery finds it there.
     /// </summary>
-    public async Task<bool> TryInsertAsync(Payment payment, CancellationToken cancellationToken)
+    public async Task<DateTimeOffset?> TryInsertAsync(Payment payment, CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand("""
             WITH payment AS (
@@ -59,6 +61,7 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
             )
             INSERT INTO pending_payments (id, created_at)
             SELECT id, created_at FROM payment
+            RETURNING created_at
             """);
 
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = payment.Id });
@@ -68,7 +71,8 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = payment.Amount });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = payment.Currency });
 
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        // Npgsql reads a timestamptz as a DateTime in UTC.
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime createdAt ? new DateTimeOffset(createdAt) : null;
     }
 
     /// <summary>

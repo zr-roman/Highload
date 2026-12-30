@@ -20,7 +20,7 @@ public sealed class PaymentIntake(
 {
     public async Task<Intake> TakeAsync(Payment payment, CancellationToken cancellationToken)
     {
-        bool inserted;
+        DateTimeOffset? inserted;
         if (!options.Value.Enabled)
             inserted = await inserter.TryInsertAsync(payment, cancellationToken);
         else if (batcher.TryInsert(payment, cancellationToken, out var batched))
@@ -28,8 +28,8 @@ public sealed class PaymentIntake(
         else
             return new Intake(IntakeResult.Overloaded, null);
 
-        if (inserted)
-            return new Intake(IntakeResult.Own, payment);
+        if (inserted is { } createdAt)
+            return new Intake(IntakeResult.Own, payment with { CreatedAt = createdAt });
 
         // Not the token of the request: the row may be its own, and then somebody has to go on with it.
         var existing = await store.FindByIdempotencyKeyAsync(payment.MerchantId, payment.IdempotencyKey, CancellationToken.None);

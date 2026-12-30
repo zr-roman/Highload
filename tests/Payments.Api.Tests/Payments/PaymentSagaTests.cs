@@ -340,7 +340,7 @@ public sealed class PaymentSagaTests(PostgresFixture db) : IAsyncLifetime
             Status: PaymentStatus.Created,
             CreatedAt: DateTimeOffset.UtcNow);
 
-        Assert.True(await store.TryInsertAsync(payment, Ct));
+        Assert.NotNull(await store.TryInsertAsync(payment, Ct));
         return payment;
     }
 }

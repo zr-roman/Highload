@@ -6,16 +6,17 @@ namespace Payments.Api.Payments;
 public sealed partial class PaymentStore
 {
     /// <summary>
-    /// <see cref="TryInsertAsync"/> for many payments in one statement: one round trip and one commit. Returns the ids
-    /// it has written; the others met a payment with their (merchant_id, idempotency_key), in the table or earlier in the
-    /// same batch. A failure writes none of them.
+    /// <see cref="TryInsertAsync"/> for many payments in one statement: one round trip and one commit. Returns the
+    /// created_at of those it has written, by id; the others met a payment with their (merchant_id, idempotency_key), in
+    /// the table or earlier in the same batch. A failure writes none of them.
     /// </summary>
     /// <remarks>
     /// ORDER BY the unique key: an insert waits for the uncommitted one of another instance with the same key, and two
     /// batches that take their common keys in a different order would wait for each other. In the statement and not here:
     /// without it the order of the rows of unnest is a habit of Postgres, not a promise.
     /// </remarks>
-    public async Task<IReadOnlySet<Guid>> InsertBatchAsync(IReadOnlyCollection<Payment> batch, CancellationToken cancellationToken)
+    public async Task<IReadOnlyDictionary<Guid, DateTimeOffset>> InsertBatchAsync(
+        IReadOnlyCollection<Payment> batch, CancellationToken cancellationToken)
     {
         var rows = batch.ToArray();
         await using var command = dataSource.CreateCommand("""
@@ -31,7 +32,7 @@ public sealed partial class PaymentStore
                 INSERT INTO pending_payments (id, created_at)
                 SELECT id, created_at FROM payment
             )
-            SELECT id FROM payment
+            SELECT id, created_at FROM payment
             """);
 
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = Array.ConvertAll(rows, static p => p.Id) });
@@ -41,7 +42,12 @@ public sealed partial class PaymentStore
         command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = Array.ConvertAll(rows, static p => p.Amount) });
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = Array.ConvertAll(rows, static p => p.Currency) });
 
-        return await ReadIdsAsync(command, cancellationToken);
+        var written = new Dictionary<Guid, DateTimeOffset>(rows.Length);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            written.Add(reader.GetGuid(0), reader.GetFieldValue<DateTimeOffset>(1));
+
+        return written;
     }
 
     /// <summary>

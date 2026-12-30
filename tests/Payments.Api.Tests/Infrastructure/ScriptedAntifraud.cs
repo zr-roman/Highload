@@ -15,9 +15,13 @@ public sealed class ScriptedAntifraud(AntifraudOutcome? otherwise = null) : IAnt
     private readonly ConcurrentDictionary<Guid, Func<Task<AntifraudDecision>>> answers = new();
     private readonly ConcurrentDictionary<Guid, int> checksByPayment = new();
     private readonly ConcurrentQueue<Guid> unscripted = new();
+    private readonly ConcurrentQueue<Payment> checks = new();
 
     /// <summary>Payments checked although the test gave no answer for them.</summary>
     public Guid[] Unscripted => unscripted.ToArray();
+
+    /// <summary>The payment of every check, as the antifraud was given it.</summary>
+    public Payment[] Checked => checks.ToArray();
 
     public int ChecksFor(Guid paymentId) => checksByPayment.TryGetValue(paymentId, out var count) ? count : 0;
 
@@ -40,6 +44,7 @@ public sealed class ScriptedAntifraud(AntifraudOutcome? otherwise = null) : IAnt
     public async Task<AntifraudDecision> CheckAsync(Payment payment, CancellationToken cancellationToken)
     {
         checksByPayment.AddOrUpdate(payment.Id, 1, (_, count) => count + 1);
+        checks.Enqueue(payment);
 
         if (answers.TryGetValue(payment.Id, out var answer))
             return await answer();

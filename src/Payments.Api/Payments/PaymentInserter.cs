@@ -10,10 +10,10 @@ namespace Payments.Api.Payments;
 public sealed class PaymentInserter(PaymentStore store, InsertBatchingMetrics metrics, ILogger<PaymentInserter> logger)
 {
     /// <summary>
-    /// As <see cref="PaymentStore.TryInsertAsync"/>, sent once more if the answer is lost. False does not say whose row is
+    /// As <see cref="PaymentStore.TryInsertAsync"/>, sent once more if the answer is lost. Null does not say whose row is
     /// there: it may be this payment, written by the first attempt.
     /// </summary>
-    public async Task<bool> TryInsertAsync(Payment payment, CancellationToken cancellationToken)
+    public async Task<DateTimeOffset?> TryInsertAsync(Payment payment, CancellationToken cancellationToken)
     {
         try
         {
@@ -25,7 +25,7 @@ public sealed class PaymentInserter(PaymentStore store, InsertBatchingMetrics me
         }
         catch (PostgresException e) when (IsWrittenAlready(e))
         {
-            return false;
+            return null;
         }
     }
 
