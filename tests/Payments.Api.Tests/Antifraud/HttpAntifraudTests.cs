@@ -142,6 +142,18 @@ public sealed class HttpAntifraudTests : IDisposable
         Assert.Single(antifraud.Requests);
     }
 
+    [Theory]
+    [InlineData("0192f0c8-0000-7000-8000-000000000001")]
+    [InlineData(null)]          // no paymentId in the answer
+    public async Task Decision_On_Another_Payment_Is_A_Contract_Violation(string? paymentId)
+    {
+        antifraud.DecideFor(paymentId, "allow");
+
+        // Not Unknown: fail open would capture the payment.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Antifraud.CheckAsync(NewPayment(), Ct));
+        Assert.Single(antifraud.Requests);
+    }
+
     [Fact]
     public async Task Slow_Invalid_Decision_Is_Unknown_On_Timeout_But_Rejected_When_Received()
     {

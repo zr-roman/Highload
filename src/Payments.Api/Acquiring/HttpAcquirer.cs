@@ -38,11 +38,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException($"Bank answered {(int)response.StatusCode} to the authorization of payment {payment.Id}");
 
-            var body = await response.Content.ReadFromJsonAsync<BankAuthorizationResponse>(cancellationToken);
-
-            if (body is null)
-                throw new InvalidOperationException($"Contract violation, paymentId = {payment.Id}");
-
+            var body = await ReadAnswerAsync(response, payment.Id, cancellationToken);
             var decision = CreateAcquirerDecision(payment.Id, body);
 
             if (decision.Outcome == AcquirerOutcome.Voided)
@@ -84,11 +80,7 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException($"Bank answered {(int)response.StatusCode} to a decision lookup for payment {paymentId}");
 
-            var body = await response.Content.ReadFromJsonAsync<BankAuthorizationResponse>(cancellationToken);
-
-            if (body is null)
-                throw new InvalidOperationException($"Contract violation, paymentId = {paymentId}");
-
+            var body = await ReadAnswerAsync(response, paymentId, cancellationToken);
             return CreateAcquirerDecision(paymentId, body);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or ExecutionRejectedException && !cancellationToken.IsCancellationRequested)
@@ -133,10 +125,10 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException($"Bank answered {(int)response.StatusCode} to the void of payment {payment.Id}");
 
-            var body = await response.Content.ReadFromJsonAsync<BankAuthorizationResponse>(cancellationToken);
+            var body = await ReadAnswerAsync(response, payment.Id, cancellationToken);
 
-            if (body?.Status != VoidedStatus)
-                throw new InvalidOperationException($"Contract violation: the void of payment {payment.Id} answered status '{body?.Status}'");
+            if (body.Status != VoidedStatus)
+                throw new InvalidOperationException($"Contract violation: the void of payment {payment.Id} answered status '{body.Status}'");
 
             return VoidOutcome.Voided;
         }
@@ -147,6 +139,21 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
             HttpAcquirerLog.VoidFailed(logger, level, ex, payment.Id);
             return VoidOutcome.Unknown;
         }
+    }
+
+    // An answer about another payment, or one that does not say which (Guid.Empty), decides nothing here: taken for ours,
+    // it would capture money the bank does not hold, or settle a void the bank has not made. Thrown, not Unknown: a
+    // lookup with Unknown is repeated for ever, while an exception takes the payment to manual review.
+    private static async Task<BankAuthorizationResponse> ReadAnswerAsync(
+        HttpResponseMessage response, Guid paymentId, CancellationToken cancellationToken)
+    {
+        var body = await response.Content.ReadFromJsonAsync<BankAuthorizationResponse>(cancellationToken)
+            ?? throw new InvalidOperationException($"Contract violation: empty answer of the bank for payment {paymentId}");
+
+        if (body.PaymentId != paymentId)
+            throw new InvalidOperationException($"Contract violation: the bank answered for payment {body.PaymentId} to a request for {paymentId}");
+
+        return body;
     }
 
     private static AcquirerDecision CreateAcquirerDecision(Guid paymentId, BankAuthorizationResponse body)

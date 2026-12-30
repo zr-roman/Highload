@@ -13,6 +13,8 @@ namespace Payments.Api.Tests.Acquiring;
 /// </summary>
 public sealed class HttpAcquirerTests : IDisposable
 {
+    private const string AnotherPayment = "0192f0c8-0000-7000-8000-000000000001";
+
     private readonly StubBankHandler bank = new();
     private readonly AcquirerHost host;
 
@@ -129,6 +131,17 @@ public sealed class HttpAcquirerTests : IDisposable
         Assert.Single(bank.Requests);
     }
 
+    [Theory]
+    [InlineData(AnotherPayment)]
+    [InlineData(null)]          // no paymentId in the answer
+    public async Task Authorization_Answered_For_Another_Payment_Is_A_Contract_Violation(string? paymentId)
+    {
+        bank.DecideFor(paymentId, "approved");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Acquirer.AuthorizeAsync(NewPayment(), Ct));
+        Assert.Single(bank.Requests);
+    }
+
     [Fact]
     public async Task Caller_Cancellation_Is_Not_An_Unknown_Outcome()
     {
@@ -202,6 +215,17 @@ public sealed class HttpAcquirerTests : IDisposable
 
         Assert.Equal(new AcquirerDecision(AcquirerOutcome.Voided, "A-9"), decision);
         Assert.Single(bank.Requests);       // an answer, not a failure: nothing to retry
+    }
+
+    [Theory]
+    [InlineData(AnotherPayment)]
+    [InlineData(null)]          // no paymentId in the answer
+    public async Task Decision_Lookup_Answered_For_Another_Payment_Is_A_Contract_Violation(string? paymentId)
+    {
+        bank.DecideFor(paymentId, "declined");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Acquirer.FindDecisionAsync(Guid.NewGuid(), Ct));
+        Assert.Single(bank.Requests);
     }
 
     [Fact]
@@ -303,6 +327,17 @@ public sealed class HttpAcquirerTests : IDisposable
     public async Task Void_Answered_With_Another_Status_Is_A_Contract_Violation()
     {
         bank.Decide("approved");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Acquirer.VoidAsync(NewPayment(), Ct));
+        Assert.Single(bank.Requests);
+    }
+
+    [Theory]
+    [InlineData(AnotherPayment)]
+    [InlineData(null)]          // no paymentId in the answer
+    public async Task Void_Answered_For_Another_Payment_Is_A_Contract_Violation(string? paymentId)
+    {
+        bank.DecideFor(paymentId, "voided");
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => host.Acquirer.VoidAsync(NewPayment(), Ct));
         Assert.Single(bank.Requests);

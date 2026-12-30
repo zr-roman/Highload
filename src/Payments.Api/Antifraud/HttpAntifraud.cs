@@ -42,6 +42,11 @@ public sealed class HttpAntifraud(HttpClient http, MerchantQuotas quotas, ILogge
             var body = await response.Content.ReadFromJsonAsync<CheckResponse>(cancellationToken)
                 ?? throw new InvalidOperationException($"Contract violation: empty check of payment {payment.Id}");
 
+            // A decision on another payment, or one that does not say which (Guid.Empty). Not Unknown, as with the 400
+            // above: fail open would capture the payment. GrpcAntifraud does the same.
+            if (body.PaymentId != payment.Id)
+                throw new InvalidOperationException($"Contract violation: antifraud answered for payment {body.PaymentId} to the check of {payment.Id}");
+
             var outcome = body.Decision switch
             {
                 AllowDecision => AntifraudOutcome.Allow,
