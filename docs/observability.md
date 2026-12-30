@@ -165,7 +165,13 @@ If a payload has a zero byte, `convert_from` fails; select `payload` as it is.
 
 1. Find the payment in Payments.Api by `paymentId` and compare it with the event. Find out where the event came from: a bug in the producer spoils the next payments too.
 2. Fix the cause and publish the correct event to `payments.captured`. A repeat is safe: the Ledger skips a payment that is already booked, and the history and the webhooks, which read the same topic, filter out repeats as well.
-3. Mark the event:
+3. Make sure that the Ledger has booked the payment (put its `paymentId` here). The mark is written in one transaction with the postings, and unlike them it has an index on the payment:
+
+```sql
+SELECT EXISTS (SELECT FROM processed_payments WHERE payment_id = '00000000-0000-0000-0000-000000000000');
+```
+
+4. Only if the answer is `t`, mark the event. A payment without postings whose event is already marked is an error of the [reconciliation](#reconciling-the-ledger-with-paymentsapi---verify):
 
 ```sql
 UPDATE rejected_events SET resolved_at = now()
@@ -204,12 +210,12 @@ If the reconciliation finds a difference, the Job fails and `wait` runs until it
 | `caught up while waiting` | The postings appeared during the wait (`Ledger__VerifySettleSeconds`, 30 by default) | no |
 | `missing` | The payment is captured and has no postings, for no known reason | yes |
 | `not booked, the event is rejected` | No postings; the event waits in `rejected_events` for a person | yes |
-| `not booked, the event is resolved` | No postings, but the event is marked as resolved | no |
+| `not booked, the event is resolved` | No postings, but the event is marked as resolved: the correct event was not sent or was not booked | yes |
 | `mismatched` | The postings differ from the payment; the fields are named. `postings`: there is not one of each kind; `merchantAccount`, `clearingAccount`, `feeAccount`: an account with a wrong name; `partition`: the accounts belong to different partitions | yes |
 | `orphans` | There are postings, but the payment is not `captured` in Payments.Api | yes |
 | `rejected events not sorted out` | All unresolved events, including those whose payment id cannot be read | yes |
 
-For a lost payment, publish its event to `payments.captured` again: a repeat is safe. Investigate the mismatched and the stray ones first: the journal is append-only, and postings must not be changed after the fact.
+For a lost payment, and for one whose event is resolved, publish the correct event to `payments.captured` again: a repeat is safe. Investigate the mismatched and the stray ones first: the journal is append-only, and postings must not be changed after the fact.
 
 Ledger.Service creates the `rejected_events` table when it starts. If the new version has not run on this database yet, the reconciliation says so and works without the table: a payment without postings then counts as `missing`.
 
