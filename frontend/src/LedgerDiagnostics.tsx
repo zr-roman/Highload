@@ -71,6 +71,10 @@ export default function LedgerDiagnostics() {
                   <dd>{result.wrongSignPayments ?? NO_DATA}</dd>
                 </div>
                 <div>
+                  <dt>Платежи с проводками, но без отметки об обработке</dt>
+                  <dd>{result.unprocessedPayments ?? NO_DATA}</dd>
+                </div>
+                <div>
                   <dt>Отклонённые события, которые ещё не разобраны</dt>
                   <dd>{result.rejectedEvents ?? NO_DATA}</dd>
                 </div>

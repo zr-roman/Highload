@@ -207,6 +207,7 @@ export interface LedgerInvariants {
   totalBalance: number;
   incorrectPostingCounts?: number;
   wrongSignPayments?: number;
+  unprocessedPayments?: number;
   rejectedEvents?: number;
 }
 
@@ -222,9 +223,12 @@ export async function getLedgerInvariants(signal: AbortSignal): Promise<LedgerIn
   if (
     typeof snapshot?.ok !== "boolean" ||
     // An older Ledger does not send these.
-    ![snapshot.incorrectPostingCounts, snapshot.wrongSignPayments, snapshot.rejectedEvents].every(
-      (count) => count === undefined || Number.isSafeInteger(count),
-    ) ||
+    ![
+      snapshot.incorrectPostingCounts,
+      snapshot.wrongSignPayments,
+      snapshot.unprocessedPayments,
+      snapshot.rejectedEvents,
+    ].every((count) => count === undefined || Number.isSafeInteger(count)) ||
     ![snapshot.payments, snapshot.unbalancedPayments, snapshot.mismatchedAccounts, snapshot.totalBalance].every(
       Number.isSafeInteger,
     )
