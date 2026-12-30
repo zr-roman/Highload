@@ -9,9 +9,10 @@ using Payments.Api.Tests.Infrastructure;
 namespace Payments.Api.Tests.Payments;
 
 /// <summary>
-/// The transitions of the saga in PaymentStore, on a real Postgres: each one moves a payment only out of its own
-/// source statuses, and the queue of recovery and the outbox change in the same statement. Every final status writes
-/// one event, built from the row: a capture its PaymentCaptured, a decline or a void its PaymentFinalized.
+/// What the transitions of the saga in PaymentStore write, on a real Postgres: the queue of recovery and the outbox
+/// change in the same statement. Every final status writes one event, built from the row: a capture its PaymentCaptured,
+/// a decline or a void its PaymentFinalized. From which status each transition goes is in
+/// <see cref="PaymentTransitionTableTests"/>.
 /// </summary>
 [Collection("Postgres")]
 public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
@@ -38,23 +39,6 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal("authorized", await db.GetStatusAsync(id, Ct));
         Assert.Equal(1L, await db.CountPendingAsync(Ct));
         Assert.Equal(0L, await db.CountOutboxAsync(Ct));
-    }
-
-    [Theory]
-    [InlineData("authorized")]
-    [InlineData("captured")]
-    [InlineData("declined")]
-    [InlineData("voided")]
-    public async Task Only_A_Created_Payment_Becomes_Authorized(string status)
-    {
-        var id = await db.InsertPaymentAsync(Age, status, Ct);
-        var pending = await db.CountPendingAsync(Ct);
-
-        // false tells the saga that the payment has moved on without it: it reads the row again and goes from there.
-        Assert.False(await store.MarkAuthorizedAsync(id, Ct));
-
-        Assert.Equal(status, await db.GetStatusAsync(id, Ct));
-        Assert.Equal(pending, await db.CountPendingAsync(Ct));
     }
 
     [Fact]
@@ -104,21 +88,6 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(captured, returned);
     }
 
-    [Theory]
-    [InlineData("created")]         // the bank approved, but the antifraud has not been asked
-    [InlineData("captured")]
-    [InlineData("declined")]
-    [InlineData("voided")]
-    public async Task Only_An_Authorized_Payment_Is_Captured(string status)
-    {
-        var id = await db.InsertPaymentAsync(Age, status, Ct);
-
-        Assert.Null(await store.MarkCapturedAsync(id, 3_000, "42", Ct));
-
-        Assert.Equal(status, await db.GetStatusAsync(id, Ct));
-        Assert.Equal(0L, await db.CountOutboxAsync(Ct));            // no event of either kind without the capture
-    }
-
     [Fact]
     public async Task Declined_Payment_Leaves_The_Queue_With_A_Finalized_Event_Only()
     {
@@ -130,21 +99,6 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(0L, await db.CountPendingAsync(Ct));
         Assert.Equal(0L, await db.CountOutboxAsync(Topics.PaymentsCaptured, Ct));   // no money moved: nothing for the ledger
         await AssertFinalizedEventAsync(id, "42", PaymentFinalStatus.Declined);
-    }
-
-    [Theory]
-    [InlineData("authorized")]      // the bank approved: a decline would lose the hold
-    [InlineData("captured")]
-    [InlineData("declined")]
-    [InlineData("voided")]
-    public async Task Only_A_Created_Payment_Is_Declined(string status)
-    {
-        var id = await db.InsertPaymentAsync(Age, status, Ct);
-
-        Assert.False(await store.MarkDeclinedAsync(id, "42", Ct));
-
-        Assert.Equal(status, await db.GetStatusAsync(id, Ct));
-        Assert.Equal(0L, await db.CountOutboxAsync(Ct));            // no event without the transition
     }
 
     [Theory]
@@ -161,19 +115,6 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(0L, await db.CountOutboxAsync(Topics.PaymentsCaptured, Ct));   // no money moved: nothing for the ledger
         Assert.Null(await db.GetFeeAsync(id, Ct));             // and no fee
         await AssertFinalizedEventAsync(id, "42", PaymentFinalStatus.Voided);
-    }
-
-    [Theory]
-    [InlineData("captured")]
-    [InlineData("declined")]
-    public async Task Void_Of_A_Captured_Or_Declined_Payment_Changes_Nothing(string status)
-    {
-        var id = await db.InsertPaymentAsync(Age, status, Ct);
-
-        Assert.False(await store.MarkVoidedAsync(id, "42", Ct));
-
-        Assert.Equal(status, await db.GetStatusAsync(id, Ct));
-        Assert.Equal(0L, await db.CountOutboxAsync(Ct));
     }
 
     [Fact]
@@ -226,37 +167,14 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(0L, await db.CountPendingAsync(Ct));
     }
 
-    [Theory]
-    [InlineData("captured")]        // its money is taken: no void may follow
-    [InlineData("declined")]
-    [InlineData("voided")]
-    public async Task Deny_Of_A_Final_Payment_Changes_Nothing(string status)
+    [Fact]
+    public async Task Settling_A_Void_Nobody_Owes_Leaves_The_Payment_In_The_Queue()
     {
-        var id = await db.InsertPaymentAsync(Age, status, Ct);
+        var id = await db.InsertPaymentAsync(Age, "authorized", Ct);
 
-        Assert.False(await store.MarkDeniedAsync(id, "42", Ct));
+        await store.SettleVoidAsync(id, Ct);
 
-        Assert.Equal(status, await db.GetStatusAsync(id, Ct));
-        Assert.Equal(0L, await db.CountPendingAsync(Ct));
-        Assert.Equal(0L, await db.CountOutboxAsync(Ct));
-    }
-
-    [Theory]
-    [InlineData("authorized")]      // the request got there first: its hold must not be voided
-    [InlineData("captured")]
-    [InlineData("declined")]
-    [InlineData("voided")]
-    public async Task Only_A_Created_Payment_Is_Reversed(string status)
-    {
-        var id = await db.InsertPaymentAsync(Age, status, Ct);
-        var pending = await db.CountPendingAsync(Ct);
-
-        Assert.False(await store.MarkReversedAsync(id, "42", Ct));
-        await store.SettleVoidAsync(id, Ct);                        // no debt: nothing to take out of the queue
-
-        Assert.Equal(status, await db.GetStatusAsync(id, Ct));
-        Assert.Equal(pending, await db.CountPendingAsync(Ct));
-        Assert.Equal(0L, await db.CountOutboxAsync(Ct));
+        Assert.Equal(1L, await db.CountPendingAsync(Ct));
     }
 
     [Theory]
