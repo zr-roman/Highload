@@ -82,7 +82,7 @@ The «Сага» (Saga) row on the same dashboard shows what happens between the
 |---|---|
 | Antifraud decisions | How many payments the antifraud service allowed, denied and left without a decision, separately in the request and in recovery |
 | Fail open | How many were captured without a check, and what share of the checks in the request that is |
-| Voided payments by reason | A denial by the antifraud service and a void; the bank did not know about the payment, and recovery voided it (`timeout_reversal`); the void answered 404 or 409, so there was no active hold; the bank itself answered that the authorization was voided |
+| Voided payments by reason | A denial by the antifraud service and a void; the bank did not know about the payment, and recovery voided it (`timeout_reversal`); the bank itself answered that the authorization was voided |
 | Left in progress | How many sagas left a payment waiting for the bank or the antifraud service |
 | Age of the oldest unfinished payment | How long the oldest payment has been waiting in `created` and in `authorized`; the red line is the alert threshold, 5 minutes |
 | Antifraud response time | p50 and p99 of each attempt: a retry is a separate attempt |
@@ -159,7 +159,7 @@ The lag of the asynchronous part is shown by three metrics: `payments.outbox.old
 The saga is shown by five more metrics:
 - `payments.antifraud.decisions`: the antifraud service's decisions, tag `outcome`: `allow`, `deny` or `unknown`;
 - `payments.antifraud.fail_open`: payments captured without an antifraud decision; happens only in the request;
-- `payments.voided`: voided payments, tag `reason`: `antifraud_deny` means the antifraud service denied and the bank canceled the authorization, `void_not_found` and `void_conflict` mean the void answered 404 or 409, `bank_voided` means the bank itself answered that the authorization had already been voided, and `timeout_reversal` means the bank did not know about the payment and recovery voided it;
+- `payments.voided`: voided payments, tag `reason`: `antifraud_deny` means the antifraud service denied (counted when `voided` is written, before the bank answers the void), `bank_voided` means the bank itself answered that the authorization had already been voided, and `timeout_reversal` means the bank did not know about the payment and recovery voided it;
 - `payments.left_in_progress`: sagas that left a payment in progress, tag `waits_for`: `bank` or `antifraud`;
 - `payments.in_progress.oldest_age`: a gauge of how long the oldest payment has been waiting in `created` and in `authorized` (tag `status`). The recovery leader updates it after every pass, and the other instances show 0, so the maximum across instances is taken. Under load it follows a sawtooth pattern between 0 and 10 seconds, the recovery interval.
 

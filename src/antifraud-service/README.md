@@ -28,7 +28,7 @@ A large merchant, one that has its own rate limit quota in Payments.Api, comes w
 
 `merchantClass` is `standard` (default) or `large`; `quotaPerSecond` is required for `large` and forbidden for `standard`. Quotas are stored only in Payments.Api and are not duplicated here.
 
-The check is idempotent by `paymentId`: the decision is stored in Redis, and a repeated request gets it as is, even if the rules would now answer differently. So Payments.Api can safely retry a request after a timeout.
+The check is idempotent by `paymentId`: the decision is stored in Redis, and a repeated request gets it as is, even if the rules would now answer differently. So Payments.Api can safely retry a request after a timeout. This holds while Redis keeps the decision: after a data loss or the TTL the rules run again and may answer differently. Payments.Api does not rely on it for a denial: it writes the denial to its own database before the void.
 
 Errors have the body `{"error": "..."}`, like those of the bank emulator:
 

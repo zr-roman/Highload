@@ -2,7 +2,7 @@
 
 **English** | [Русский](redis.ru.md)
 
-Redis holds the per-merchant rate limits of Payments.Api (a token bucket) and the counters and decisions of the antifraud service. Losing them is not a disaster: when Redis is unavailable, Payments.Api switches to a local in-process limit (`LocalMerchantLimiter`), the antifraud service answers 503, and the payment follows its own retry logic. That is why Redis has no persistence. But a single instance was a single point of failure: a node died together with it, and the experiment tool [load/Failover](../load/Failover) moved it away in advance every time so that it would not obscure the experiment itself.
+Redis holds the per-merchant rate limits of Payments.Api (a token bucket) and the counters and decisions of the antifraud service. Losing them does not break payments: when Redis is unavailable, Payments.Api switches to a local in-process limit (`LocalMerchantLimiter`), the antifraud service answers 503, and the payment follows its own retry logic. If a stored decision is lost, a repeated check may answer differently, so the saga writes a denial to PostgreSQL before it sends the void ([Decisions](decisions.md)). That is why Redis has no persistence. But a single instance was a single point of failure: a node died together with it, and the experiment tool [load/Failover](../load/Failover) moved it away in advance every time so that it would not obscure the experiment itself.
 
 ## How it works
 
@@ -18,7 +18,7 @@ Redis holds the per-merchant rate limits of Payments.Api (a token bucket) and th
 | Decision | Why | Cost |
 |---|---|---|
 | Sentinel rather than Redis Cluster | There is little data and nothing to shard; only a replacement for the master is needed | Only one master writes: writes do not scale |
-| Asynchronous replication | Losing the latest increments of a limit or a counter is not dangerous | A failover loses whatever the master had not yet sent |
+| Asynchronous replication | Losing the latest increments of a limit or a counter, or an antifraud decision, is not dangerous: a denial is already in PostgreSQL by the time of the void | A failover loses whatever the master had not yet sent |
 | No operator | Three pods and a short script are easier to understand than one more CRD | Version upgrades and topology changes are done by hand |
 | Sentinel in the Redis pod | Three quorum votes without extra pods | A node takes away both an instance and its vote; a quorum of 2 out of 3 survives that |
 
