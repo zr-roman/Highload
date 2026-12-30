@@ -121,7 +121,7 @@ func TestInvalidKafkaEventsDoNotBlockValidEvent(t *testing.T) {
 	}
 	before := metric()
 	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", merchant)
-	body := fmt.Sprintf(`{"paymentId":%q,"merchantId":%d,"amount":100,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, id, merchant, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+	body := fmt.Sprintf(`{"paymentId":%q,"merchantId":%d,"amount":100,"fee":2,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, id, merchant, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
 	produce([]byte(`{`))
 	produce([]byte(strings.Replace(body, `"amount":100`, `"amount":0`, 1)))
 	produce([]byte(strings.Replace(body, id, "invalid-uuid", 1)))
@@ -170,7 +170,7 @@ func TestKafkaPostgresRedelivery(t *testing.T) {
 	}()
 	group := fmt.Sprintf("webhook-test-%d", time.Now().UnixNano())
 	paymentID := fmt.Sprintf("00000000-0000-4000-8000-%012d", merchant)
-	body := []byte(fmt.Sprintf(`{"paymentId":%q,"merchantId":%d,"amount":100,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, paymentID, merchant, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)))
+	body := []byte(fmt.Sprintf(`{"paymentId":%q,"merchantId":%d,"amount":100,"fee":2,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, paymentID, merchant, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)))
 	producer, err := kgo.NewClient(kgo.SeedBrokers(broker), kgo.AllowAutoTopicCreation())
 	if err != nil {
 		t.Fatal(err)

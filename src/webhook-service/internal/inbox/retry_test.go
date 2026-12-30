@@ -17,7 +17,7 @@ func noWait(context.Context, time.Duration) error { return nil }
 
 func validRecord(t *testing.T) *kgo.Record {
 	t.Helper()
-	raw := []byte(`{"paymentId":"0193c6a8-7a6d-7b1e-9a2f-3c4d5e6f7a8b","merchantId":1,"amount":100,"currency":"RUB","status":"captured","createdAt":"2026-12-29T10:00:00Z","capturedAt":"2026-12-29T10:00:01Z"}`)
+	raw := []byte(`{"paymentId":"0193c6a8-7a6d-7b1e-9a2f-3c4d5e6f7a8b","merchantId":1,"amount":100,"fee":2,"currency":"RUB","status":"captured","createdAt":"2026-12-29T10:00:00Z","capturedAt":"2026-12-29T10:00:01Z"}`)
 	if _, err := prepare("payments.captured", raw); err != nil {
 		t.Skipf("sample event no longer matches the schema: %v", err)
 	}

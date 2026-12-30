@@ -59,7 +59,7 @@ func Test_Crash_After_Store_Before_Kafka_Commit(t *testing.T) {
 	}
 	id := "00000000-0000-4000-8000-000000000091"
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	body := []byte(fmt.Sprintf(`{"paymentId":%q,"merchantId":123456789,"amount":100,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, id, now, now))
+	body := []byte(fmt.Sprintf(`{"paymentId":%q,"merchantId":123456789,"amount":100,"fee":2,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, id, now, now))
 	producer, err := kgo.NewClient(kgo.SeedBrokers(broker), kgo.AllowAutoTopicCreation())
 	if err != nil {
 		t.Fatal(err)

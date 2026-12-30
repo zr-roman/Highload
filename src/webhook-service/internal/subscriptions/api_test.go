@@ -129,7 +129,7 @@ func TestSubscriptionAPI(t *testing.T) {
 		t.Fatalf("unexpected conflict body: %s", w.Body.String())
 	}
 	// An event consumed while disabled is skipped and is not recreated on re-enable.
-	body := fmt.Sprintf(`{"paymentId":"00000000-0000-4000-8000-000000000006","merchantId":42,"amount":100,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+	body := fmt.Sprintf(`{"paymentId":"00000000-0000-4000-8000-000000000006","merchantId":42,"amount":100,"fee":2,"currency":"RUB","createdAt":%q,"capturedAt":%q}`, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
 	if err = inbox.Store(ctx, db, "payments.captured", []byte(body)); err != nil {
 		t.Fatal(err)
 	}

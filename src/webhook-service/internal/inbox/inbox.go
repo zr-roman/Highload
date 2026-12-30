@@ -24,10 +24,12 @@ var ErrInvalidEvent = errors.New("invalid payment event")
 
 const maxBatchRecords = 100
 
+// Fee is a pointer to tell a missing one from zero, which is a valid fee. It is only checked: a merchant does not get it.
 type payment struct {
 	PaymentID   string    `json:"paymentId"`
 	MerchantID  int64     `json:"merchantId"`
 	Amount      int64     `json:"amount"`
+	Fee         *int64    `json:"fee"`
 	Currency    string    `json:"currency"`
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"createdAt"`
@@ -84,11 +86,16 @@ func decode(topic string, raw []byte) (payment, envelope, error) {
 	if p.PaymentID == "" || p.MerchantID <= 0 || p.Amount <= 0 || p.Currency == "" || p.CreatedAt.IsZero() || final.IsZero() {
 		return p, envelope{}, fmt.Errorf("%w: missing or invalid required fields", ErrInvalidEvent)
 	}
+	// As the ledger and the history do (PaymentEventRules in src/Contracts). With a wrong fee the amount may be wrong too, and
+	// a webhook cannot be taken back: the correct event of the same payment would be skipped as a repeat.
+	if topic == "payments.captured" && (p.Fee == nil || *p.Fee < 0 || *p.Fee > p.Amount) {
+		return p, envelope{}, fmt.Errorf("%w: fee is missing or not between 0 and amount", ErrInvalidEvent)
+	}
 	if !representable(p.CreatedAt) || !representable(final) {
 		return p, envelope{}, fmt.Errorf("%w: time out of range", ErrInvalidEvent)
 	}
 	var uuid pgtype.UUID
-	if len(p.PaymentID) != 36 || p.PaymentID[8] != '-' || p.PaymentID[13] != '-' || p.PaymentID[18] != '-' || p.PaymentID[23] != '-' || uuid.Scan(p.PaymentID) != nil {
+	if len(p.PaymentID) != 36 || p.PaymentID[8] != '-' || p.PaymentID[13] != '-' || p.PaymentID[18] != '-' || p.PaymentID[23] != '-' || uuid.Scan(p.PaymentID) != nil || uuid.Bytes == [16]byte{} {
 		return p, envelope{}, fmt.Errorf("%w: invalid payment UUID", ErrInvalidEvent)
 	}
 	p.PaymentID = strings.ToLower(p.PaymentID)

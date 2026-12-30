@@ -157,7 +157,7 @@ func Test_Subscription_Receives_Signed_Final_Events(t *testing.T) {
 	for i, status := range []string{"captured", "declined", "voided"} {
 		id := fmt.Sprintf("%08x-0000-4000-8000-%012d", uint32(merchant), i+1)
 		stamp := time.Now().UTC().Format(time.RFC3339Nano)
-		event := map[string]any{"paymentId": id, "merchantId": merchant, "amount": 1000, "currency": "RUB", "createdAt": stamp, "status": status, "capturedAt": stamp, "finalizedAt": stamp}
+		event := map[string]any{"paymentId": id, "merchantId": merchant, "amount": 1000, "fee": 20, "currency": "RUB", "createdAt": stamp, "status": status, "capturedAt": stamp, "finalizedAt": stamp}
 		data, _ := json.Marshal(event)
 		topic := "payments.finalized"
 		if status == "captured" {

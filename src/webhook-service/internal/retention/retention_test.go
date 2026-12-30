@@ -68,7 +68,7 @@ func Test_Cleanup_Preserves_Deduplication_And_Other_States(t *testing.T) {
 	if err = pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM deliveries),(SELECT count(*) FROM webhook_delivery_tombstones)").Scan(&remaining, &keys); err != nil || remaining != 3 || keys != 2 {
 		t.Fatalf("remaining=%d keys=%d err=%v", remaining, keys, err)
 	}
-	raw := `{"paymentId":"0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42","merchantId":42,"amount":100,"currency":"RUB","createdAt":"2026-12-13T10:15:29Z","capturedAt":"2026-12-13T10:15:30Z"}`
+	raw := `{"paymentId":"0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42","merchantId":42,"amount":100,"fee":2,"currency":"RUB","createdAt":"2026-12-13T10:15:29Z","capturedAt":"2026-12-13T10:15:30Z"}`
 	if err = inbox.Store(ctx, db, "payments.captured", []byte(raw)); err != nil {
 		t.Fatal(err)
 	}
