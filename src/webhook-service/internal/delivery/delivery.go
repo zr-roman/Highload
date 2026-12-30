@@ -36,6 +36,7 @@ type Runner struct {
 	Workers       int
 	PoolMaxConns  int
 	Lease         time.Duration
+	ClaimTimeout  time.Duration
 	PerURL        int
 	poolOnce      sync.Once
 	pool          *pgxpool.Pool
@@ -57,6 +58,8 @@ func NewSecureClient(policy *address.Policy) *http.Client {
 
 // claimSQL excludes busy/open URLs before looking up at most one due delivery per eligible merchant.
 // The materialized boundary prevents a blocked URL's pending backlog from being scanned.
+// The lease starts at clock_timestamp(): now() is the start of the transaction, before the wait for the queue lock.
+// The conditions keep now(): the volatile clock_timestamp() cannot be used as an index condition.
 const claimSQL = `WITH eligible AS MATERIALIZED (
  SELECT s.merchant_id FROM subscriptions s
  WHERE s.enabled
@@ -73,17 +76,22 @@ const claimSQL = `WITH eligible AS MATERIALIZED (
  ) next_delivery JOIN deliveries d ON d.id=next_delivery.id
  ORDER BY next_delivery.due,next_delivery.id FOR UPDATE OF d SKIP LOCKED LIMIT 1
  ), claimed AS (
- UPDATE deliveries d SET status='in_flight',lease_until=now()+($2::bigint * interval '1 microsecond'),updated_at=now()
+ UPDATE deliveries d SET status='in_flight',lease_until=clock_timestamp()+($2::bigint * interval '1 microsecond'),updated_at=now()
  FROM candidate c WHERE d.id=c.id RETURNING d.id,d.merchant_id,d.body,d.lease_until,d.attempts
  ) SELECT c.id,s.url,s.secret,c.body,c.lease_until,c.attempts FROM claimed c JOIN subscriptions s ON s.merchant_id=c.merchant_id`
 
 // claim serializes selection briefly across instances; no transaction remains open during HTTP.
 // The per-URL limit preserves worker capacity for other receivers.
+// The time limit covers the lock wait and the commit, so a slow claim cannot use up the lease before the request.
+// If the commit did succeed after a timeout, the delivery is claimed again once its lease expires.
 func (r *Runner) claim(ctx context.Context) (*task, error) {
 	pool, err := r.databasePool(ctx)
 	if err != nil {
 		return nil, err
 	}
+	// The pool above keeps the worker's context: it must outlive this claim.
+	ctx, cancel := context.WithTimeout(ctx, r.claimTimeout())
+	defer cancel()
 	var t task
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -174,7 +182,7 @@ func (r *Runner) finishWithRetry(ctx context.Context, t *task, code int, retryAf
 		}
 	}
 	var httpStatus any
-	if code != 0 {
+	if storableStatus(code) {
 		httpStatus = code
 	}
 	// The lease value fences out a worker whose claim expired and was taken over.
@@ -244,6 +252,9 @@ func (r *Runner) worker(ctx context.Context) {
 			started := time.Now()
 			code, retryAfter, sendErr := r.send(flightCtx, t)
 			metrics.Default.Observe(time.Since(started), sendErr == nil)
+			if code != 0 && !storableStatus(code) {
+				r.Logger.Warn("webhook receiver returned a nonstandard HTTP status", "status", code)
+			}
 			if err := r.finishWithRetry(flightCtx, t, code, retryAfter, sendErr); err != nil {
 				metrics.Default.WriteError()
 				r.Logger.Error("webhook result failed", "error", err)
@@ -324,6 +335,14 @@ func (r *Runner) urlLimit() int {
 		return 1
 	}
 	return r.PerURL
+}
+
+// claimTimeout leaves at least 10 seconds of the shortest configurable lease (15s): the limit of sending and finishing.
+func (r *Runner) claimTimeout() time.Duration {
+	if r.ClaimTimeout == 0 {
+		return 5 * time.Second
+	}
+	return r.ClaimTimeout
 }
 
 func (r *Runner) leaseDuration() time.Duration {
