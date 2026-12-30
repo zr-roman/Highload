@@ -9,7 +9,9 @@ class Settings:
     redis_url: str
     velocity_limit: int  # at most this many payments of one standard merchant...
     velocity_window_seconds: int  # ...within this window
-    decision_ttl_seconds: int  # how long a decision is kept for idempotent repeats
+    # How long a decision is kept for idempotent repeats. They come from the request and from recovery, normally within
+    # minutes; a day of decisions would take 1.2 GB of Redis at 50 checks a second (docs/redis.md).
+    decision_ttl_seconds: int
     redis_timeout_ms: int  # a Redis call slower than this counts as Redis being down
     # Checks one worker process works on at once; one more gets 503 at once, without Redis (admission.py). 0: no limit.
     max_in_flight: int = 8
@@ -53,7 +55,7 @@ class Settings:
             velocity_limit=int(os.environ.get("ANTIFRAUD_VELOCITY_LIMIT", "100")),
             velocity_window_seconds=int(os.environ.get("ANTIFRAUD_VELOCITY_WINDOW_SECONDS", "60")),
             velocity_ttl_seconds=int(os.environ.get("ANTIFRAUD_VELOCITY_TTL_SECONDS", "3600")),
-            decision_ttl_seconds=int(os.environ.get("ANTIFRAUD_DECISION_TTL_SECONDS", "86400")),
+            decision_ttl_seconds=int(os.environ.get("ANTIFRAUD_DECISION_TTL_SECONDS", "3600")),
             redis_timeout_ms=int(os.environ.get("ANTIFRAUD_REDIS_TIMEOUT_MS", "20")),
             max_in_flight=int(os.environ.get("ANTIFRAUD_MAX_IN_FLIGHT", "8")),
             deny_merchants=parse_merchant_range(os.environ.get("ANTIFRAUD_DENY_MERCHANTS", "")),

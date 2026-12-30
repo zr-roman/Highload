@@ -21,6 +21,7 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.velocity_limit == 100
     assert settings.velocity_window_seconds == 60
     assert settings.velocity_ttl_seconds == 3600
+    assert settings.decision_ttl_seconds == 3600
     assert settings.redis_timeout_ms == 20
     assert settings.max_in_flight == 8
     assert settings.deny_merchants == (0, 0)
