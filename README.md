@@ -116,7 +116,7 @@ All transitions. Each is one SQL statement with the source status in its `WHERE`
 | Antifraud denied | `MarkDeniedAsync` | `created`, `authorized` | `voided` | `payments.finalized` | stays with `bank_void_owed` |
 | Bank does not know the payment | `MarkReversedAsync` | `created` | `voided` | `payments.finalized` | stays with `bank_void_owed` |
 
-`bank_void_owed` is a debt to the bank: the void is not confirmed yet. The status is already final and the event is already written. Once the bank confirms that nothing is held, `SettleVoidAsync` deletes the row from the queue. After five failures the payment stays `voided` with the debt and waits for manual review.
+`bank_void_owed` is a debt to the bank: the void is not confirmed yet. The status is already final and the event is already written. Once the bank confirms that nothing is held, `SettleVoidAsync` deletes the row from the queue. After five failures the payment stays `voided` with the debt and waits for manual review. A refusal of an open circuit breaker is not counted as a failure. A debt of a payment older than 5 minutes raises the `PaymentsVoidOwed` alert.
 
 ## Guarantees and their cost
 
