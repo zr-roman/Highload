@@ -170,6 +170,43 @@ UPDATE rejected_events SET resolved_at = now()
 WHERE topic = 'payments.captured' AND partition = 0 AND kafka_offset = 123 AND resolved_at IS NULL;
 ```
 
+### Reconciling the Ledger with Payments.Api (`--verify`)
+
+`/invariants` checks only the journal itself. A payment that never reached the Ledger, or one booked with another amount, is found by `--verify`: it compares every `captured` payment with its postings both ways (the merchant, the amount, the fee, exactly one posting of each kind) and writes nothing.
+
+```powershell
+$env:ConnectionStrings__Payments = "Host=localhost;Port=5433;Database=payments;Username=postgres"
+$env:ConnectionStrings__Ledger = "Host=localhost;Port=5433;Database=ledger;Username=postgres"
+dotnet run --project src/Ledger.Service -c Release -- --verify
+```
+
+Npgsql takes the password from `pgpass.conf`, as it does for the services. In the cluster it is a one-off Job with the image that is deployed now (it must already support `--verify`):
+
+```powershell
+$image = kubectl -n highload get deployment ledger-service -o jsonpath='{.spec.template.spec.containers[0].image}'
+$job = kubectl set image --local -f deploy/ledger-verify.yaml "ledger-verify=$image" -o yaml | kubectl create -f - -o jsonpath='{.metadata.name}'
+kubectl -n highload wait --for=condition=complete "job/$job" --timeout=900s
+kubectl -n highload logs "job/$job"
+```
+
+If the reconciliation finds a difference, the Job fails and `wait` runs until its timeout: read the log. The Job and its log are deleted after 7 days.
+
+| Line of the report | What it means | Exit code 1 |
+|---|---|---|
+| `caught up while waiting` | The postings appeared during the wait (`Ledger__VerifySettleSeconds`, 30 by default) | no |
+| `missing` | The payment is captured and has no postings, for no known reason | yes |
+| `not booked, the event is rejected` | No postings; the event waits in `rejected_events` for a person | yes |
+| `not booked, the event is resolved` | No postings, but the event is marked as resolved | no |
+| `mismatched` | The postings differ from the payment; the fields are named, `postings` means there is not one of each kind | yes |
+| `orphans` | There are postings, but the payment is not `captured` in Payments.Api | yes |
+| `rejected events not sorted out` | All unresolved events, including those whose payment id cannot be read | yes |
+
+For a lost payment, publish its event to `payments.captured` again: a repeat is safe. Investigate the mismatched and the stray ones first: the journal is append-only, and postings must not be changed after the fact.
+
+Ledger.Service creates the `rejected_events` table when it starts. If the new version has not run on this database yet, the reconciliation says so and works without the table: a payment without postings then counts as `missing`.
+
+Run it after a load, not during one: while it reads, PostgreSQL cannot remove the old versions of rows. On 2 million payments (6 million postings) it took 4.8–5.2 s and 285 MB of temporary files on the database's disk (30 Dec 2026, PostgreSQL 16 in a cloud container, 6 runs, the postings stored in the order of the payments). It has not been measured on the laptop.
+
 ## Metrics and lag in the local cluster
 
 What the metrics show in a local run ([docs/running.md](running.md), step 7: the telemetry is at http://localhost:18888).

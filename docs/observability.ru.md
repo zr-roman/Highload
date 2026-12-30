@@ -170,6 +170,43 @@ UPDATE rejected_events SET resolved_at = now()
 WHERE topic = 'payments.captured' AND partition = 0 AND kafka_offset = 123 AND resolved_at IS NULL;
 ```
 
+### Сверка Ledger с Payments.Api (`--verify`)
+
+`/invariants` проверяет только сам журнал. Платёж, который до Ledger не дошёл или проведён на другую сумму, находит `--verify`: он сравнивает каждый платёж `captured` с его проводками в обе стороны (продавец, сумма, комиссия, ровно одна проводка каждого вида) и ничего не пишет.
+
+```powershell
+$env:ConnectionStrings__Payments = "Host=localhost;Port=5433;Database=payments;Username=postgres"
+$env:ConnectionStrings__Ledger = "Host=localhost;Port=5433;Database=ledger;Username=postgres"
+dotnet run --project src/Ledger.Service -c Release -- --verify
+```
+
+Пароль Npgsql берёт из `pgpass.conf`, как и сервисы. В кластере — разовый Job с образом, который сейчас выкачен (он должен уже поддерживать `--verify`):
+
+```powershell
+$image = kubectl -n highload get deployment ledger-service -o jsonpath='{.spec.template.spec.containers[0].image}'
+$job = kubectl set image --local -f deploy/ledger-verify.yaml "ledger-verify=$image" -o yaml | kubectl create -f - -o jsonpath='{.metadata.name}'
+kubectl -n highload wait --for=condition=complete "job/$job" --timeout=900s
+kubectl -n highload logs "job/$job"
+```
+
+Если сверка нашла расхождение, Job падает и `wait` ждёт до таймаута: смотри журнал. Через 7 суток Job и журнал удаляются.
+
+| Строка отчёта | Что значит | Код выхода 1 |
+|---|---|---|
+| `caught up while waiting` | Проводки появились за время ожидания (`Ledger__VerifySettleSeconds`, по умолчанию 30) | нет |
+| `missing` | Платёж проведён, проводок нет, причина неизвестна | да |
+| `not booked, the event is rejected` | Проводок нет, событие ждёт разбора в `rejected_events` | да |
+| `not booked, the event is resolved` | Проводок нет, но событие отмечено разобранным | нет |
+| `mismatched` | Проводки отличаются от платежа; названы поля, `postings` — проводок не по одной каждого вида | да |
+| `orphans` | Проводки есть, а в Payments.Api платёж не `captured` | да |
+| `rejected events not sorted out` | Все неразобранные события, в том числе те, из которых не прочитать id платежа | да |
+
+Потерянному платежу нужно заново отправить событие в `payments.captured`: повтор безопасен. Отличающиеся и лишние сначала разбирают: журнал только дополняется, исправлять проводки задним числом нельзя.
+
+Таблицу `rejected_events` создаёт Ledger.Service при старте. Если новая версия на этой базе ещё не запускалась, сверка пишет об этом и работает без таблицы: платёж без проводок тогда попадает в `missing`.
+
+Запускай сверку после нагрузки, а не во время: пока она читает, PostgreSQL не может убирать старые версии строк. На 2 млн платежей (6 млн проводок) она заняла 4,8–5,2 с и 285 МБ временных файлов на диске базы (30.12.2026, PostgreSQL 16 в облачном контейнере, 6 запусков, проводки лежали по порядку платежей). На ноутбуке не измерялась.
+
 ## Метрики и отставание на локальном стенде
 
 Что показывают метрики при локальном запуске ([docs/running.ru.md](running.ru.md), шаг 7: телеметрия на http://localhost:18888).

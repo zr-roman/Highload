@@ -44,7 +44,7 @@ You need Docker Desktop, the .NET 10 SDK, Go 1.25 for the webhook service (Go 1.
    ```
    The services create the tables and indexes themselves at startup. The Kafka topics are created by Ledger.Service at startup and by Payments.Api before it publishes its first event. History.Service (port 5500, stage 5) reads `payments.captured` and `payments.finalized` in its own `history` group and writes the payment history to the MongoDB from `docker compose`; its readiness endpoint is `/health/ready`, which checks MongoDB. Without it, payments and the journal work as before: the history simply falls behind and catches up from Kafka once the service is started.
 
-   A merchant's payment history, restore (`--backfill`) and reconciliation (`--verify`) are described in [docs/history-service.md](history-service.md).
+   A merchant's payment history, restore (`--backfill`) and reconciliation (`--verify`) are described in [docs/history-service.md](history-service.md). The reconciliation of the journal with Payments.Api is in [docs/observability.md](observability.md#reconciling-the-ledger-with-paymentsapi---verify).
 
 6. **A payment:**
    ```powershell
