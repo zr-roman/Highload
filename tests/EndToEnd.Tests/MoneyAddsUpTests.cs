@@ -130,6 +130,44 @@ public sealed class MoneyAddsUpTests(PlatformFixture platform, ITestOutputHelper
     }
 
     [Fact]
+    public async Task Payment_Deleted_From_The_Ledger_Is_Named_By_The_Verification()
+    {
+        await PayAllAsync(NewOrders(new Random(2030), singles: 100));
+        await AssertMoneyAddsUpAsync();
+
+        // Lost the way Kafka loses it when the ledger lags for longer than the retention: no trace of it in the ledger.
+        // The rows are put back afterwards: the other tests share this ledger.
+        await using var pick = platform.LedgerDb.CreateCommand("SELECT payment_id FROM processed_payments LIMIT 1");
+        var lost = (Guid)(await pick.ExecuteScalarAsync(Ct))!;
+
+        await LedgerAsync($"""
+            CREATE TABLE lost_postings AS SELECT payment_id, account_id, amount FROM postings WHERE payment_id = '{lost}';
+            DELETE FROM postings WHERE payment_id = '{lost}';
+            DELETE FROM processed_payments WHERE payment_id = '{lost}';
+            """);
+
+        try
+        {
+            var report = await new LedgerVerification(platform.PaymentsDb, platform.LedgerDb).RunAsync(TimeSpan.Zero, Ct);
+
+            Assert.False(report.Ok);
+            Assert.Equal(1, report.Missing);
+            Assert.Equal([lost.ToString()], report.MissingSample);
+            Assert.Equal(0, report.Mismatched + report.Orphans);
+        }
+        finally
+        {
+            await LedgerAsync($"""
+                INSERT INTO postings (payment_id, account_id, amount) SELECT payment_id, account_id, amount FROM lost_postings;
+                INSERT INTO processed_payments (payment_id) VALUES ('{lost}');
+                DROP TABLE lost_postings;
+                """);
+        }
+
+        await AssertMoneyAddsUpAsync();
+    }
+
+    [Fact]
     public async Task Ledger_Books_Nothing_Twice_When_Its_Offset_Commits_Are_Lost()
     {
         // 1. Payments the ledger has booked. The load is not the point here, so there are fewer of them.
@@ -250,6 +288,11 @@ public sealed class MoneyAddsUpTests(PlatformFixture platform, ITestOutputHelper
         Assert.True(invariants.Ok, invariants.ToString());
         Assert.Equal(captured, invariants.Payments);
 
+        // 6. The same payment by payment: totals agree even when two payments have swapped their amounts.
+        var verification = await new LedgerVerification(platform.PaymentsDb, platform.LedgerDb).RunAsync(TimeSpan.Zero, Ct);
+        Assert.True(verification.Ok, verification.ToString());
+        Assert.Equal(captured, verification.Matched);
+
         return captured;
     }
 
@@ -285,6 +328,12 @@ public sealed class MoneyAddsUpTests(PlatformFixture platform, ITestOutputHelper
             statuses.Add(reader.GetGuid(0), reader.GetString(1));
 
         return statuses;
+    }
+
+    private async Task LedgerAsync(string sql)
+    {
+        await using var command = platform.LedgerDb.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
     private Task<long> CapturedAsync() =>
