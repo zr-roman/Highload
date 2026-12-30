@@ -43,7 +43,7 @@ This is not a UI for a real buyer or merchant: the current API has no user authe
 
 ### 5. Check the integrity of the Ledger journal
 
-The "Диагностика Ledger" (Ledger diagnostics) link opens the `/diagnostics` page. The "Проверить журнал" (Check the journal) button runs a single `GET /invariants` request. The screen shows the number of processed payments, the number of payments with unbalanced postings, the number of payments with a number of postings other than three, the number of accounts with discrepancies, the total balance and the result of the check. With an old Ledger version that lacks the new field, the screen says that there is no data on the number of postings.
+The "Диагностика Ledger" (Ledger diagnostics) link opens the `/diagnostics` page. The "Проверить журнал" (Check the journal) button runs a single `GET /invariants` request. The screen shows the number of processed payments, the number of payments with unbalanced postings, the number of payments with a number of postings other than three, the number of payments with a posting of the wrong sign, the number of rejected events nobody has sorted out, the number of accounts with discrepancies, the total balance and the result of the check. With an old Ledger version that lacks the newer fields, the screen says that there is no data for them.
 
 ## General requirements
 

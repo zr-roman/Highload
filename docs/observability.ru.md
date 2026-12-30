@@ -150,6 +150,26 @@ History.Service экспортирует метрики чтения через 
 | Счётчики выставляются в 0 при старте, `service.instance.id` — имя пода | Иначе всплеск, попавший в первую точку новой серии, на графиках не виден |
 | Дашборды в git, а не в базе Grafana | У Grafana нет диска, база создаётся заново при каждом перезапуске. Дашборд из git переживает это и меняется через коммит |
 
+### События, которые Ledger отклонил
+
+`LedgerEventsRejected` срабатывает на первое же событие, которое Ledger отказался проводить: сообщение — не JSON платежа, либо поле отсутствует или вне допустимых границ. Платёж за таким событием в Payments.Api уже `captured`, а проводок у него нет, поэтому уровень — critical. Правило смотрит на прирост `ledger_messages_malformed_total` за 15 минут и потом гаснет само. Это не значит, что событие разобрано: сколько их осталось, показывает `rejectedEvents` в `/invariants`, а сами события лежат в базе `ledger`:
+
+```sql
+SELECT partition, kafka_offset, reason, convert_from(payload, 'UTF8') AS event, rejected_at
+FROM rejected_events WHERE resolved_at IS NULL ORDER BY rejected_at;
+```
+
+Если в сообщении есть нулевой байт, `convert_from` вернёт ошибку; тогда выбирай `payload` как есть.
+
+1. Найти платёж в Payments.Api по `paymentId` и сравнить с событием. Выяснить, откуда оно взялось: ошибка в отправителе испортит и следующие платежи.
+2. Устранить причину и отправить в `payments.captured` правильное событие. Повтор безопасен: уже проведённый платёж Ledger пропустит, а история и вебхуки, которые читают тот же топик, повторы тоже отсекают.
+3. Отметить событие разобранным:
+
+```sql
+UPDATE rejected_events SET resolved_at = now()
+WHERE topic = 'payments.captured' AND partition = 0 AND kafka_offset = 123 AND resolved_at IS NULL;
+```
+
 ## Метрики и отставание на локальном стенде
 
 Что показывают метрики при локальном запуске ([docs/running.ru.md](running.ru.md), шаг 7: телеметрия на http://localhost:18888).

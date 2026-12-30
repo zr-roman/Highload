@@ -100,9 +100,6 @@ The deliverer already uses `pgxpool` for `claim` and `finish`: measure the time 
 
 The lock wait threshold is not confirmed yet. Measure the pure wait on the server; if needed, explore replacing the global lock with leased receiver slots, for example `receiver_slots`. A schema with a single `url PRIMARY KEY` supports only one slot per URL; a configurable limit above one needs several slots and protection against a stale owner. Before the replacement, check concurrent work of several replicas, adherence to the limit, absence of losses, and consistency with subscription disabling, the 410 response, replay and the inbox, including lease expiry and a restart.
 
-## The journal: a wrong fee in an event
+## History: an event that is not valid is skipped
 
-Payments.Api checks `Fees:Bps` at startup (from 0 to 10,000), but the Ledger trusts the `fee` of an event. With a fee of 1500 on a payment of 1000 the merchant is credited −500, and `/invariants` still answers `ok: true`: there are three postings, they sum to zero, and the balances match them.
-
-- **The signs of the postings in `/invariants`**: clearing below zero, the merchant and the fee zero or more. The check only reports and blocks nothing. The rule holds while there are no refunds: they will reverse the signs.
-- **`0 ≤ fee ≤ amount` when the event is read**, before the batch, together with a dead-letter topic and an alert on `ledger.messages.malformed`. Not a `CHECK` in the database and not an exception in the write: the partition writer repeats a failed batch without end, and one bad event would stop its partition. And not a silent skip either: the payment would stay `captured` without postings, and `/invariants` would not show it.
+The Ledger keeps the events it must not book in `rejected_events` and raises an alert ([Decisions](decisions.md)). History.Service still only logs such an event and counts it in `history.messages.malformed`, for which there is no alert, and it checks nothing but `createdAt`. No money is lost: the reconciliation with PostgreSQL finds the difference, and the backfill repairs it. What is left is to check the fields as the Ledger does and to add an alert.

@@ -150,6 +150,26 @@ The user repeated the drill on 8 December 2026: after four batches the lag grew 
 | Counters are set to 0 at startup, and `service.instance.id` is the pod name | Otherwise a burst that falls into the first point of a new series is not visible on the charts |
 | The dashboards are in git, not in the Grafana database | Grafana has no disk, and its database is created anew on every restart. A dashboard from git survives this and is changed through a commit |
 
+### Events the Ledger has rejected
+
+`LedgerEventsRejected` fires on the first event the Ledger refuses to book: the message is not the JSON of a payment, or a field is missing or out of range. The payment behind such an event is `captured` in Payments.Api and has no postings, so the severity is critical. The rule looks at the growth of `ledger_messages_malformed_total` over 15 minutes and then clears by itself. That does not mean the event is sorted out: the number of those left is `rejectedEvents` in `/invariants`, and the events are in the `ledger` database:
+
+```sql
+SELECT partition, kafka_offset, reason, convert_from(payload, 'UTF8') AS event, rejected_at
+FROM rejected_events WHERE resolved_at IS NULL ORDER BY rejected_at;
+```
+
+If a payload has a zero byte, `convert_from` fails; select `payload` as it is.
+
+1. Find the payment in Payments.Api by `paymentId` and compare it with the event. Find out where the event came from: a bug in the producer spoils the next payments too.
+2. Fix the cause and publish the correct event to `payments.captured`. A repeat is safe: the Ledger skips a payment that is already booked, and the history and the webhooks, which read the same topic, filter out repeats as well.
+3. Mark the event:
+
+```sql
+UPDATE rejected_events SET resolved_at = now()
+WHERE topic = 'payments.captured' AND partition = 0 AND kafka_offset = 123 AND resolved_at IS NULL;
+```
+
 ## Metrics and lag in the local cluster
 
 What the metrics show in a local run ([docs/running.md](running.md), step 7: the telemetry is at http://localhost:18888).
