@@ -68,5 +68,30 @@
     "name": "finalized-missing-created-at", "topic": "payments.finalized", "field": "createdAt",
     "ledger": "does not read", "history": "rejects", "webhooks": "rejects",
     "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c44", "merchantId": 42, "amount": 150000, "currency": "RUB", "status": "voided", "finalizedAt": "2026-12-30T10:15:32.123456+00:00"}
+  },
+  {
+    "name": "fee-as-string", "topic": "payments.captured", "field": "fee",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": "3000", "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "amount-as-string", "topic": "payments.captured", "field": "amount",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": "150000", "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "merchant-id-as-string", "topic": "payments.captured", "field": "merchantId",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": "42", "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "captured-at-without-offset", "topic": "payments.captured", "field": "capturedAt",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "created-at-without-offset", "topic": "payments.captured", "field": "createdAt",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654"}
   }
 ]
