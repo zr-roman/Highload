@@ -216,7 +216,7 @@ If the reconciliation finds a difference, the Job fails and `wait` runs until it
 | `missing` | The payment is captured and has no postings, for no known reason | yes |
 | `not booked, the event is rejected` | No postings; the event waits in `rejected_events` for a person | yes |
 | `not booked, the event is resolved` | No postings, but the event is marked as resolved: the correct event was not sent or was not booked | yes |
-| `mismatched` | The postings differ from the payment; the fields are named. `postings`: there is not one of each kind; `merchantAccount`, `clearingAccount`, `feeAccount`: an account with a wrong name; `partition`: the accounts belong to different partitions | yes |
+| `mismatched` | The postings differ from the payment; the fields are named. `postings`: there is not one of each kind; `merchantAccount`, `clearingAccount`, `feeAccount`: an account with a wrong name; `partition`: the accounts belong to different partitions; `not captured any more`: the status was changed by hand during the wait | yes |
 | `orphans` | There are postings, but the payment is not `captured` in Payments.Api | yes |
 | `rejected events not sorted out` | All unresolved events, including those whose payment id cannot be read | yes |
 
@@ -225,6 +225,8 @@ For a lost payment, and for one whose event is resolved, publish the correct eve
 Ledger.Service creates the `rejected_events` table when it starts. If the new version has not run on this database yet, the reconciliation says so and works without the table: a payment without postings then counts as `missing`.
 
 Run it after a load, not during one: while it reads, PostgreSQL cannot remove the old versions of rows. On 2 million payments (6 million postings) it took 4.8–5.2 s and 285 MB of temporary files on the database's disk (30 Dec 2026, PostgreSQL 16 in a cloud container, 6 runs, the postings stored in the order of the payments). That was before the account names were compared: reading them made the Ledger query about 1 s longer on the same data (6.5–8.0 s against 5.3–6.6 s). It has not been measured on the laptop.
+
+Of the payments without postings the reconciliation keeps only the ids, and after the wait it reads all the postings once more, but compares only those of these payments. On the same 2 million payments its memory peaked at 104 MB when 1 million had no postings at first and got them during the wait, 118 MB when the same million was lost, and 134 MB when all 2 million came during the wait (30 Dec 2026, one run each, a .NET heap limit of 384 MB, as in a pod with 512 MB). The version that kept the payments and the postings ran out of memory on the first of these cases.
 
 ## Metrics and lag in the local cluster
 

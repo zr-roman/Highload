@@ -65,6 +65,11 @@ public sealed record LedgerVerificationReport(
 /// cost every write.
 /// </para>
 /// <para>
+/// Of the payments without postings only the ids are kept, and the second look is the same pass over them alone: whatever
+/// the consumer has booked meanwhile is compared as it is read, so the memory grows by the ids and not by the postings.
+/// The rows of Payments.Api are read anew: a captured payment never changes.
+/// </para>
+/// <para>
 /// The snapshots stay open for the whole pass, and meanwhile VACUUM and HOT updates cannot reclaim the old versions of
 /// rows: run it after a load, not during one. Both are closed before the settle time.
 /// </para>
@@ -98,7 +103,7 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
     public async Task<LedgerVerificationReport> RunAsync(TimeSpan settle, CancellationToken cancellationToken)
     {
         long captured = 0, booked = 0, matched = 0;
-        var absent = new Dictionary<Guid, CapturedPayment>();
+        var absent = new List<Guid>();   // in the order of the id, as the streams
         var mismatched = new Sample();
         var orphans = new Sample();
 
@@ -128,7 +133,7 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
                 var order = !hasRow ? 1 : !hasBook ? -1 : rows.Current.Id.CompareTo(books.Current.Id);
 
                 if (order < 0)
-                    absent.Add(rows.Current.Id, rows.Current);
+                    absent.Add(rows.Current.Id);
                 else if (order > 0)
                     orphans.Add(books.Current.Id.ToString());
                 else
@@ -157,11 +162,49 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
                 await Task.Delay(settle, cancellationToken);
             }
 
-            foreach (var postings in await BookedSinceAsync([.. absent.Keys], cancellationToken))
+            Guid[] late = [.. absent];
+            absent.Clear();
+
+            await using var ledgerConnection = await ledger.OpenConnectionAsync(cancellationToken);
+            await using var ledgerSnapshot = await BeginSnapshotAsync(ledgerConnection, cancellationToken);
+
+            // If nothing was booked meanwhile, as when the payments are lost, the postings need not be read again.
+            if (!await AnyProcessedAsync(ledgerConnection, ledgerSnapshot, late, cancellationToken))
             {
-                caughtUp++;
-                absent.Remove(postings.Id, out var payment);
-                Compare(payment!, postings);
+                absent.AddRange(late);
+            }
+            else
+            {
+                await using var paymentsConnection = await payments.OpenConnectionAsync(cancellationToken);
+                await using var paymentsSnapshot = await BeginSnapshotAsync(paymentsConnection, cancellationToken);
+                await using var rows = CapturedAsync(paymentsConnection, paymentsSnapshot, cancellationToken, late).GetAsyncEnumerator(cancellationToken);
+                await using var books = BookedAsync(ledgerConnection, ledgerSnapshot, cancellationToken, late).GetAsyncEnumerator(cancellationToken);
+
+                var hasRow = await rows.MoveNextAsync();
+                var hasBook = await books.MoveNextAsync();
+
+                foreach (var id in late)
+                {
+                    var payment = hasRow && rows.Current.Id == id ? rows.Current : null;
+                    if (payment is not null)
+                        hasRow = await rows.MoveNextAsync();
+
+                    if (!hasBook || books.Current.Id != id)
+                    {
+                        absent.Add(id);
+                        continue;
+                    }
+
+                    caughtUp++;
+
+                    // Payments.Api never takes the status back: without the row, somebody has changed the table by hand.
+                    if (payment is null)
+                        mismatched.Add($"{id}: not captured any more");
+                    else
+                        Compare(payment, books.Current);
+
+                    hasBook = await books.MoveNextAsync();
+                }
             }
         }
 
@@ -171,7 +214,7 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
         var rejected = new Sample();
         var resolved = new Sample();
 
-        foreach (var id in absent.Keys)
+        foreach (var id in absent)
         {
             var sample = events.Unresolved.Contains(id) ? rejected : events.Resolved.Contains(id) ? resolved : missing;
             sample.Add(id.ToString());
@@ -257,12 +300,17 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
         return transaction;
     }
 
+    /// <summary>The captured payments in the order of the id: all of them, or those of <paramref name="only"/>.</summary>
     private static async IAsyncEnumerable<CapturedPayment> CapturedAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, [EnumeratorCancellation] CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, [EnumeratorCancellation] CancellationToken cancellationToken,
+        Guid[]? only = null)
     {
+        var filter = only is null ? "" : "AND id = ANY($1)";
         await using var command = new NpgsqlCommand(
-            "SELECT id, merchant_id, amount, fee FROM payments WHERE status = 'captured' ORDER BY id", connection, transaction);
+            $"SELECT id, merchant_id, amount, fee FROM payments WHERE status = 'captured' {filter} ORDER BY id", connection, transaction);
         command.CommandTimeout = 0;
+        if (only is not null)
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = only });
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
@@ -271,12 +319,17 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
                 reader.GetGuid(0), reader.GetInt64(1), reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetInt64(3));
     }
 
+    /// <summary>The postings by payment in the order of its id: of all payments, or of those of <paramref name="only"/>.</summary>
     private static async IAsyncEnumerable<BookedPayment> BookedAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, [EnumeratorCancellation] CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, [EnumeratorCancellation] CancellationToken cancellationToken,
+        Guid[]? only = null)
     {
+        var filter = only is null ? "" : "WHERE payment_id = ANY($1)";
         await using var command = new NpgsqlCommand(
-            $"SELECT {BookedColumns} FROM postings GROUP BY payment_id ORDER BY payment_id", connection, transaction);
+            $"SELECT {BookedColumns} FROM postings {filter} GROUP BY payment_id ORDER BY payment_id", connection, transaction);
         command.CommandTimeout = 0;
+        if (only is not null)
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = only });
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
@@ -284,44 +337,16 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
             yield return ReadBooked(reader);
     }
 
-    /// <summary>The postings of those of the payments that have them by now.</summary>
-    private async Task<List<BookedPayment>> BookedSinceAsync(Guid[] ids, CancellationToken cancellationToken)
+    /// <summary>Whether any of the payments is booked by now: processed_payments has an index on the id, postings has none.</summary>
+    private static async Task<bool> AnyProcessedAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Guid[] ids, CancellationToken cancellationToken)
     {
-        await using var connection = await ledger.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await BeginSnapshotAsync(connection, cancellationToken);
-
-        // processed_payments has an index on the id and postings has none. If nothing was booked meanwhile, as when the
-        // payments are lost, the postings need not be read again.
-        await using (var processed = new NpgsqlCommand(
-            "SELECT payment_id FROM processed_payments WHERE payment_id = ANY($1)", connection, transaction))
-        {
-            processed.CommandTimeout = 0;
-            processed.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = ids });
-
-            var found = new List<Guid>();
-            await using var reader = await processed.ExecuteReaderAsync(cancellationToken);
-
-            while (await reader.ReadAsync(cancellationToken))
-                found.Add(reader.GetGuid(0));
-
-            ids = [.. found];
-        }
-
-        var booked = new List<BookedPayment>();
-        if (ids.Length == 0)
-            return booked;
-
         await using var command = new NpgsqlCommand(
-            $"SELECT {BookedColumns} FROM postings WHERE payment_id = ANY($1) GROUP BY payment_id", connection, transaction);
+            "SELECT EXISTS (SELECT FROM processed_payments WHERE payment_id = ANY($1))", connection, transaction);
         command.CommandTimeout = 0;
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = ids });
 
-        await using var postings = await command.ExecuteReaderAsync(cancellationToken);
-
-        while (await postings.ReadAsync(cancellationToken))
-            booked.Add(ReadBooked(postings));
-
-        return booked;
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
     private static BookedPayment ReadBooked(NpgsqlDataReader reader) => new(

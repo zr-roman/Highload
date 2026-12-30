@@ -192,6 +192,32 @@ public sealed class LedgerVerificationTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Of_Many_Late_Payments_Only_Those_Booked_During_The_Settle_Time_Are_Found()
+    {
+        // Random ids: the second pass, as the first, meets the streams only if C# and Postgres put uuids in the same order.
+        PaymentCaptured[] all = [.. Enumerable.Range(0, 300).Select(i => Payment(1 + i % 7) with { PaymentId = Guid.NewGuid() })];
+        PaymentCaptured[] late = [.. all.Where((_, i) => i % 3 == 0)];
+        PaymentCaptured[] lost = [.. all.Where((_, i) => i % 3 == 1)];
+        PaymentCaptured[] booked = [.. all.Where((_, i) => i % 3 == 2)];
+        await CaptureAsync(all);
+        await writer.WriteBatchAsync(0, booked, Ct);
+
+        var verification = new LedgerVerification(payments, db.DataSource).RunAsync(TimeSpan.FromSeconds(3), Ct);
+        await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+        await writer.WriteBatchAsync(0, late, Ct);
+
+        // Changed by hand meanwhile: a payment with postings and no captured row any more.
+        await PaymentsAsync($"UPDATE payments SET status = 'voided' WHERE id = '{late[0].PaymentId}'");
+        var report = await verification;
+
+        Assert.False(report.Ok);
+        Assert.Equal((300, 100, 100, 199), (report.Captured, report.Booked, report.CaughtUpWhileWaiting, report.Matched));
+        Assert.Equal(100, report.Missing);
+        Assert.Subset(lost.Select(payment => payment.PaymentId.ToString()).ToHashSet(), report.MissingSample.ToHashSet());
+        Assert.Equal([$"{late[0].PaymentId}: not captured any more"], report.MismatchedSample);
+    }
+
+    [Fact]
     public async Task Rejected_Events_Fail_The_Verification_Until_Their_Payments_Are_Booked()
     {
         var (rejected, lost) = (Payment(1), Payment(2));
