@@ -36,6 +36,11 @@ function write(keys: PendingKeys): void {
   }
 }
 
+/** This payment was sent and its outcome is not known: it may exist already. */
+export function hasPendingAttempt(fingerprint: string): boolean {
+  return read().has(fingerprint);
+}
+
 /** The key for this payment: the pending one if the same payment is sent again, a new one otherwise. */
 export function idempotencyKeyFor(fingerprint: string): string {
   const keys = read();

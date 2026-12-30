@@ -10,10 +10,16 @@ vi.mock("../api", async (importOriginal) => ({
   getPayment: vi.fn(),
 }));
 
-function submit(merchantId = "42", amount = "1250,50") {
+const submitButton = () => screen.getByRole("button", { name: /^(Создать платёж|Повторить попытку)$/ });
+
+function fill(merchantId = "42", amount = "1250,50") {
   fireEvent.change(screen.getByLabelText("ID продавца"), { target: { value: merchantId } });
   fireEvent.change(screen.getByLabelText("Сумма платежа"), { target: { value: amount } });
-  fireEvent.click(screen.getByRole("button", { name: "Создать платёж" }));
+}
+
+function submit(merchantId?: string, amount?: string) {
+  fill(merchantId, amount);
+  fireEvent.click(submitButton());
 }
 
 /** Submits and waits until the form takes the next submit: a click on the disabled button would be lost. */
@@ -22,7 +28,7 @@ async function submitAndSettle(merchantId?: string, amount?: string) {
   submit(merchantId, amount);
   await vi.waitFor(() => {
     expect(createPayment).toHaveBeenCalledTimes(sent + 1);
-    expect(screen.getByRole("button", { name: "Создать платёж" })).toBeEnabled();
+    expect(submitButton()).toBeEnabled();
   });
 }
 
@@ -151,6 +157,42 @@ describe("creating a payment", () => {
     const [a, b, aAgain] = keysSent();
     expect(b).not.toBe(a);
     expect(aAgain).toBe(a);
+  });
+
+  it("offers to retry or to pay anew only for the payment whose outcome is unknown", async () => {
+    vi.mocked(createPayment).mockRejectedValueOnce(new Error("Сеть недоступна")).mockResolvedValueOnce(payment);
+    render(<CreatePaymentPanel />);
+    fill("42", "10");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    await submitAndSettle("42", "10");
+    expect(screen.getByRole("status")).toHaveTextContent("результат неизвестен");
+
+    fill("42", "20");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Создать новый платёж" })).not.toBeInTheDocument();
+
+    fill("42", "10");
+    fireEvent.click(screen.getByRole("button", { name: "Повторить попытку" }));
+    await screen.findByTestId("payment-card");
+    expect(keysSent()[1]).toBe(keysSent()[0]);
+    expect(await screen.findByRole("button", { name: "Создать платёж" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Создать новый платёж" })).not.toBeInTheDocument();
+  });
+
+  it("pays anew with a new key, which a later retry then reuses", async () => {
+    vi.mocked(createPayment)
+      .mockRejectedValueOnce(new Error("Сеть недоступна"))
+      .mockRejectedValueOnce(new Error("Сеть недоступна"))
+      .mockResolvedValueOnce(payment);
+    render(<CreatePaymentPanel />);
+    await submitAndSettle();
+    fireEvent.click(screen.getByRole("button", { name: "Создать новый платёж" }));
+    await vi.waitFor(() => expect(submitButton()).toBeEnabled());
+    await submitAndSettle();
+
+    const [first, anew, retried] = keysSent();
+    expect(anew).not.toBe(first);
+    expect(retried).toBe(anew);
   });
 
   it("takes a new key after a 422: the old one belongs to another payment", async () => {

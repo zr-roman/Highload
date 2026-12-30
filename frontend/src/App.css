@@ -321,6 +321,14 @@ button:disabled {
   color: #a44238;
 }
 
+.warning-message {
+  margin: 0;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid #f0dfb4;
+  background: #fffaf0;
+  color: #7a5a14;
+}
+
 .empty-state {
   padding: 0.85rem;
   border: 1px dashed #d2dce5;

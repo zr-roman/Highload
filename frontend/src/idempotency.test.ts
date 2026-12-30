@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { idempotencyKeyFor, settleIdempotencyKey } from "./idempotency";
+import { hasPendingAttempt, idempotencyKeyFor, settleIdempotencyKey } from "./idempotency";
 
 it("gives the same payment the same key until its outcome is known", () => {
   const first = idempotencyKeyFor("42:125050:RUB");
@@ -16,6 +16,8 @@ it("keeps the key of one payment while another is created and settled", () => {
   expect(b).not.toBe(a);
 
   settleIdempotencyKey("42:200:RUB");
+  expect(hasPendingAttempt("42:200:RUB")).toBe(false);
+  expect(hasPendingAttempt("42:100:RUB")).toBe(true);
   expect(idempotencyKeyFor("42:100:RUB")).toBe(a);
 });
 

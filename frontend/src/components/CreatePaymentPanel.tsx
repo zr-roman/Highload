@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ApiError, createPayment, getPayment, isPending, type Payment } from "../api";
 import { describeError } from "../errors";
 import { parseAmount, parseMerchantId } from "../format";
-import { idempotencyKeyFor, settleIdempotencyKey } from "../idempotency";
+import { hasPendingAttempt, idempotencyKeyFor, settleIdempotencyKey } from "../idempotency";
 import { sleep } from "../sleep";
 import { PanelHeading } from "./PanelHeading";
 import { PaymentCard } from "./PaymentCard";
@@ -21,10 +21,33 @@ function endsAttempt(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 400 || error.status === 422);
 }
 
+interface PaymentInput {
+  merchantId: number;
+  amount: number;
+  /** The same for the same payment: finds the key of its earlier attempt. */
+  fingerprint: string;
+}
+
+/** Throws the message for the user if a field is wrong. */
+function parseInput(merchantId: string, amount: string): PaymentInput {
+  const parsed = { merchantId: parseMerchantId(merchantId), amount: parseAmount(amount) };
+  return { ...parsed, fingerprint: `${parsed.merchantId}:${parsed.amount}:RUB` };
+}
+
+/** The fields hold a payment that was already sent and whose outcome is not known. */
+function isUnresolved(merchantId: string, amount: string): boolean {
+  try {
+    return hasPendingAttempt(parseInput(merchantId, amount).fingerprint);
+  } catch {
+    return false;
+  }
+}
+
 export function CreatePaymentPanel() {
   const headingId = useId();
   const amountId = useId();
   const amountHintId = useId();
+  const unresolvedId = useId();
   const [merchantId, setMerchantId] = useState("");
   const [amount, setAmount] = useState("");
   const [payment, setPayment] = useState<Payment | null>(null);
@@ -55,24 +78,32 @@ export function CreatePaymentPanel() {
     }
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  // Read on every render: the keys change only in send(), and it sets the state each time.
+  const unresolved = !creating && isUnresolved(merchantId, amount);
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    void send("retry");
+  }
+
+  /**
+   * "retry": the same payment sent again, after a lost response, even after F5, goes with the same key.
+   * "new": the user wants one more payment like the unresolved one, so its key is given up.
+   */
+  async function send(intent: "retry" | "new") {
     setError("");
     setMessage("");
 
-    let parsedMerchantId: number;
-    let amountInKopecks: number;
+    let input: PaymentInput;
     try {
-      parsedMerchantId = parseMerchantId(merchantId);
-      amountInKopecks = parseAmount(amount);
+      input = parseInput(merchantId, amount);
     } catch (validationError) {
       setError(validationError instanceof Error ? validationError.message : "Проверьте введённые данные.");
       return;
     }
 
-    // The same payment sent again — after a lost response, even after F5 — goes with the same key.
-    const fingerprint = `${parsedMerchantId}:${amountInKopecks}:RUB`;
-    const key = idempotencyKeyFor(fingerprint);
+    if (intent === "new") settleIdempotencyKey(input.fingerprint);
+    const key = idempotencyKeyFor(input.fingerprint);
 
     active.current?.abort();
     const controller = new AbortController();
@@ -81,11 +112,11 @@ export function CreatePaymentPanel() {
 
     try {
       const created = await createPayment(
-        { merchantId: parsedMerchantId, amount: amountInKopecks, currency: "RUB" },
+        { merchantId: input.merchantId, amount: input.amount, currency: "RUB" },
         key,
         controller.signal,
       );
-      settleIdempotencyKey(fingerprint);
+      settleIdempotencyKey(input.fingerprint);
       setPayment(created);
 
       if (isPending(created.status)) {
@@ -95,7 +126,7 @@ export function CreatePaymentPanel() {
         setMessage("Ответ получен от Payments API.");
       }
     } catch (createError) {
-      if (endsAttempt(createError)) settleIdempotencyKey(fingerprint);
+      if (endsAttempt(createError)) settleIdempotencyKey(input.fingerprint);
       if (!controller.signal.aborted) setError(describeError(createError, "create"));
     } finally {
       if (active.current === controller) active.current = null;
@@ -151,16 +182,39 @@ export function CreatePaymentPanel() {
             В рублях; в API сумма уходит в копейках.
           </small>
         </div>
-        <button className="primary-button" type="submit" disabled={creating}>
+        {unresolved && (
+          <p id={unresolvedId} className="message warning-message" role="status">
+            Такой платёж уже отправлялся, но его результат неизвестен: он мог пройти. «Повторить попытку» не создаст
+            дубль. «Создать новый платёж» отправит ещё один, и если прошлый прошёл, платежей станет два.
+          </p>
+        )}
+        <button
+          className="primary-button"
+          type="submit"
+          disabled={creating}
+          aria-describedby={unresolved ? unresolvedId : undefined}
+        >
           {creating ? (
             <>
               <span className="spinner" />
               Обрабатываем…
             </>
+          ) : unresolved ? (
+            "Повторить попытку"
           ) : (
             "Создать платёж"
           )}
         </button>
+        {unresolved && (
+          <button
+            className="secondary-button"
+            type="button"
+            aria-describedby={unresolvedId}
+            onClick={() => void send("new")}
+          >
+            Создать новый платёж
+          </button>
+        )}
       </form>
       {error && (
         <p className="message error-message" role="alert">
