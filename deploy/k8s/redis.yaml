@@ -60,11 +60,16 @@ data:
       echo "No Sentinel answered: the master is $master"
     fi
 
+    # maxmemory below the 256Mi limit of the container: a full Redis drops keys instead of being killed. volatile-lru
+    # drops the keys unused for longest, old decisions and marks. volatile-ttl would drop the keys that expire first:
+    # the rate limits of Payments.Api and the counters of the current minutes (docs/redis.md, "Memory").
     cat > /data/redis.conf <<CONF
     port 6379
     dir /data
     save ""
     appendonly no
+    maxmemory 192mb
+    maxmemory-policy volatile-lru
     replica-announce-ip $self
     CONF
     if [ "$master" != "$self" ]; then
@@ -101,6 +106,9 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: redis
+      annotations:
+        # Raise it with every change of redis-config: configure.sh runs only when a pod starts.
+        config-version: "1"
     spec:
       # One copy per node: the loss of a node takes one copy at most, and the Sentinels left are two, a majority.
       affinity:
