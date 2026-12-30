@@ -99,3 +99,11 @@ The current select already excludes busy URLs before searching and, through `LAT
 The deliverer already uses `pgxpool` for `claim` and `finish`: measure the time to get a connection from the pool separately from the lock wait and the SQL. To estimate the cost of `pgx.Connect`, compare it with getting a warm connection in a separate comparable experiment; do not treat creating a connection as part of every current call.
 
 The lock wait threshold is not confirmed yet. Measure the pure wait on the server; if needed, explore replacing the global lock with leased receiver slots, for example `receiver_slots`. A schema with a single `url PRIMARY KEY` supports only one slot per URL; a configurable limit above one needs several slots and protection against a stale owner. Before the replacement, check concurrent work of several replicas, adherence to the limit, absence of losses, and consistency with subscription disabling, the 410 response, replay and the inbox, including lease expiry and a restart.
+
+## 15. Memory of the Ledger reconciliation with millions of payments without postings
+
+`--verify` keeps the ids of all payments without postings and sends them to PostgreSQL as one array, so its memory grows with their number. With a .NET heap limit of 384 MB, as in a pod with 512 MB, it peaked at 104 MB on 1 million such payments and at 134 MB on 2 million ([measurements](observability.md#reconciling-the-ledger-with-paymentsapi---verify)). The limit is about 8.4 million: beyond that the list of ids itself does not fit, because it grows by copying into a new one twice the size. This was checked with a separate program on the ids alone, without PostgreSQL, so the limit of the reconciliation itself may be lower.
+
+Return to this if there can be several million payments without postings. Repeat the measurement at that volume first.
+
+Looking up the postings in small batches will not do: `postings` has no index on `payment_id`, and every batch reads the whole table (3.5 s for 500 payments with 6 million postings). Besides, batched queries do not make the list of ids any smaller. The options are batches of about a million ids, that is one read of the table per batch, with the other ids kept outside memory, or a larger memory limit for the Job.
