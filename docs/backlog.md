@@ -102,4 +102,4 @@ The lock wait threshold is not confirmed yet. Measure the pure wait on the serve
 
 ## History: an event that is not valid is skipped
 
-The Ledger keeps the events it must not book in `rejected_events` and raises an alert ([Decisions](decisions.md)). History.Service still only logs such an event and counts it in `history.messages.malformed`, for which there is no alert, and it checks nothing but `createdAt`. No money is lost: the reconciliation with PostgreSQL finds the difference, and the backfill repairs it. What is left is to check the fields as the Ledger does and to add an alert.
+The Ledger keeps the events it must not book in `rejected_events` and raises an alert ([Decisions](decisions.md)). History.Service still only logs such an event and counts it in `history.messages.malformed`, for which there is no alert, and it checks nothing but `createdAt` and the presence of `fee`. No money is lost: the reconciliation with PostgreSQL finds the difference, and the backfill repairs it. What is left is to check the fields as the Ledger does and to add an alert.
