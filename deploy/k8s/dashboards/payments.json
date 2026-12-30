@@ -1536,7 +1536,7 @@
     {
       "type": "timeseries",
       "title": "Возраст самого старого незавершённого платежа",
-      "description": "Сколько ждёт самый старый платёж в created и в authorized. Измеряет лидер восстановления после каждого прохода; по всем репликам — максимум. Пока платёж в authorized, деньги покупателя держит холд банка. Линия — порог алертов PaymentsStuckInCreated и PaymentsStuckInAuthorized, 5 минут.",
+      "description": "Сколько ждёт самый старый платёж в created и в authorized; void_owed — возраст самого старого отменённого платежа, void которого банк не подтвердил (без платежей на ручном разборе). Измеряет лидер восстановления после каждого прохода; по всем репликам — максимум. Пока платёж в authorized или в void_owed, деньги покупателя держит холд банка. Линия — порог алертов PaymentsStuckInCreated, PaymentsStuckInAuthorized и PaymentsVoidOwed, 5 минут.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1607,6 +1607,21 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "void_owed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
           }
         ]
       },
@@ -1640,6 +1655,16 @@
           },
           "expr": "max(payments_in_progress_oldest_age_seconds{status=\"authorized\"})",
           "legendFormat": "authorized",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(payments_in_progress_oldest_age_seconds{status=\"void_owed\"})",
+          "legendFormat": "void_owed",
           "range": true
         }
       ],

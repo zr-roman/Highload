@@ -114,6 +114,7 @@ public sealed class PaymentSagaTests(PostgresFixture db) : IAsyncLifetime
 
     [Theory]
     [InlineData(VoidOutcome.Unknown)]
+    [InlineData(VoidOutcome.Unavailable)]   // the circuit is open: the void was not even sent
     [InlineData(VoidOutcome.NotFound)]      // a broken contract: no proof that nothing is held
     public async Task Denied_Payment_Is_Voided_Before_The_Bank_Hears_Of_It_And_Owes_The_Void_Until_It_Is_Confirmed(VoidOutcome answer)
     {
@@ -132,7 +133,7 @@ public sealed class PaymentSagaTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(PaymentStatus.Voided, result.Status);
         Assert.Equal(1L, await db.CountOutboxAsync(Topics.PaymentsFinalized, Ct));
         Assert.Equal(0L, await db.CountOutboxAsync(Topics.PaymentsCaptured, Ct));
-        Assert.Equal(PaymentStatus.Voided, Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.Zero, 10, Ct)).Status);
+        Assert.Equal(PaymentStatus.Voided, Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.BankVoid, TimeSpan.Zero, 10, Ct)).Status);
         AssertCounted(voided, ("reason", "antifraud_deny"), ("path", "request"));
         Assert.Empty(leftInProgress.GetMeasurementSnapshot());
     }

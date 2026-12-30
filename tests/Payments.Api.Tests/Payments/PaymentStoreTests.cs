@@ -142,7 +142,7 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
 
         Assert.Equal("voided", await db.GetStatusAsync(id, Ct));
         await AssertFinalizedEventAsync(id, "42", PaymentFinalStatus.Voided);
-        Assert.Equal(id, Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.Zero, 10, Ct)).Id);
+        Assert.Equal(id, Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.BankVoid, TimeSpan.Zero, 10, Ct)).Id);
 
         await store.SettleVoidAsync(id, Ct);
         Assert.Equal(0L, await db.CountPendingAsync(Ct));
@@ -162,7 +162,7 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
         Assert.False(await store.MarkDeniedAsync(id, "42", Ct));
         Assert.Equal("voided", await db.GetStatusAsync(id, Ct));
         await AssertFinalizedEventAsync(id, "42", PaymentFinalStatus.Voided);
-        Assert.Equal(id, Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.Zero, 10, Ct)).Id);
+        Assert.Equal(id, Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.BankVoid, TimeSpan.Zero, 10, Ct)).Id);
 
         await store.SettleVoidAsync(id, Ct);
         Assert.Equal(0L, await db.CountPendingAsync(Ct));

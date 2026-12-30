@@ -463,6 +463,36 @@ tests:
                 kubectl -n highload get pods -l app.kubernetes.io/name=bank-emulator;
                 kubectl -n highload logs -l app.kubernetes.io/name=payments-api --prefix --tail=100
 
+  # The bank confirms no void from 0 on, while its decisions still come.
+  - interval: 15s
+    input_series:
+      - series: 'payments_in_progress_oldest_age_seconds{status="void_owed", instance="leader"}'
+        values: "0+15x40"
+      - series: 'payments_in_progress_oldest_age_seconds{status="void_owed", instance="follower"}'
+        values: "0x40"
+      - series: 'payments_in_progress_oldest_age_seconds{status="created", instance="leader"}'
+        values: "10x40"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PaymentsVoidOwed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PaymentsVoidOwed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "The bank has not confirmed the void of a payment 6m 0s old"
+              description: >-
+                The payment is voided, but the buyer's money may still be held. The bank does not answer the voids, or the
+                circuit of the merchant is open: the log of recovery says "the bank still owes a confirmation" with the id
+                of the payment and the reason.
+                kubectl -n highload get pods -l app.kubernetes.io/name=bank-emulator;
+                kubectl -n highload logs -l app.kubernetes.io/name=payments-api --prefix --tail=100
+      - eval_time: 6m
+        alertname: PaymentsStuckInCreated
+        exp_alerts: []
+
   # Under load the age saws between 0 and the Interval of recovery (10 s). The worst of the saw, 10 s at every export,
   # for 10 minutes: no alert.
   - interval: 15s
@@ -471,12 +501,17 @@ tests:
         values: "10x40"
       - series: 'payments_in_progress_oldest_age_seconds{status="authorized", instance="leader"}'
         values: "10x40"
+      - series: 'payments_in_progress_oldest_age_seconds{status="void_owed", instance="leader"}'
+        values: "10x40"
     alert_rule_test:
       - eval_time: 10m
         alertname: PaymentsStuckInCreated
         exp_alerts: []
       - eval_time: 10m
         alertname: PaymentsStuckInAuthorized
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PaymentsVoidOwed
         exp_alerts: []
 
   # A healthy antifraud under load: 100 checks an export in the request, one of them without a decision and captured

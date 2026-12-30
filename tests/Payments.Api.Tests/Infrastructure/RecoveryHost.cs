@@ -86,7 +86,7 @@ public sealed class RecoveryHost : IAsyncDisposable
     public MetricCollector<double> OldestInProgress { get; }
 
     /// <summary>
-    /// Finished "payment recovery" spans, one per non-empty pass of either queue. The span ends after the whole pass,
+    /// Finished "payment recovery" spans, one per non-empty pass of any queue. The span ends after the whole pass,
     /// so once it is here, the pass's database writes, metrics and logs are done too.
     /// The listener is process-wide: with two hosts running, each sees the spans of both.
     /// </summary>
@@ -95,7 +95,7 @@ public sealed class RecoveryHost : IAsyncDisposable
     /// <param name="parallelism">Of each queue. By default 1: the bank is asked in batch order, so tests can check the order.</param>
     /// <param name="antifraud">By default one that allows every payment: for tests about the bank.</param>
     public static async Task<RecoveryHost> StartAsync(
-        PostgresFixture db, FakeBank bank, FakeTimeProvider time, int batchSize = 100,
+        PostgresFixture db, IAcquirer bank, FakeTimeProvider time, int batchSize = 100,
         ScriptedAntifraud? antifraud = null, Guid? drillPaymentId = null, int parallelism = 1, CancellationToken cancellationToken = default)
     {
         // A pool of its own: closing it releases the advisory lock at once. A connection returned to a shared
@@ -107,7 +107,7 @@ public sealed class RecoveryHost : IAsyncDisposable
             .AddFakeLogging()
             .AddSingleton(dataSource)
             .AddSingleton<TimeProvider>(time)
-            .AddSingleton<IAcquirer>(bank)
+            .AddSingleton(bank)
             .AddSingleton<IAntifraud>(antifraud ?? new ScriptedAntifraud(otherwise: AntifraudOutcome.Allow))
             .AddSingleton<PaymentStore>()
             .AddSingleton<MerchantQuotas>()

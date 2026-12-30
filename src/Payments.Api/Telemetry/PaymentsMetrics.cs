@@ -33,6 +33,7 @@ public sealed class PaymentsMetrics
     // The same for the oldest payment in progress of each status, as of the last pass of recovery.
     private long _oldestCreatedTicks;
     private long _oldestAuthorizedTicks;
+    private long _oldestVoidOwedTicks;
     private long _recoveryManualReview;
 
     public PaymentsMetrics(IMeterFactory meterFactory, TimeProvider timeProvider)
@@ -89,7 +90,7 @@ public sealed class PaymentsMetrics
         // Counted at export from what the last pass of recovery saw, like the age of the outbox: if recovery stops,
         // the age keeps growing.
         meter.CreateObservableGauge("payments.in_progress.oldest_age", ObserveInProgressOldestAge, unit: "s",
-            description: "How long the oldest payment in progress has been waiting, by status (created, authorized)");
+            description: "How long the oldest payment in progress has been waiting, by status (created, authorized), and the oldest voided one whose void the bank has not confirmed (void_owed)");
         meter.CreateObservableGauge("payments.recovery.manual_review", () => Volatile.Read(ref _recoveryManualReview),
             description: "Payments requiring manual recovery review, as of the last recovery pass");
     }
@@ -169,13 +170,15 @@ public sealed class PaymentsMetrics
         _leftInProgress.Add(1, Tag("waits_for", WaitsFor(step)), Tag("path", Name(path)));
 
     /// <summary>
-    /// Recovery has looked at its queue: when the oldest payment of each status was written, null if there is none.
+    /// Recovery has looked at its queue: when the oldest payment of each status was written, null if there is none,
+    /// and the oldest one whose void is still owed to the bank.
     /// Only the leader of recovery looks; the others report 0, so across instances take the maximum, as for the outbox.
     /// </summary>
-    public void InProgressOldest(DateTimeOffset? created, DateTimeOffset? authorized)
+    public void InProgressOldest(DateTimeOffset? created, DateTimeOffset? authorized, DateTimeOffset? voidOwed)
     {
         Volatile.Write(ref _oldestCreatedTicks, created?.UtcTicks ?? 0);
         Volatile.Write(ref _oldestAuthorizedTicks, authorized?.UtcTicks ?? 0);
+        Volatile.Write(ref _oldestVoidOwedTicks, voidOwed?.UtcTicks ?? 0);
     }
 
     public void RecoveryManualReview(long count) => Volatile.Write(ref _recoveryManualReview, count);
@@ -205,6 +208,7 @@ public sealed class PaymentsMetrics
     [
         new(AgeOf(Volatile.Read(ref _oldestCreatedTicks)), Tag("status", "created")),
         new(AgeOf(Volatile.Read(ref _oldestAuthorizedTicks)), Tag("status", "authorized")),
+        new(AgeOf(Volatile.Read(ref _oldestVoidOwedTicks)), Tag("status", "void_owed")),
     ];
 
     private double AgeOf(long ticks) =>

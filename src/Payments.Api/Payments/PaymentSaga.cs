@@ -218,6 +218,9 @@ public sealed class PaymentSaga(
             case VoidOutcome.Unknown:
                 return new SagaResult(voided, SagaStep.OwesVoid, "no answer from the bank to the void");
 
+            case VoidOutcome.Unavailable:
+                return new SagaResult(voided, SagaStep.OwesVoid, "the circuit to the bank is open") { BankDown = true };
+
             default:
                 throw new InvalidOperationException($"Unexpected void outcome {outcome} for payment {voided.Id}");
         }
@@ -301,7 +304,8 @@ public sealed record SagaResult(Payment Payment, SagaStep Step, string Reason)
 {
     /// <summary>
     /// With <see cref="SagaStep.WaitsForBank"/>: the circuit to the bank is open, so it is down, not silent about this
-    /// one payment (<see cref="AcquirerDecision.CircuitOpen"/>).
+    /// one payment (<see cref="AcquirerDecision.CircuitOpen"/>). With <see cref="SagaStep.OwesVoid"/>: the circuit of the
+    /// merchant's pipeline is open, which says nothing of the other merchants (<see cref="VoidOutcome.Unavailable"/>).
     /// </summary>
     public bool BankDown { get; init; }
 

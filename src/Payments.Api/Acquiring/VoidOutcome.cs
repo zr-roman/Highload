@@ -20,6 +20,12 @@ public enum VoidOutcome
     /// </summary>
     Conflict,
 
-    /// <summary>The call failed or timed out, or the circuit is open: the void may or may not have happened.</summary>
+    /// <summary>The call failed or timed out: the void may or may not have happened.</summary>
     Unknown,
+
+    /// <summary>
+    /// The circuit of the merchant's pipeline is open, and the void was not sent. Or an attempt of this very call failed
+    /// and opened it, so the void may have happened all the same, as with <see cref="Unknown"/>.
+    /// </summary>
+    Unavailable,
 }

@@ -4,14 +4,16 @@ using OpenTelemetry;
 using Payments.Api.Database;
 using Payments.Api.Payments;
 using Payments.Api.Telemetry;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace Payments.Api.Recovery;
 
 /// <summary>
-/// Finishes the payments whose saga stopped. Two queues, each with its own batches, passes and pauses: the payments
-/// that need the bank and those that need the antifraud (<see cref="RecoveryDependency"/>). An open circuit stops the queue
-/// of that service alone.
+/// Finishes the payments whose saga stopped. Three queues, each with its own batches, passes and pauses: the payments
+/// that need a decision of the bank, those whose void the bank has not confirmed, and those that need the antifraud
+/// (<see cref="RecoveryDependency"/>). An open circuit stops the queue of the lookups or of the antifraud alone. The queue
+/// of the voids never stops as a whole: merchants have different circuits, so an open one puts off its own voids only.
 /// </summary>
 public sealed class PaymentRecovery(
     PaymentStore store,
@@ -25,12 +27,11 @@ public sealed class PaymentRecovery(
 {
     private readonly RecoveryOptions settings = options.Value;
 
-    // The last batch of each queue, for the other one to leave alone. A payment changes queues while its saga runs: an
-    // approved one is 'authorized' during the check, a denied one owes its void while the void is on its way. Without
-    // this the other queue could take it at that moment and ask the same again. The database would still let only one
-    // win, but a void would be sent twice, and both failures counted as attempts.
-    private volatile IReadOnlySet<Guid> bankBatch = new HashSet<Guid>();
-    private volatile IReadOnlySet<Guid> antifraudBatch = new HashSet<Guid>();
+    // The last batch of each queue, for the other two to leave alone. A payment changes queues while its saga runs: an
+    // approved one is 'authorized' during the check, a denied or a reversed one owes its void while the void is on its
+    // way. Without this another queue could take it at that moment and ask the same again. The database would still let
+    // only one win, but a void would be sent twice, and both failures counted as attempts.
+    private readonly ConcurrentDictionary<RecoveryDependency, IReadOnlySet<Guid>> lastBatches = new();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -39,6 +40,7 @@ public sealed class PaymentRecovery(
 
         await Task.WhenAll(
             RecoverQueueAsync(RecoveryDependency.Bank, stoppingToken),
+            RecoverQueueAsync(RecoveryDependency.BankVoid, stoppingToken),
             RecoverQueueAsync(RecoveryDependency.Antifraud, stoppingToken));
     }
 
@@ -80,14 +82,9 @@ public sealed class PaymentRecovery(
         using (SuppressInstrumentationScope.Begin())
             found = await store.FindStaleInProgressAsync(queue, settings.StaleAfter, settings.BatchSize, stoppingToken);
 
-        var others = queue == RecoveryDependency.Bank ? antifraudBatch : bankBatch;
-        List<Payment> batch = [.. found.Where(payment => !others.Contains(payment.Id))];
-        var ids = batch.Select(payment => payment.Id).ToHashSet();
-
-        if (queue == RecoveryDependency.Bank)
-            bankBatch = ids;
-        else
-            antifraudBatch = ids;
+        var others = lastBatches.Where(last => last.Key != queue).Select(last => last.Value).ToArray();
+        List<Payment> batch = [.. found.Where(payment => !others.Any(other => other.Contains(payment.Id)))];
+        lastBatches[queue] = batch.Select(payment => payment.Id).ToHashSet();
 
         return (batch, found.Count == settings.BatchSize);
     }
@@ -98,8 +95,8 @@ public sealed class PaymentRecovery(
     {
         using (SuppressInstrumentationScope.Begin())
         {
-            var (created, authorized) = await store.FindOldestInProgressAsync(stoppingToken);
-            metrics.InProgressOldest(created, authorized);
+            var (created, authorized, voidOwed) = await store.FindOldestInProgressAsync(stoppingToken);
+            metrics.InProgressOldest(created, authorized, voidOwed);
             metrics.RecoveryManualReview(await store.CountRecoveryManualReviewAsync(stoppingToken));
         }
     }
@@ -118,14 +115,14 @@ public sealed class PaymentRecovery(
 
         // One trace per non-empty pass: the calls of the sagas and the status updates become its children.
         using Activity? activity = PaymentsTelemetry.ActivitySource.StartActivity("payment recovery");
-        activity?.SetTag("recovery.queue", queue == RecoveryDependency.Bank ? "bank" : "antifraud");
+        activity?.SetTag("recovery.queue", TagOf(queue));
         activity?.SetTag("recovery.batch.size", batch.Count);
 
         await Parallel.ForEachAsync(batch, parallelOptions, async (payment, ct)
             => await RecoverAsync(queue, payment, saga, pass, ct));
 
         if (pass.Unavailable)
-            activity?.SetStatus(ActivityStatusCode.Error, queue == RecoveryDependency.Bank ? "bank unavailable" : "antifraud unavailable");
+            activity?.SetStatus(ActivityStatusCode.Error, $"{TagOf(queue)} unavailable");
 
         activity?.SetTag("recovery.captured", pass.Captured);
         activity?.SetTag("recovery.declined", pass.Declined);
@@ -138,6 +135,14 @@ public sealed class PaymentRecovery(
 
         return pass;
     }
+
+    private static string TagOf(RecoveryDependency queue) => queue switch
+    {
+        RecoveryDependency.Bank => "bank",
+        RecoveryDependency.BankVoid => "bank_void",
+        RecoveryDependency.Antifraud => "antifraud",
+        _ => throw new ArgumentOutOfRangeException(nameof(queue), queue, null),
+    };
 
     private async Task RecoverAsync(
         RecoveryDependency queue, Payment payment, PaymentSaga saga, RecoveryPass pass, CancellationToken cancellationToken)
@@ -207,11 +212,20 @@ public sealed class PaymentRecovery(
                     break;
 
                 case SagaStep.OwesVoid:
-                    // Its own attempts and pauses, and the pass goes on: the void goes through the pipeline of the
-                    // merchant, whose failures say nothing of the bank for the others. If the bank is down for all, the
-                    // lookups open the shared circuit, and that stops the pass.
+                    // Its own pause, and the pass goes on, whichever queue it is: the void goes through the pipeline of
+                    // the merchant, whose failures say nothing of the bank for the others. A refusal of the open circuit
+                    // is not an attempt: the bank was not asked.
                     PaymentRecoveryLog.VoidOwed(logger, payment.Id, result.Reason);
-                    await DeferAsync(payment, pass, cancellationToken);
+                    if (result.BankDown)
+                    {
+                        await store.PostponeVoidAsync(payment.Id, cancellationToken);
+                        Interlocked.Increment(ref pass.Deferred);
+                        Interlocked.Increment(ref pass.Skipped);
+                    }
+                    else
+                    {
+                        await DeferAsync(payment, pass, cancellationToken);
+                    }
                     break;
 
                 default:
@@ -245,7 +259,7 @@ public sealed class PaymentRecovery(
     {
         public int Captured, Declined, Voided, Skipped, PreviouslyResolved, Deferred;
 
-        /// <summary>The circuit to the service of the queue is open.</summary>
+        /// <summary>The circuit to the service of the queue is open. Never set in the queue of the voids.</summary>
         public bool Unavailable;
 
         /// <summary>

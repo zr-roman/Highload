@@ -193,6 +193,24 @@ spec:
               kubectl -n highload get pods -l app.kubernetes.io/name=antifraud;
               kubectl -n highload logs -l app.kubernetes.io/name=payments-api --prefix --tail=100
 
+        # 'voided', and the bank has not confirmed the void: the hold may still be there, though the client and the
+        # merchant have the final status. Recovery sends the void again. A refusal of an open circuit is not counted as an
+        # attempt, so without this alert such a payment would wait unseen. The age is that of the payment, not of the
+        # debt. Without the payments in manual review: PaymentsRecoveryManualReview tells of those.
+        - alert: PaymentsVoidOwed
+          expr: max(payments_in_progress_oldest_age_seconds{status="void_owed"}) > 300
+          for: 30s
+          labels:
+            severity: critical
+          annotations:
+            summary: "The bank has not confirmed the void of a payment {{ $value | humanizeDuration }} old"
+            description: >-
+              The payment is voided, but the buyer's money may still be held. The bank does not answer the voids, or the
+              circuit of the merchant is open: the log of recovery says "the bank still owes a confirmation" with the id
+              of the payment and the reason.
+              kubectl -n highload get pods -l app.kubernetes.io/name=bank-emulator;
+              kubectl -n highload logs -l app.kubernetes.io/name=payments-api --prefix --tail=100
+
         # The antifraud gives no decisions, and the request captures small payments unchecked
         # (Antifraud:FailOpenBelowAmount). A share, not a single fail open: fail open is there for a check that misses
         # its 150 ms now and then. With the antifraud down, about half of k6's payments fail open (10 to 1000 roubles,

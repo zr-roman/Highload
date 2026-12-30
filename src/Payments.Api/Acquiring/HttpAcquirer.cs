@@ -135,9 +135,9 @@ public sealed class HttpAcquirer(HttpClient http, MerchantQuotas quotas, ILogger
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or ExecutionRejectedException && !cancellationToken.IsCancellationRequested)
         {
             // While the circuit is open every void fails this way, and Polly logs the opening itself.
-            var level = ex is BrokenCircuitException ? LogLevel.Debug : LogLevel.Warning;
-            HttpAcquirerLog.VoidFailed(logger, level, ex, payment.Id);
-            return VoidOutcome.Unknown;
+            var circuitOpen = ex is BrokenCircuitException;
+            HttpAcquirerLog.VoidFailed(logger, circuitOpen ? LogLevel.Debug : LogLevel.Warning, ex, payment.Id);
+            return circuitOpen ? VoidOutcome.Unavailable : VoidOutcome.Unknown;
         }
     }
 

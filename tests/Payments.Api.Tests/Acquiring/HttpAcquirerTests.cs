@@ -350,11 +350,12 @@ public sealed class HttpAcquirerTests : IDisposable
         bank.Status(HttpStatusCode.InternalServerError);
         var calls = host.CircuitMinimumThroughput / host.Attempts + 1;
         for (var i = 0; i < calls; i++)
-            Assert.Equal(VoidOutcome.Unknown, await host.Acquirer.VoidAsync(NewPayment(AcquirerHost.LargeMerchant), Ct));
+            Assert.NotEqual(VoidOutcome.Voided, await host.Acquirer.VoidAsync(NewPayment(AcquirerHost.LargeMerchant), Ct));
 
-        // The bank answers again, but the large merchant's circuit is open: its void does not reach the bank.
+        // The bank answers again, but the large merchant's circuit is open: its void does not reach the bank, and
+        // that is told apart from a bank without an answer.
         bank.Decide("voided");
-        Assert.Equal(VoidOutcome.Unknown, await host.Acquirer.VoidAsync(NewPayment(AcquirerHost.LargeMerchant), Ct));
+        Assert.Equal(VoidOutcome.Unavailable, await host.Acquirer.VoidAsync(NewPayment(AcquirerHost.LargeMerchant), Ct));
         Assert.Equal(host.CircuitMinimumThroughput, bank.Requests.Count);
 
         // The voids went through the merchant's pipeline, not the shared one: the others still reach the bank.

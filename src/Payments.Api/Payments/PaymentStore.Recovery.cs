@@ -7,7 +7,7 @@ public sealed partial class PaymentStore
 {
     /// <summary>
     /// The oldest payments of one queue of recovery, from pending_payments, not all of them. Each queue has a batch of
-    /// its own: payments that wait for the antifraud, however many, take no place from those that wait for the bank.
+    /// its own: payments that wait for the antifraud, or for a decision of the bank, however many, take no place from the voids.
     /// The status is checked on payments all the same: a row of pending_payments whose payment is already final, and
     /// owes no void, must not take a place in the batch.
     /// </summary>
@@ -16,7 +16,8 @@ public sealed partial class PaymentStore
     {
         var waiting = queue switch
         {
-            RecoveryDependency.Bank => "(p.status = 'created' OR (p.status = 'voided' AND q.bank_void_owed))",
+            RecoveryDependency.Bank => "p.status = 'created'",
+            RecoveryDependency.BankVoid => "p.status = 'voided' AND q.bank_void_owed",
             RecoveryDependency.Antifraud => "p.status = 'authorized'",
             _ => throw new ArgumentOutOfRangeException(nameof(queue), queue, null),
         };
@@ -79,7 +80,17 @@ public sealed partial class PaymentStore
     /// old, and half of their age would keep them waiting for minutes with the antifraud back. Never leads to manual
     /// review either: PaymentsStuckInAuthorized tells of a payment that waits too long.
     /// </summary>
-    public async Task PostponeCheckAsync(Guid id, CancellationToken cancellationToken)
+    public Task PostponeCheckAsync(Guid id, CancellationToken cancellationToken) => PostponeAsync(id, cancellationToken);
+
+    /// <summary>
+    /// The void was refused by an open circuit, not by the bank: send it again in 30 seconds. Not counted as an attempt,
+    /// unlike a void the bank left without an answer (<see cref="DeferRecoveryAsync"/>): five refusals of our own breaker
+    /// would send a payment to manual review that the bank was never asked about. PaymentsVoidOwed tells of a void that
+    /// waits too long.
+    /// </summary>
+    public Task PostponeVoidAsync(Guid id, CancellationToken cancellationToken) => PostponeAsync(id, cancellationToken);
+
+    private async Task PostponeAsync(Guid id, CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand(
             "UPDATE pending_payments SET retry_after = now() + interval '30 seconds' WHERE id = $1");
@@ -95,13 +106,17 @@ public sealed partial class PaymentStore
 
     /// <summary>
     /// When the oldest payment in progress of each status was written, null if there is none: for the metric of how
-    /// long payments wait. One pass over pending_payments, which holds only the payments in progress.
+    /// long payments wait. And the same for the payments whose void the bank has not confirmed, without those in manual
+    /// review: recovery no longer sends their voids, and PaymentsRecoveryManualReview tells of them. One pass over
+    /// pending_payments, which holds only the payments recovery has something to do for.
     /// </summary>
-    public async Task<(DateTimeOffset? Created, DateTimeOffset? Authorized)> FindOldestInProgressAsync(CancellationToken cancellationToken)
+    public async Task<(DateTimeOffset? Created, DateTimeOffset? Authorized, DateTimeOffset? VoidOwed)> FindOldestInProgressAsync(
+        CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand("""
             SELECT min(q.created_at) FILTER (WHERE p.status = 'created'),
-                   min(q.created_at) FILTER (WHERE p.status = 'authorized')
+                   min(q.created_at) FILTER (WHERE p.status = 'authorized'),
+                   min(q.created_at) FILTER (WHERE p.status = 'voided' AND q.bank_void_owed AND NOT q.manual_review)
             FROM pending_payments q JOIN payments p ON p.id = q.id
             """);
 
@@ -109,6 +124,7 @@ public sealed partial class PaymentStore
         await reader.ReadAsync(cancellationToken);
 
         return (reader.IsDBNull(0) ? null : reader.GetFieldValue<DateTimeOffset>(0),
-                reader.IsDBNull(1) ? null : reader.GetFieldValue<DateTimeOffset>(1));
+                reader.IsDBNull(1) ? null : reader.GetFieldValue<DateTimeOffset>(1),
+                reader.IsDBNull(2) ? null : reader.GetFieldValue<DateTimeOffset>(2));
     }
 }

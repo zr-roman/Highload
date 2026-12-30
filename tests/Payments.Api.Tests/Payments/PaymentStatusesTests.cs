@@ -50,6 +50,7 @@ public sealed class PaymentStatusesTests(PostgresFixture db) : IAsyncLifetime
         var found = Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Antifraud, TimeSpan.FromSeconds(30), 100, Ct));
         Assert.Equal(PaymentStatus.Authorized, found.Status);
         Assert.Empty(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.FromSeconds(30), 100, Ct));     // the bank has answered
+        Assert.Empty(await store.FindStaleInProgressAsync(RecoveryDependency.BankVoid, TimeSpan.FromSeconds(30), 100, Ct));
     }
 
     [Fact]
@@ -61,6 +62,7 @@ public sealed class PaymentStatusesTests(PostgresFixture db) : IAsyncLifetime
 
         Assert.Equal(0L, await db.CountPendingAsync(Ct));
         Assert.Empty(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.FromSeconds(30), 100, Ct));
+        Assert.Empty(await store.FindStaleInProgressAsync(RecoveryDependency.BankVoid, TimeSpan.FromSeconds(30), 100, Ct));
         Assert.Empty(await store.FindStaleInProgressAsync(RecoveryDependency.Antifraud, TimeSpan.FromSeconds(30), 100, Ct));
     }
 
@@ -77,6 +79,7 @@ public sealed class PaymentStatusesTests(PostgresFixture db) : IAsyncLifetime
         var batch = await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.FromSeconds(30), 1, Ct);
 
         Assert.Equal(created, Assert.Single(batch).Id);
+        Assert.Empty(await store.FindStaleInProgressAsync(RecoveryDependency.BankVoid, TimeSpan.FromSeconds(30), 1, Ct));    // no debt
     }
 
     // A row of the queue that the statement giving the final status did not delete.
