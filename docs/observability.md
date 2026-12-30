@@ -172,6 +172,12 @@ UPDATE rejected_events SET resolved_at = now()
 WHERE topic = 'payments.captured' AND partition = 0 AND kafka_offset = 123 AND resolved_at IS NULL;
 ```
 
+### Events the history has skipped
+
+`HistoryEventsSkipped` fires on the first event History.Service must not write: not JSON, or a field that is missing or wrong. The event is skipped, and the ones after it are written. The rule looks at the growth of `history_messages_malformed_total` over 15 minutes and then clears by itself. The log has the partition, the offset and the reason (`Skipping malformed message at ...`), and there is no table as in the Ledger: PostgreSQL has the payment. Find out where the event came from, then run the backfill (`deploy/history-backfill.yaml`) and the reconciliation (`deploy/history-verify.yaml`).
+
+`HistoryConsumerBacklog` fires when more than 1000 events wait for the history, or when at least one waits and nothing has been written for 10 minutes. Kafka in the cluster keeps events for 1 hour: if the history stood longer, run the backfill after it is back.
+
 ### Reconciling the Ledger with Payments.Api (`--verify`)
 
 `/invariants` checks only the journal itself. A payment that never reached the Ledger, or one booked with another amount, is found by `--verify`: it compares every `captured` payment with its postings both ways (the merchant, the amount, the fee, exactly one posting of each kind) and writes nothing.

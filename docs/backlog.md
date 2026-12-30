@@ -99,7 +99,3 @@ The current select already excludes busy URLs before searching and, through `LAT
 The deliverer already uses `pgxpool` for `claim` and `finish`: measure the time to get a connection from the pool separately from the lock wait and the SQL. To estimate the cost of `pgx.Connect`, compare it with getting a warm connection in a separate comparable experiment; do not treat creating a connection as part of every current call.
 
 The lock wait threshold is not confirmed yet. Measure the pure wait on the server; if needed, explore replacing the global lock with leased receiver slots, for example `receiver_slots`. A schema with a single `url PRIMARY KEY` supports only one slot per URL; a configurable limit above one needs several slots and protection against a stale owner. Before the replacement, check concurrent work of several replicas, adherence to the limit, absence of losses, and consistency with subscription disabling, the 410 response, replay and the inbox, including lease expiry and a restart.
-
-## History: an event that is not valid is skipped
-
-The Ledger keeps the events it must not book in `rejected_events` and raises an alert ([Decisions](decisions.md)). History.Service still only logs such an event and counts it in `history.messages.malformed`, for which there is no alert, and it checks nothing but `createdAt` and the presence of `fee`. No money is lost: the reconciliation with PostgreSQL finds the difference, and the backfill repairs it. What is left is to check the fields as the Ledger does and to add an alert.
