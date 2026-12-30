@@ -105,7 +105,7 @@ The client sees a payment that the saga left in progress as a 202 response, not 
 
 | Alert | Condition | Severity |
 |---|---|---|
-| `PaymentsStuckInCreated` | the oldest payment in `created` has been waiting for more than 5 min, for 30 s: the bank did not answer, and recovery cannot learn its decision | critical |
+| `PaymentsStuckInCreated` | the oldest payment in `created` has been waiting for more than 5 min, for 30 s: the bank did not answer, and recovery cannot learn its decision. The bank is down (the log says "Bank unavailable, recovery paused") or gives no answer about some payments only (the log says "decision lookup for payment" with their ids) | critical |
 | `PaymentsRecoveryManualReview` | after five errors a specific payment is excluded from automatic retries and waits for manual review | critical |
 | `PaymentsStuckInAuthorized` | the same for `authorized`: the bank holds the buyer's money, but the payment is neither captured nor voided | critical |
 | `AntifraudFailingOpen` | more than 5% of the checks in the request end in fail open, window 2 min, for 5 min | warning |
