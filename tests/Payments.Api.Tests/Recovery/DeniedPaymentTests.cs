@@ -69,7 +69,7 @@ public sealed class DeniedPaymentTests(PostgresFixture db) : IAsyncLifetime
         if (bankHasVoided)
             await remembering.VoidAsync(payment, Ct);
 
-        var owed = Assert.Single(await store.FindStaleInProgressAsync(RecoveryHost.StaleAfter, 10, Ct));
+        var owed = Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, RecoveryHost.StaleAfter, 10, Ct));
         Assert.Equal(SagaStep.Done, (await Saga(remembering).ContinueAsync(owed, Ct)).Step);
 
         Assert.False(remembering.Holds(payment.Id));

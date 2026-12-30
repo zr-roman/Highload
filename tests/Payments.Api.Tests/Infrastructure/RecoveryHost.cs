@@ -86,13 +86,13 @@ public sealed class RecoveryHost : IAsyncDisposable
     public MetricCollector<double> OldestInProgress { get; }
 
     /// <summary>
-    /// Finished "payment recovery" spans, one per non-empty pass. The span ends after the whole pass,
+    /// Finished "payment recovery" spans, one per non-empty pass of either queue. The span ends after the whole pass,
     /// so once it is here, the pass's database writes, metrics and logs are done too.
     /// The listener is process-wide: with two hosts running, each sees the spans of both.
     /// </summary>
     public IReadOnlyCollection<Activity> Passes => passes;
 
-    /// <param name="parallelism">By default 1: the bank is asked in batch order, so tests can check the order.</param>
+    /// <param name="parallelism">Of each queue. By default 1: the bank is asked in batch order, so tests can check the order.</param>
     /// <param name="antifraud">By default one that allows every payment: for tests about the bank.</param>
     public static async Task<RecoveryHost> StartAsync(
         PostgresFixture db, FakeBank bank, FakeTimeProvider time, int batchSize = 100,

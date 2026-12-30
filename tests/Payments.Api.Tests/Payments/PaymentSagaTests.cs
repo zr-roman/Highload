@@ -132,7 +132,7 @@ public sealed class PaymentSagaTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(PaymentStatus.Voided, result.Status);
         Assert.Equal(1L, await db.CountOutboxAsync(Topics.PaymentsFinalized, Ct));
         Assert.Equal(0L, await db.CountOutboxAsync(Topics.PaymentsCaptured, Ct));
-        Assert.Equal(PaymentStatus.Voided, Assert.Single(await store.FindStaleInProgressAsync(TimeSpan.Zero, 10, Ct)).Status);
+        Assert.Equal(PaymentStatus.Voided, Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.Zero, 10, Ct)).Status);
         AssertCounted(voided, ("reason", "antifraud_deny"), ("path", "request"));
         Assert.Empty(leftInProgress.GetMeasurementSnapshot());
     }

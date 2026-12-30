@@ -105,13 +105,13 @@ public sealed class PaymentRecoveryLoopTests(PostgresFixture db) : IAsyncLifetim
         for (var attempt = 1; attempt <= 5; attempt++)
         {
             Assert.Equal(attempt == 5, await store.DeferRecoveryAsync(id, Ct));
-            Assert.Empty(await store.FindStaleInProgressAsync(TimeSpan.FromSeconds(30), 10, Ct));
+            Assert.Empty(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.FromSeconds(30), 10, Ct));
             if (attempt < 5)
             {
                 await using var resetDelay = db.DataSource.CreateCommand("UPDATE pending_payments SET retry_after = now() - interval '1 second' WHERE id = $1");
                 resetDelay.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
                 await resetDelay.ExecuteNonQueryAsync(Ct);
-                Assert.Single(await store.FindStaleInProgressAsync(TimeSpan.FromSeconds(30), 10, Ct));
+                Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.FromSeconds(30), 10, Ct));
             }
         }
 
@@ -121,7 +121,7 @@ public sealed class PaymentRecoveryLoopTests(PostgresFixture db) : IAsyncLifetim
         retry.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
         await retry.ExecuteNonQueryAsync(Ct);
         Assert.Equal(0, await store.CountRecoveryManualReviewAsync(Ct));
-        Assert.Single(await store.FindStaleInProgressAsync(TimeSpan.FromSeconds(30), 10, Ct));
+        Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, TimeSpan.FromSeconds(30), 10, Ct));
     }
 
     [Fact]

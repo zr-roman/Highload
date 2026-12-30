@@ -22,10 +22,11 @@ public sealed class RecoveryOptions
     /// ждёт ответ или делает отмену.</summary>
     public TimeSpan StaleAfter { get; set; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Сколько зависших платежей брать из базы за один запрос.</summary>
+    /// <summary>Сколько зависших платежей брать из базы за один запрос. У каждой из двух очередей, к банку и
+    /// к антифроду, запрос свой.</summary>
     public int BatchSize { get; set; } = 100;
 
-    /// <summary>Сколько запросов к банку идут одновременно.
+    /// <summary>Сколько платежей одной очереди восстанавливаются одновременно; очередей две, всего вдвое больше.
     /// Небольшое, потому что восстановление делит с платежами тот же rate limiter и circuit breaker.</summary>
     public int MaxParallelism { get; set; } = 8;
 }

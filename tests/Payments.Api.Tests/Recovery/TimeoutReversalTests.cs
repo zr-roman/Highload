@@ -201,7 +201,7 @@ public sealed class TimeoutReversalTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(PaymentStatus.Voided, answer.Status);
         Assert.True(remembering.Holds(payment.Id));             // approved, but 'authorized' could not be written...
 
-        var owed = Assert.Single(await store.FindStaleInProgressAsync(RecoveryHost.StaleAfter, 10, Ct));
+        var owed = Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, RecoveryHost.StaleAfter, 10, Ct));
         await Saga(remembering).ContinueAsync(owed, Ct);
         Assert.False(remembering.Holds(payment.Id));            // ...and the void owed since the reversal releases it
         Assert.Equal(0L, await db.CountPendingAsync(Ct));
@@ -216,7 +216,7 @@ public sealed class TimeoutReversalTests(PostgresFixture db) : IAsyncLifetime
         bank.AnswerVoid(payment.Id, VoidOutcome.Conflict);
 
         Assert.Equal(PaymentStatus.Voided, (await Saga(bank).RunAsync(payment, Ct)).Status);
-        var owed = Assert.Single(await store.FindStaleInProgressAsync(RecoveryHost.StaleAfter, 10, Ct));
+        var owed = Assert.Single(await store.FindStaleInProgressAsync(RecoveryDependency.Bank, RecoveryHost.StaleAfter, 10, Ct));
         Assert.Equal(SagaStep.Done, (await Saga(bank).ContinueAsync(owed, Ct)).Step);
 
         Assert.Equal("voided", await db.GetStatusAsync(payment.Id, Ct));

@@ -6,17 +6,25 @@ namespace Payments.Api.Payments;
 public sealed partial class PaymentStore
 {
     /// <summary>
-    /// The oldest payments in progress, 'created' or 'authorized', from pending_payments, not all of them, and with
-    /// them those 'voided' here first, whose void the bank has not confirmed yet. The status is checked on payments
-    /// all the same: any other row of the queue whose payment is already final must not take a place in the batch.
+    /// The oldest payments of one queue of recovery, from pending_payments, not all of them. Each queue has a batch of
+    /// its own: payments that wait for the antifraud, however many, take no place from those that wait for the bank.
+    /// The status is checked on payments all the same: a row of pending_payments whose payment is already final, and
+    /// owes no void, must not take a place in the batch.
     /// </summary>
-    public async Task<IReadOnlyList<Payment>> FindStaleInProgressAsync(TimeSpan staleAfter, int batchSize, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Payment>> FindStaleInProgressAsync(
+        RecoveryDependency queue, TimeSpan staleAfter, int batchSize, CancellationToken cancellationToken)
     {
+        var waiting = queue switch
+        {
+            RecoveryDependency.Bank => "(p.status = 'created' OR (p.status = 'voided' AND q.bank_void_owed))",
+            RecoveryDependency.Antifraud => "p.status = 'authorized'",
+            _ => throw new ArgumentOutOfRangeException(nameof(queue), queue, null),
+        };
         var sql = $"""
             SELECT {SelectPaymentColumns}
             FROM pending_payments q JOIN payments p ON p.id = q.id
             WHERE q.created_at < now() - $1
-              AND (p.status IN ('created', 'authorized') OR (p.status = 'voided' AND q.bank_void_owed))
+              AND {waiting}
               AND NOT q.manual_review AND (q.retry_after IS NULL OR q.retry_after <= now())
             ORDER BY q.created_at LIMIT $2
             """;
@@ -61,6 +69,20 @@ public sealed partial class PaymentStore
             SET retry_after = now() + LEAST(GREATEST((now() - created_at) / 2, interval '30 seconds'), interval '5 minutes')
             WHERE id = $1
             """);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The antifraud gave no decision on this payment: check it again in 30 seconds, so that such payments do not keep
+    /// the whole batch. Shorter than the pause of <see cref="PostponeLookupAsync"/>: after an outage the payments are
+    /// old, and half of their age would keep them waiting for minutes with the antifraud back. Never leads to manual
+    /// review either: PaymentsStuckInAuthorized tells of a payment that waits too long.
+    /// </summary>
+    public async Task PostponeCheckAsync(Guid id, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(
+            "UPDATE pending_payments SET retry_after = now() + interval '30 seconds' WHERE id = $1");
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using Payments.Api.Acquiring;
 using Payments.Api.Antifraud;
+using Payments.Api.Payments;
 using Payments.Api.Tests.Infrastructure;
 
 namespace Payments.Api.Tests.Recovery;
@@ -215,14 +216,12 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
             silent.Add(id);
         }
         var answered = await db.InsertPaymentAsync(Stale, cancellationToken: Ct);
-        var authorized = await db.InsertPaymentAsync(Stale, "authorized", Ct);
         bank.Answer(answered, AcquirerOutcome.Approved);
 
         await using var host = await RecoveryHost.StartAsync(db, bank, time, parallelism: Workers, cancellationToken: Ct);
         await host.WaitForPassesAsync(1);
 
         Assert.Equal("captured", await db.GetStatusAsync(answered, Ct));
-        Assert.Equal("captured", await db.GetStatusAsync(authorized, Ct));
         foreach (var id in silent)
             Assert.Equal("created", await db.GetStatusAsync(id, Ct));
 
@@ -244,6 +243,11 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
         await using var host = await RecoveryHost.StartAsync(db, bank, time, cancellationToken: Ct);
         await host.WaitForPassesAsync(1);
 
+        await AssertPostponedAsync(id, pauseSeconds);
+    }
+
+    private async Task AssertPostponedAsync(Guid id, int pauseSeconds)
+    {
         await using var command = db.DataSource.CreateCommand("""
             SELECT recovery_attempts, manual_review, extract(epoch FROM retry_after - now())::float8 FROM pending_payments WHERE id = $1
             """);
@@ -343,7 +347,8 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal("antifraud", left.Tags["waits_for"]);
         Assert.Equal("recovery", left.Tags["path"]);
 
-        // The next pass, after Interval, goes on from 'authorized': the antifraud only, not the bank again.
+        // The next check, after the pause of the payment, goes on from 'authorized': the antifraud only, not the bank again.
+        await MakeDueAsync(first);
         await host.AdvanceUntilAsync(async () => await db.GetStatusAsync(first, Ct) == "captured");
 
         Assert.Equal(1, bank.LookupsFor(first));
@@ -380,6 +385,107 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Open_Circuit_Of_The_Antifraud_Does_Not_Hold_Back_The_Payments_That_Need_The_Bank()
+    {
+        // More payments than a batch wait for the antifraud, and they are the oldest.
+        const int BatchSize = 3;
+        var waiting = new List<Guid>();
+        for (var i = 0; i <= BatchSize; i++)
+            waiting.Add(await db.InsertPaymentAsync(TimeSpan.FromMinutes(5), "authorized", Ct));
+        var owed = await db.InsertPaymentAsync(TimeSpan.FromMinutes(4), "authorized", Ct);
+        Assert.True(await new PaymentStore(db.DataSource).MarkDeniedAsync(owed, "42", Ct));
+        var approved = await db.InsertPaymentAsync(TimeSpan.FromMinutes(3), cancellationToken: Ct);
+        var declined = await db.InsertPaymentAsync(TimeSpan.FromMinutes(2), cancellationToken: Ct);
+        foreach (var id in waiting.Append(approved))
+            antifraud.AnswerInTurn(id, AntifraudDecision.Unavailable);
+        bank.AnswerVoid(owed, VoidOutcome.Voided);
+        bank.Answer(approved, AcquirerOutcome.Approved);
+        bank.Answer(declined, AcquirerOutcome.Declined);
+
+        await using var host = await RecoveryHost.StartAsync(db, bank, time, batchSize: BatchSize, antifraud: antifraud, cancellationToken: Ct);
+        await host.WaitForPassesAsync(2);
+
+        Assert.Equal(1, bank.VoidsFor(owed));
+        Assert.Equal("declined", await db.GetStatusAsync(declined, Ct));    // after the approved one: its check stopped nothing
+        Assert.Equal("authorized", await db.GetStatusAsync(approved, Ct));  // from here on it waits for the antifraud
+        Assert.Equal(ActivityStatusCode.Unset, PassOf(host, "bank").Status);
+        Assert.Equal(ActivityStatusCode.Error, PassOf(host, "antifraud").Status);
+        Assert.DoesNotContain(host.Logs.GetSnapshot(), r => r.Message.StartsWith("Bank unavailable", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Open_Circuit_Of_The_Bank_Does_Not_Hold_Back_The_Payments_That_Need_The_Antifraud()
+    {
+        var created = await db.InsertPaymentAsync(TimeSpan.FromMinutes(2), cancellationToken: Ct);
+        var authorized = await db.InsertPaymentAsync(Stale, "authorized", Ct);
+        bank.DownThenAnswer(created, AcquirerOutcome.Approved);
+        antifraud.Answer(authorized, AntifraudOutcome.Allow);
+
+        await using var host = await RecoveryHost.StartAsync(db, bank, time, batchSize: 1, antifraud: antifraud, cancellationToken: Ct);
+        await host.WaitForPassesAsync(2);
+
+        Assert.Equal("created", await db.GetStatusAsync(created, Ct));
+        Assert.Equal("captured", await db.GetStatusAsync(authorized, Ct));
+        Assert.Equal(ActivityStatusCode.Error, PassOf(host, "bank").Status);
+        Assert.Equal(ActivityStatusCode.Unset, PassOf(host, "antifraud").Status);
+    }
+
+    [Fact]
+    public async Task Full_Batch_Of_Checks_Without_A_Decision_Is_Postponed_And_Does_Not_Block_Newer_Payments()
+    {
+        var silent = new[]
+        {
+            await db.InsertPaymentAsync(TimeSpan.FromMinutes(10), "authorized", Ct),
+            await db.InsertPaymentAsync(TimeSpan.FromMinutes(10), "authorized", Ct),
+        };
+        var allowed = await db.InsertPaymentAsync(Stale, "authorized", Ct);
+        foreach (var id in silent)
+            antifraud.Answer(id, AntifraudOutcome.Unknown);
+        antifraud.Answer(allowed, AntifraudOutcome.Allow);
+
+        // The clock never moves: the next batch follows at once.
+        await using var host = await RecoveryHost.StartAsync(db, bank, time, batchSize: silent.Length, antifraud: antifraud, cancellationToken: Ct);
+        await host.WaitForPassesAsync(2);
+
+        Assert.Equal("captured", await db.GetStatusAsync(allowed, Ct));
+        foreach (var id in silent)
+        {
+            Assert.Equal("authorized", await db.GetStatusAsync(id, Ct));
+            Assert.Equal(1, antifraud.ChecksFor(id));
+            await AssertPostponedAsync(id, pauseSeconds: 30);       // whatever the age: ten minutes here
+        }
+    }
+
+    [Fact]
+    public async Task Void_On_Its_Way_Is_Not_Sent_Again_By_The_Queue_Of_The_Bank()
+    {
+        var denied = await db.InsertPaymentAsync(Stale, "authorized", Ct);
+        antifraud.Answer(denied, AntifraudOutcome.Deny);
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answered = new TaskCompletionSource<VoidOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bank.ScriptVoid(denied, () =>
+        {
+            sent.TrySetResult();
+            return answered.Task;
+        });
+
+        await using var host = await RecoveryHost.StartAsync(db, bank, time, antifraud: antifraud, cancellationToken: Ct);
+        await sent.Task.WaitAsync(Eventually.DefaultTimeout, Ct);
+
+        // 'voided' with its debt is in the queue of the bank now, which looks for payments again and again meanwhile.
+        for (var i = 0; i < 3; i++)
+        {
+            time.Advance(RecoveryHost.Interval);
+            await Task.Delay(TimeSpan.FromMilliseconds(100), Ct);
+        }
+        answered.SetResult(VoidOutcome.Voided);
+        await host.WaitForPassesAsync(1);
+
+        Assert.Equal(1, bank.VoidsFor(denied));
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+    }
+
+    [Fact]
     public async Task Age_Of_The_Oldest_Authorized_Payment_Grows_Until_It_Is_Finished()
     {
         // The gauge counts the age by the clock of the service, here the fake one: it starts at the real time.
@@ -399,6 +505,7 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(0, ages["created"]);
 
         // Captured on a later pass, and the pass after it reports no payment waiting.
+        await MakeDueAsync(authorized);
         await host.AdvanceUntilAsync(async () => await db.GetStatusAsync(authorized, Ct) == "captured" && OldestAges(host)["authorized"] == 0);
     }
 
@@ -418,6 +525,17 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
 
         Assert.Equal(new[] { oldest, middle, newest }, bank.LookupOrder);
     }
+
+    // The pause of a postponed payment is counted by the clock of Postgres, which a test cannot move.
+    private async Task MakeDueAsync(Guid id)
+    {
+        await using var command = db.DataSource.CreateCommand("UPDATE pending_payments SET retry_after = NULL WHERE id = $1");
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+        await command.ExecuteNonQueryAsync(Ct);
+    }
+
+    private static Activity PassOf(RecoveryHost host, string queue) =>
+        Assert.Single(host.Passes, pass => (string?)pass.GetTagItem("recovery.queue") == queue);
 
     private static int Tag(Activity span, string name) => (int)span.GetTagItem(name)!;
 

@@ -8,6 +8,11 @@ using System.Diagnostics;
 
 namespace Payments.Api.Recovery;
 
+/// <summary>
+/// Finishes the payments whose saga stopped. Two queues, each with its own batches, passes and pauses: the payments
+/// that need the bank and those that need the antifraud (<see cref="RecoveryDependency"/>). An open circuit stops the queue
+/// of that service alone.
+/// </summary>
 public sealed class PaymentRecovery(
     PaymentStore store,
     NpgsqlDataSource dataSource,
@@ -20,26 +25,39 @@ public sealed class PaymentRecovery(
 {
     private readonly RecoveryOptions settings = options.Value;
 
+    // The last batch of each queue, for the other one to leave alone. A payment changes queues while its saga runs: an
+    // approved one is 'authorized' during the check, a denied one owes its void while the void is on its way. Without
+    // this the other queue could take it at that moment and ask the same again. The database would still let only one
+    // win, but a void would be sent twice, and both failures counted as attempts.
+    private volatile IReadOnlySet<Guid> bankBatch = new HashSet<Guid>();
+    private volatile IReadOnlySet<Guid> antifraudBatch = new HashSet<Guid>();
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await using var _ = await AdvisoryLeaderLock
             .AcquireAsync(leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.PaymentRecovery, "Payment Recovery", logger, stoppingToken);
 
+        await Task.WhenAll(
+            RecoverQueueAsync(RecoveryDependency.Bank, stoppingToken),
+            RecoverQueueAsync(RecoveryDependency.Antifraud, stoppingToken));
+    }
+
+    private async Task RecoverQueueAsync(RecoveryDependency queue, CancellationToken stoppingToken)
+    {
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                var batch = await FindStaleBatchAsync(stoppingToken);
-                var pass = await RecoverBatchAsync(batch, stoppingToken);
+                var (batch, isFull) = await FindStaleBatchAsync(queue, stoppingToken);
+                var pass = await RecoverBatchAsync(queue, batch, stoppingToken);
                 await ReportOldestInProgressAsync(stoppingToken);
 
-                if (pass.BankUnavailable || pass.AntifraudUnavailable)
+                if (pass.Unavailable)
                 {
-                    PaymentRecoveryLog.Paused(logger,
-                        pass.BankUnavailable ? "Bank" : "Antifraud", settings.Interval);
+                    PaymentRecoveryLog.Paused(logger, queue, settings.Interval);
                     await Task.Delay(settings.Interval, timeProvider, stoppingToken);
                 }
-                else if (batch.Count < settings.BatchSize || !pass.MadeProgress)
+                else if (!isFull || !pass.MadeProgress)
                 {
                     // Take the next batch at once only if this one was full and moved something:
                     // a full batch of payments that fail every time would otherwise spin with no pause.
@@ -48,17 +66,30 @@ public sealed class PaymentRecovery(
             }
             catch (Exception e) when (!stoppingToken.IsCancellationRequested)
             {
-                PaymentRecoveryLog.PassFailed(logger, e, settings.Interval);
+                PaymentRecoveryLog.PassFailed(logger, e, queue, settings.Interval);
                 await Task.Delay(settings.Interval, timeProvider, stoppingToken);
             }
         }
     }
 
-    private async Task<IReadOnlyList<Payment>> FindStaleBatchAsync(CancellationToken stoppingToken)
+    private async Task<(IReadOnlyList<Payment> Batch, bool IsFull)> FindStaleBatchAsync(RecoveryDependency queue, CancellationToken stoppingToken)
     {
+        IReadOnlyList<Payment> found;
+
         // The poll runs every Interval and is usually empty: without this, every poll is a separate one-span trace.
         using (SuppressInstrumentationScope.Begin())
-            return await store.FindStaleInProgressAsync(settings.StaleAfter, settings.BatchSize, stoppingToken);
+            found = await store.FindStaleInProgressAsync(queue, settings.StaleAfter, settings.BatchSize, stoppingToken);
+
+        var others = queue == RecoveryDependency.Bank ? antifraudBatch : bankBatch;
+        List<Payment> batch = [.. found.Where(payment => !others.Contains(payment.Id))];
+        var ids = batch.Select(payment => payment.Id).ToHashSet();
+
+        if (queue == RecoveryDependency.Bank)
+            bankBatch = ids;
+        else
+            antifraudBatch = ids;
+
+        return (batch, found.Count == settings.BatchSize);
     }
 
     // After the pass, so that the gauge shows what recovery left: a payment it has just finished no longer counts.
@@ -73,7 +104,7 @@ public sealed class PaymentRecovery(
         }
     }
 
-    private async Task<RecoveryPass> RecoverBatchAsync(IReadOnlyList<Payment> batch, CancellationToken stoppingToken)
+    private async Task<RecoveryPass> RecoverBatchAsync(RecoveryDependency queue, IReadOnlyList<Payment> batch, CancellationToken stoppingToken)
     {
         var pass = new RecoveryPass();
 
@@ -87,15 +118,14 @@ public sealed class PaymentRecovery(
 
         // One trace per non-empty pass: the calls of the sagas and the status updates become its children.
         using Activity? activity = PaymentsTelemetry.ActivitySource.StartActivity("payment recovery");
+        activity?.SetTag("recovery.queue", queue == RecoveryDependency.Bank ? "bank" : "antifraud");
         activity?.SetTag("recovery.batch.size", batch.Count);
 
         await Parallel.ForEachAsync(batch, parallelOptions, async (payment, ct)
-            => await RecoverAsync(payment, saga, pass, ct));
+            => await RecoverAsync(queue, payment, saga, pass, ct));
 
-        if (pass.BankUnavailable)
-            activity?.SetStatus(ActivityStatusCode.Error, "bank unavailable");
-        else if (pass.AntifraudUnavailable)
-            activity?.SetStatus(ActivityStatusCode.Error, "antifraud unavailable");
+        if (pass.Unavailable)
+            activity?.SetStatus(ActivityStatusCode.Error, queue == RecoveryDependency.Bank ? "bank unavailable" : "antifraud unavailable");
 
         activity?.SetTag("recovery.captured", pass.Captured);
         activity?.SetTag("recovery.declined", pass.Declined);
@@ -103,16 +133,17 @@ public sealed class PaymentRecovery(
         activity?.SetTag("recovery.skipped", pass.Skipped);
         activity?.SetTag("recovery.previously_resolved", pass.PreviouslyResolved);
 
-        PaymentRecoveryLog.Summary(logger,
+        PaymentRecoveryLog.Summary(logger, queue,
                 pass.Captured, pass.Declined, pass.Voided, pass.Skipped, pass.PreviouslyResolved);
 
         return pass;
     }
 
-    private async Task RecoverAsync(Payment payment, PaymentSaga saga, RecoveryPass pass, CancellationToken cancellationToken)
+    private async Task RecoverAsync(
+        RecoveryDependency queue, Payment payment, PaymentSaga saga, RecoveryPass pass, CancellationToken cancellationToken)
     {
-        // The circuit to the bank or to the antifraud is open: the rest of the batch is not sent to them.
-        if (Volatile.Read(ref pass.BankUnavailable) || Volatile.Read(ref pass.AntifraudUnavailable))
+        // The circuit to the service of this queue is open: the rest of the batch is not sent there.
+        if (Volatile.Read(ref pass.Unavailable))
         {
             Interlocked.Increment(ref pass.Skipped);
             return;
@@ -144,7 +175,7 @@ public sealed class PaymentRecovery(
                     // down for a few payments, too few to open the circuit, must not send them to manual review.
                     if (result.BankDown)
                     {
-                        Volatile.Write(ref pass.BankUnavailable, true);
+                        Volatile.Write(ref pass.Unavailable, true);
                     }
                     else
                     {
@@ -158,10 +189,20 @@ public sealed class PaymentRecovery(
                     // No fail open here: the payment waits in 'authorized' for a decision, its money held at the bank.
                     // A check without a decision (a timeout, a 503) holds back this payment alone: under load some
                     // checks fail while the rest get decisions, and a pause for each of them stalled the queue (stage 4
-                    // drill, docs/load-testing.md). The antifraud is down when its circuit is open: the breaker of
-                    // HttpAntifraud opens on half of the checks failing.
-                    if (result.AntifraudDown)
-                        Volatile.Write(ref pass.AntifraudUnavailable, true);
+                    // drill, docs/load-testing.md). It is checked again after a pause of its own: without one, a full
+                    // batch of such payments came back every time, and nothing behind it was recovered. The antifraud
+                    // is down when its circuit is open: the breaker of HttpAntifraud opens on half of the checks failing.
+                    if (!result.AntifraudDown)
+                    {
+                        await store.PostponeCheckAsync(payment.Id, cancellationToken);
+                        Interlocked.Increment(ref pass.Deferred);
+                    }
+                    else if (queue == RecoveryDependency.Antifraud)
+                    {
+                        Volatile.Write(ref pass.Unavailable, true);
+                    }
+                    // Otherwise the bank has just approved this payment: it is 'authorized' now and waits in the queue
+                    // of the antifraud, and the queue of the bank goes on.
                     Interlocked.Increment(ref pass.Skipped);
                     break;
 
@@ -203,10 +244,12 @@ public sealed class PaymentRecovery(
     private sealed class RecoveryPass
     {
         public int Captured, Declined, Voided, Skipped, PreviouslyResolved, Deferred;
-        public bool BankUnavailable, AntifraudUnavailable;
+
+        /// <summary>The circuit to the service of the queue is open.</summary>
+        public bool Unavailable;
 
         /// <summary>
-        /// At least one payment left the queue, so the next batch is not the same one.
+        /// At least one payment left the queue or was put off, so the next batch is not the same one.
         /// </summary>
         public bool MadeProgress => Captured + Declined + Voided + PreviouslyResolved + Deferred > 0;
 
@@ -226,13 +269,13 @@ public sealed class PaymentRecovery(
 internal static partial class PaymentRecoveryLog
 {
     [LoggerMessage(EventId = 1046, Level = LogLevel.Warning, Message = "{Dependency} unavailable, recovery paused for {Interval}")]
-    internal static partial void Paused(ILogger logger, string dependency, TimeSpan interval);
+    internal static partial void Paused(ILogger logger, RecoveryDependency dependency, TimeSpan interval);
 
-    [LoggerMessage(EventId = 1047, Level = LogLevel.Error, Message = "Разбор батча сломался, ретрай через {Interval}.")]
-    internal static partial void PassFailed(ILogger logger, Exception? exception, TimeSpan interval);
+    [LoggerMessage(EventId = 1047, Level = LogLevel.Error, Message = "Разбор батча сломался (очередь {Queue}), ретрай через {Interval}.")]
+    internal static partial void PassFailed(ILogger logger, Exception? exception, RecoveryDependency queue, TimeSpan interval);
 
-    [LoggerMessage(EventId = 1048, Level = LogLevel.Information, Message = "Всего платежей: проведено={Captured}, отклонено={Declined}, отменено={Voided}, пропущено={Skipped}, обработаны ранее={PreviouslyResolved}.")]
-    internal static partial void Summary(ILogger logger, int captured, int declined, int voided, int skipped, int previouslyResolved);
+    [LoggerMessage(EventId = 1048, Level = LogLevel.Information, Message = "Очередь {Queue}, всего платежей: проведено={Captured}, отклонено={Declined}, отменено={Voided}, пропущено={Skipped}, обработаны ранее={PreviouslyResolved}.")]
+    internal static partial void Summary(ILogger logger, RecoveryDependency queue, int captured, int declined, int voided, int skipped, int previouslyResolved);
 
     [LoggerMessage(EventId = 1049, Level = LogLevel.Information, Message = "Payment {PaymentId} recovered as {Status}: {Reason}")]
     internal static partial void Recovered(ILogger logger, Guid paymentId, PaymentStatus status, string reason);

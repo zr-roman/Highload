@@ -20,8 +20,9 @@ public sealed class PaymentsTable(NpgsqlDataSource payments)
     // by that measurement (--fresh keeps indexes) and to repeat it.
     public const string StaleIndex = "payments_stale_created";
 
-    // The search of PaymentStore.FindStaleInProgressAsync with the values of Recovery in appsettings.json: payments
-    // older than 30 s, 100 at a time, from the queue pending_payments.
+    // The search of PaymentStore.FindStaleInProgressAsync as it was measured, with the values of Recovery in
+    // appsettings.json: payments older than 30 s, 100 at a time, from pending_payments. Since 31.12.2026 the service
+    // runs two such searches, one per queue (RecoveryDependency); this one stays as it is, comparable with the old reports.
     private const string StaleSearch = """
         SELECT p.id, p.merchant_id, p.idempotency_key, p.request_hash, p.amount, p.currency, p.fee, p.status, p.created_at
         FROM pending_payments q JOIN payments p ON p.id = q.id
