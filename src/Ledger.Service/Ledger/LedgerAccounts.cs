@@ -6,6 +6,12 @@ namespace Ledger.Service.Ledger;
 public static class LedgerAccounts
 {
     /// <summary>
+    /// Every account id the methods below can build, as a regular expression of Postgres, for the check of the names in
+    /// /invariants. The partition has no upper limit, for the reason given at <see cref="MerchantSubAccounts"/>.
+    /// </summary>
+    public const string KnownFormat = "^(merchant:[1-9][0-9]*(:p(0|[1-9][0-9]*))?|(clearing|fee):p(0|[1-9][0-9]*))$";
+
+    /// <summary>
     /// What the ledger owes a merchant, one sub-account per Kafka partition its payments came from: one for most merchants,
     /// several for a large merchant, whose payments are spread over the partitions (Topics.PaymentsCapturedKey).
     /// Each sub-account has one writer, the consumer of its partition. The merchant's balance is their sum.
@@ -32,6 +38,19 @@ public static class LedgerAccounts
     /// <summary>Money received from the acquirer, one sub-account per Kafka partition.</summary>
     public static string Clearing(int partition) =>
         string.Create(CultureInfo.InvariantCulture, $"clearing:p{partition}");
+
+    /// <summary>
+    /// The number after the last ":p" of an account id; null if there is none. Says nothing about the rest of the id:
+    /// build the id from the partition and compare.
+    /// </summary>
+    public static int? PartitionOf(string accountId)
+    {
+        var at = accountId.LastIndexOf(":p", StringComparison.Ordinal);
+
+        return at >= 0 && int.TryParse(accountId.AsSpan(at + 2), NumberStyles.None, CultureInfo.InvariantCulture, out var partition)
+            ? partition
+            : null;
+    }
 
     /// <summary>Platform fee income, one sub-account per Kafka partition. The total is their sum.</summary>
     public static string Fee(int partition) =>

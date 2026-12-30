@@ -113,6 +113,52 @@ public sealed class LedgerVerificationTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("merchant:42:p0", "merchant:42:x0", "merchantAccount")]
+    [InlineData("merchant:42:p0", "merchant:42:p00", "merchantAccount")]
+    [InlineData("merchant:42:p0", "merchant:42:", "merchantAccount")]
+    [InlineData("merchant:42:p0", "merchant:", "merchantId")]
+    [InlineData("merchant:42:p0", "merchant:43:x0", "merchantId")]
+    [InlineData("clearing:p0", "clearing:oops", "clearingAccount")]
+    [InlineData("fee:p0", "fee:p99999999999", "feeAccount")]
+    [InlineData("merchant:42:p0", "merchant:42:p1", "partition")]
+    [InlineData("clearing:p0", "clearing:p1", "partition")]
+    [InlineData("fee:p0", "fee:p1", "partition")]
+    public async Task Posting_On_A_Wrong_Account_Is_Named(string account, string wrong, string difference)
+    {
+        var payment = Payment(42);
+        await CaptureAsync(payment);
+        await writer.WriteBatchAsync(0, [payment], Ct);
+        await db.ExecuteAsync($"UPDATE postings SET account_id = '{wrong}' WHERE account_id = '{account}'", Ct);
+
+        var report = await VerifyAsync();
+
+        Assert.False(report.Ok);
+        Assert.Equal([$"{payment.PaymentId}: {difference}"], report.MismatchedSample);
+    }
+
+    [Fact]
+    public async Task Payment_Before_The_Sub_Accounts_Still_Has_Its_Clearing_And_Fee_Compared()
+    {
+        var payment = Payment(42);
+        await CaptureAsync(payment);
+        await writer.WriteBatchAsync(2, [payment], Ct);
+        await db.ExecuteAsync("UPDATE postings SET account_id = 'merchant:42' WHERE account_id = 'merchant:42:p2'", Ct);
+        await db.ExecuteAsync("UPDATE postings SET account_id = 'fee:p3' WHERE account_id = 'fee:p2'", Ct);
+
+        Assert.Equal([$"{payment.PaymentId}: partition"], (await VerifyAsync()).MismatchedSample);
+    }
+
+    [Fact]
+    public async Task Payment_Of_A_Partition_The_Topic_Has_Grown_By_Matches()
+    {
+        var payment = Payment(42);
+        await CaptureAsync(payment);
+        await writer.WriteBatchAsync(12, [payment], Ct);
+
+        Assert.True((await VerifyAsync()).Ok);
+    }
+
+    [Theory]
     [InlineData("DELETE FROM postings WHERE account_id = 'fee:p0'")]
     [InlineData("INSERT INTO postings (payment_id, account_id, amount) SELECT payment_id, account_id, amount FROM postings")]
     [InlineData("UPDATE postings SET account_id = 'merchant:42:p0' WHERE account_id = 'fee:p0'")]     // three, but not one of each

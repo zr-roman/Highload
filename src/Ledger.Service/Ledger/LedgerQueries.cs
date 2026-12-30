@@ -9,17 +9,21 @@ namespace Ledger.Service.Ledger;
 /// <param name="UnprocessedPayments">
 /// Payments with postings but without a row in processed_payments: a redelivered event would be booked once more.
 /// </param>
+/// <param name="UnknownAccounts">
+/// Accounts whose id <see cref="LedgerAccounts"/> would not build, with a balance or with postings. The money is booked,
+/// but the balance of the merchant may not include it, and no other check here notices.
+/// </param>
 /// <param name="RejectedEvents">Events the ledger refused to book and nobody has sorted out yet.</param>
 public sealed record LedgerInvariants(
     long UnbalancedPayments, long MismatchedAccounts, long TotalBalance, long Payments, long IncorrectPostingCounts,
-    long WrongSignPayments, long UnprocessedPayments, long RejectedEvents)
+    long WrongSignPayments, long UnprocessedPayments, long UnknownAccounts, long RejectedEvents)
 {
     /// <summary>
     /// Money neither appeared nor disappeared. RejectedEvents is not a part of it: this is about what is booked, and the
     /// books are right without the events that were kept out of them.
     /// </summary>
     public bool Ok => UnbalancedPayments == 0 && MismatchedAccounts == 0 && TotalBalance == 0 && IncorrectPostingCounts == 0
-        && WrongSignPayments == 0 && UnprocessedPayments == 0;
+        && WrongSignPayments == 0 && UnprocessedPayments == 0 && UnknownAccounts == 0;
 }
 
 public sealed class LedgerQueries(NpgsqlDataSource dataSource)
@@ -59,6 +63,8 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
     /// The statement reads every posting, so it gets slower as the ledger grows.
     /// Both comparisons are FULL JOINs: a LEFT JOIN from accounts does not see the postings of an account that has no row,
     /// and one from processed_payments does not see the postings of a payment that was never marked as processed.
+    /// The names are checked once for each account and not for each posting: on 6 million postings the regular expression
+    /// took the check from 8 s to 28-30 s, and on the 10 thousand accounts it is not noticeable.
     /// </summary>
     public async Task<LedgerInvariants> CheckInvariantsAsync(CancellationToken cancellationToken)
     {
@@ -70,7 +76,7 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
         await using (var timeout = new NpgsqlCommand("SET LOCAL statement_timeout = '2min'", connection, transaction))
             await timeout.ExecuteNonQueryAsync(cancellationToken);
 
-        await using var command = new NpgsqlCommand("""
+        await using var command = new NpgsqlCommand($"""
             WITH per_payment AS MATERIALIZED (
                 SELECT payment_id, count(*) AS posting_count, sum(amount) AS total,
                        bool_or(CASE WHEN account_id LIKE 'clearing:%' THEN amount >= 0 ELSE amount < 0 END) AS wrong_sign
@@ -82,21 +88,24 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
                        count(*) FILTER (WHERE processed.payment_id IS NULL) AS unprocessed_count
                 FROM processed_payments AS processed
                 FULL JOIN per_payment AS payment ON payment.payment_id = processed.payment_id
+            ), account_checks AS (
+                SELECT count(*) FILTER (WHERE a.balance IS DISTINCT FROM coalesce(p.total, 0)) AS mismatched_count,
+                       count(*) FILTER (WHERE coalesce(a.id, p.account_id) !~ '{LedgerAccounts.KnownFormat}') AS unknown_count
+                FROM accounts AS a
+                FULL JOIN (SELECT account_id, sum(amount) AS total FROM postings GROUP BY account_id) AS p
+                       ON p.account_id = a.id
             )
             SELECT
                 (SELECT count(*) FROM per_payment WHERE total <> 0),
-                (SELECT count(*)
-                 FROM accounts AS a
-                 FULL JOIN (SELECT account_id, sum(amount) AS total FROM postings GROUP BY account_id) AS p
-                        ON p.account_id = a.id
-                 WHERE a.balance IS DISTINCT FROM coalesce(p.total, 0)),
+                mismatched_count,
                 (SELECT coalesce(sum(balance), 0)::bigint FROM accounts),
                 processed_count,
                 incorrect_posting_counts,
                 (SELECT count(*) FROM per_payment WHERE wrong_sign),
                 unprocessed_count,
+                unknown_count,
                 (SELECT count(*) FROM rejected_events WHERE resolved_at IS NULL)
-            FROM payments
+            FROM payments CROSS JOIN account_checks
             """, connection, transaction);
 
         // The client has a limit of its own: Npgsql gives up after CommandTimeout, 30 s by default, whatever
@@ -109,6 +118,6 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
         // Nothing to commit: the transaction only scopes SET LOCAL and is rolled back when disposed.
         return new LedgerInvariants(
             reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4),
-            reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7));
+            reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8));
     }
 }

@@ -75,6 +75,10 @@ export default function LedgerDiagnostics() {
                   <dd>{result.unprocessedPayments ?? NO_DATA}</dd>
                 </div>
                 <div>
+                  <dt>Счета с неизвестным форматом имени</dt>
+                  <dd>{result.unknownAccounts ?? NO_DATA}</dd>
+                </div>
+                <div>
                   <dt>Отклонённые события, которые ещё не разобраны</dt>
                   <dd>{result.rejectedEvents ?? NO_DATA}</dd>
                 </div>

@@ -42,6 +42,23 @@ public sealed class LedgerWriterTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal(1L, await db.CountProcessedPaymentsAsync(Ct));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(12)]
+    public async Task Accounts_The_Writer_Creates_Have_The_Names_LedgerAccounts_Builds(int partition)
+    {
+        // The name of a merchant's account is built twice: here in SQL and in LedgerAccounts, which the balance and the
+        // checks go by. If only one of the two changes, the money is booked where no balance includes it.
+        await writer.WriteBatchAsync(partition, [Payment(42, 150_000, 3_000)], Ct);
+
+        Assert.Equal(
+            Balances(
+                (LedgerAccounts.Clearing(partition), -150_000),
+                (LedgerAccounts.Fee(partition), 3_000),
+                (LedgerAccounts.Merchant(42, partition), 147_000)),
+            await db.AccountsAsync(Ct));
+    }
+
     [Fact]
     public async Task Payments_Of_One_Merchant_In_A_Batch_Add_Up_On_Its_Sub_Account()
     {

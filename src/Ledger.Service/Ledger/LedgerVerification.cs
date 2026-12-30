@@ -9,7 +9,8 @@ namespace Ledger.Service.Ledger;
 /// <summary>What <see cref="LedgerVerification"/> found. Lists hold a sample of the payments; the counts are complete.</summary>
 /// <param name="Captured">Captured payments in the snapshot of Payments.Api.</param>
 /// <param name="Booked">Payments with postings in the snapshot of the ledger.</param>
-/// <param name="Matched">Payments whose postings say the same as the row: the merchant, the amount and the fee.</param>
+/// <param name="Matched">Payments whose postings say the same as the row: the merchant, the amount and the fee,
+/// on accounts of one partition.</param>
 /// <param name="CaughtUpWhileWaiting">Payments without postings at first that the consumer booked during the settle time.</param>
 /// <param name="Missing">Captured payments without postings, still after the settle time, and with no event to explain it.</param>
 /// <param name="Rejected">Captured payments without postings whose event waits in rejected_events for a person.</param>
@@ -69,14 +70,17 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
 {
     private const int SampleSize = 20;
 
-    // merchant is text and not a number: an account id that is not one must come out as a difference, not as an error.
+    // The account ids come back whole and are compared here with the ones LedgerAccounts builds: LIKE only sorts the
+    // postings by kind, and merchant:42:x0 passes it although no balance of merchant 42 includes that account.
     private const string BookedColumns = """
         payment_id,
         count(*) = 3
             AND count(*) FILTER (WHERE account_id LIKE 'clearing:%') = 1
             AND count(*) FILTER (WHERE account_id LIKE 'merchant:%') = 1
             AND count(*) FILTER (WHERE account_id LIKE 'fee:%') = 1,
-        coalesce(split_part(min(account_id) FILTER (WHERE account_id LIKE 'merchant:%'), ':', 2), ''),
+        coalesce(min(account_id) FILTER (WHERE account_id LIKE 'clearing:%'), ''),
+        coalesce(min(account_id) FILTER (WHERE account_id LIKE 'merchant:%'), ''),
+        coalesce(min(account_id) FILTER (WHERE account_id LIKE 'fee:%'), ''),
         coalesce(sum(amount) FILTER (WHERE account_id LIKE 'clearing:%'), 0)::bigint,
         coalesce(sum(amount) FILTER (WHERE account_id LIKE 'merchant:%'), 0)::bigint,
         coalesce(sum(amount) FILTER (WHERE account_id LIKE 'fee:%'), 0)::bigint
@@ -84,7 +88,9 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
 
     private sealed record CapturedPayment(Guid Id, long MerchantId, long Amount, long? Fee);
 
-    private sealed record BookedPayment(Guid Id, bool OneOfEachKind, string Merchant, long Clearing, long MerchantAmount, long Fee);
+    private sealed record BookedPayment(
+        Guid Id, bool OneOfEachKind, string ClearingAccount, string MerchantAccount, string FeeAccount,
+        long Clearing, long MerchantAmount, long Fee);
 
     public async Task<LedgerVerificationReport> RunAsync(TimeSpan settle, CancellationToken cancellationToken)
     {
@@ -181,12 +187,49 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
 
         var differences = new List<string>();
 
-        if (postings.Merchant != payment.MerchantId.ToString(CultureInfo.InvariantCulture)) differences.Add("merchantId");
+        CompareAccounts(payment, postings, differences);
         if (postings.Clearing != -payment.Amount) differences.Add("amount");
         if (postings.Fee != payment.Fee) differences.Add("fee");
         if (postings.MerchantAmount != payment.Amount - payment.Fee) differences.Add("merchantAmount");
 
         return differences;
+    }
+
+    /// <summary>The names of the three accounts, and that they are of one partition: a partition has one writer.</summary>
+    private static void CompareAccounts(CapturedPayment payment, BookedPayment postings, List<string> differences)
+    {
+        var clearing = LedgerAccounts.PartitionOf(postings.ClearingAccount);
+        if (clearing is not { } c || postings.ClearingAccount != LedgerAccounts.Clearing(c))
+        {
+            differences.Add("clearingAccount");
+            clearing = null;
+        }
+
+        var fee = LedgerAccounts.PartitionOf(postings.FeeAccount);
+        if (fee is not { } f || postings.FeeAccount != LedgerAccounts.Fee(f))
+        {
+            differences.Add("feeAccount");
+            fee = null;
+        }
+
+        int? merchant = null;
+
+        // The one account a merchant had before the sub-accounts names no partition: there is nothing to compare.
+        if (postings.MerchantAccount != LedgerAccounts.MerchantBeforeSubAccounts(payment.MerchantId))
+        {
+            merchant = LedgerAccounts.PartitionOf(postings.MerchantAccount);
+            if (merchant is not { } m || postings.MerchantAccount != LedgerAccounts.Merchant(payment.MerchantId, m))
+            {
+                var named = postings.MerchantAccount.Split(':')[1];
+                differences.Add(named == payment.MerchantId.ToString(CultureInfo.InvariantCulture) ? "merchantAccount" : "merchantId");
+                merchant = null;
+            }
+        }
+
+        // Only the names that are right: a wrong one is reported already.
+        if ((clearing ?? fee ?? merchant) is { } partition
+            && ((fee ?? partition) != partition || (merchant ?? partition) != partition))
+            differences.Add("partition");
     }
 
     /// <summary>
@@ -279,7 +322,8 @@ public sealed class LedgerVerification(NpgsqlDataSource payments, NpgsqlDataSour
     }
 
     private static BookedPayment ReadBooked(NpgsqlDataReader reader) => new(
-        reader.GetGuid(0), reader.GetBoolean(1), reader.GetString(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5));
+        reader.GetGuid(0), reader.GetBoolean(1), reader.GetString(2), reader.GetString(3), reader.GetString(4),
+        reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7));
 
     private sealed record RejectedPayments(HashSet<Guid> Unresolved, HashSet<Guid> Resolved, long UnresolvedCount, long UnreadableCount);
 
