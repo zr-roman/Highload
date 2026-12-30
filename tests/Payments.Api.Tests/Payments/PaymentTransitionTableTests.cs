@@ -82,6 +82,7 @@ public sealed class PaymentTransitionTableTests(PostgresFixture db) : IAsyncLife
         var rule = Rules[transition];
         var id = await db.InsertPaymentAsync(TimeSpan.FromSeconds(1), from.ToDb(), Ct);
         var before = await RowsAsync(id);
+        var updatedBefore = await UpdatedAtAsync(id);
 
         var moved = await ApplyAsync(transition, id);
 
@@ -96,6 +97,7 @@ public sealed class PaymentTransitionTableTests(PostgresFixture db) : IAsyncLife
 
         Assert.True(moved);
         Assert.Equal(rule.To.ToDb(), await db.GetStatusAsync(id, Ct));
+        Assert.True(await UpdatedAtAsync(id) > updatedBefore);     // the events take the time of the final status from it
         Assert.Equal(rule.To == PaymentStatus.Captured ? Fee : null, await db.GetFeeAsync(id, Ct));
         Assert.Equal(rule.Queue, await QueueAsync(id));
         Assert.Equal(rule.Topic is null ? 0L : 1L, await db.CountOutboxAsync(Ct));
@@ -123,6 +125,13 @@ public sealed class PaymentTransitionTableTests(PostgresFixture db) : IAsyncLife
             "SELECT concat(p::text, ' / ', q::text) FROM payments p LEFT JOIN pending_payments q ON q.id = p.id WHERE p.id = $1");
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
         return (string)(await command.ExecuteScalarAsync(Ct))!;
+    }
+
+    private async Task<DateTime> UpdatedAtAsync(Guid id)
+    {
+        await using var command = db.DataSource.CreateCommand("SELECT updated_at FROM payments WHERE id = $1");
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+        return (DateTime)(await command.ExecuteScalarAsync(Ct))!;
     }
 
     private async Task<Queue> QueueAsync(Guid id)
