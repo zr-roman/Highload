@@ -47,6 +47,15 @@ public sealed class FeeOptions
     /// <summary>Комиссия в базовых пунктах: 200 б.п. = 2 %.</summary>
     public int Bps { get; set; } = 200;
 
-    /// <summary>Integer arithmetic in kopecks, rounded down.</summary>
+    /// <summary>
+    /// From nothing to the whole payment. Outside it the merchant is credited a negative amount or more than was paid,
+    /// and the invariants of the ledger do not notice: the postings still sum to zero.
+    /// </summary>
+    public bool IsValid => Bps is >= 0 and <= 10_000;
+
+    /// <summary>
+    /// Integer arithmetic in kopecks, rounded down. No overflow: MaxAmount times the largest valid Bps is 10^15, and a
+    /// long holds 9 * 10^18.
+    /// </summary>
     public long Calculate(long amount) => amount * Bps / 10_000;
 }

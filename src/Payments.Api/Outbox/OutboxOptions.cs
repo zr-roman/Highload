@@ -17,4 +17,10 @@ public sealed class OutboxOptions
     /// or the outbox never empties.
     /// </summary>
     public int BusyDelayMs { get; set; }
+
+    /// <summary>
+    /// A batch of 0 rows would look like an empty outbox: nothing is published and nothing is reported. An idle delay of 0
+    /// never grows by doubling, and the relay would poll Postgres without a pause.
+    /// </summary>
+    public bool IsValid => BatchSize > 0 && IdleDelayMs > 0 && MaxIdleDelayMs >= IdleDelayMs && BusyDelayMs >= 0;
 }

@@ -5,6 +5,25 @@ namespace Payments.Api.Acquiring;
 public static class AcquirerServiceCollectionExtensions
 {
     /// <summary>
+    /// <see cref="IAcquirer"/> of the configured mode, the bank over HTTP or the stand-in, from the Acquirer section.
+    /// </summary>
+    public static IServiceCollection AddAcquirer(this IServiceCollection services, IConfigurationSection acquirer)
+    {
+        services.AddOptions<AcquirerOptions>()
+            .Bind(acquirer)
+            .Validate(o => o.IsValid, "Acquirer: LatencyMs must be 0 or more, DeclineRatePercent from 0 to 100, " +
+                "Mode Fake or Http, BaseAddress an absolute http or https address")
+            .ValidateOnStart();
+
+        if ((acquirer.Get<AcquirerOptions>() ?? new AcquirerOptions()).Mode == AcquirerMode.Http)
+            services.AddHttpAcquirer(acquirer);
+        else
+            services.AddSingleton<IAcquirer, FakeAcquirer>();
+
+        return services;
+    }
+
+    /// <summary>
     /// The bank client: HttpAcquirer behind the standard resilience pipeline, both configured from the Acquirer section.
     /// Program.cs and the tests register it here, so the tests exercise the pipeline the service actually runs.
     /// </summary>

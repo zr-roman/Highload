@@ -80,9 +80,7 @@ builder.Services.AddSingleton<IProducer<string, string>>(_ => new ProducerBuilde
     SocketTimeoutMs = 10_000,
 }).Build());
 
-builder.Services.Configure<FeeOptions>(builder.Configuration.GetSection("Fees"));
-builder.Services.Configure<AcquirerOptions>(builder.Configuration.GetSection("Acquirer"));
-builder.Services.Configure<OutboxOptions>(builder.Configuration.GetSection("Outbox"));
+builder.Services.AddFees(builder.Configuration.GetSection("Fees"));
 
 // No rules to check beyond the type: a value that is not a bool fails the start.
 builder.Services.AddOptions<PaymentStoreOptions>()
@@ -102,17 +100,12 @@ builder.Services.AddSingleton(TimeProvider.System);
 
 builder.Services.AddPaymentIntake(builder.Configuration.GetSection("InsertBatching"));
 builder.Services.AddPaymentTransitions(builder.Configuration.GetSection("TransitionBatching"));
-builder.Services.AddHostedService<OutboxRelay>();
+builder.Services.AddOutboxRelay(builder.Configuration.GetSection("Outbox"));
 builder.Services.AddHostedService<PaymentRecovery>();
 // VALIDATE CONSTRAINT of the stage 4 migration and the indexes built CONCURRENTLY, after the start: see SchemaAfterStart.
 builder.Services.AddHostedService<SchemaAfterStart>();
 
-var acquirer = builder.Configuration.GetSection("Acquirer").Get<AcquirerOptions>() ?? new AcquirerOptions();
-if (acquirer.Mode == AcquirerMode.Http)
-    builder.Services.AddHttpAcquirer(builder.Configuration.GetSection("Acquirer"));
-else
-    builder.Services.AddSingleton<IAcquirer, FakeAcquirer>();
-
+builder.Services.AddAcquirer(builder.Configuration.GetSection("Acquirer"));
 builder.Services.AddAntifraud(builder.Configuration.GetSection("Antifraud"));
 
 builder.Services.AddHealthChecks()
