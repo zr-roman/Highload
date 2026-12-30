@@ -126,6 +126,22 @@ public sealed class LedgerWriterTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Rejected_Event_Read_Again_Is_Kept_Once_And_Its_Offset_In_A_New_Topic_Is_Another_Event()
+    {
+        var rejected = new RejectedEvent(Topics.PaymentsCaptured, 3, Offset: 7, TimestampMs: 1_000, "amount is missing", [1, 0, 2]);
+
+        await writer.RejectAsync([rejected], Ct);
+        await writer.RejectAsync([rejected, rejected with { Offset = 8, Payload = null }], Ct);
+        Assert.Equal(2, (await db.RejectedEventsAsync(Ct)).Count);
+
+        // The topic was deleted and created anew: the offsets begin again.
+        await writer.RejectAsync([rejected with { TimestampMs = 2_000, Payload = [3] }], Ct);
+
+        Assert.Equal([[1, 0, 2], [3], null], (await db.RejectedEventsAsync(Ct)).Select(e => e.Payload));
+        Assert.Equal(0L, await db.CountPostingsAsync(Ct));
+    }
+
+    [Fact]
     public async Task Two_Writers_Of_One_Batch_At_Once_Book_It_Once()
     {
         // A consumer that stalled past its session timeout has lost its partition. Waking up, it finishes the batch it was

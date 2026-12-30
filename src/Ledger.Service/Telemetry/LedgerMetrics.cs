@@ -24,7 +24,8 @@ public sealed class LedgerMetrics
         _applied = meter.CreateCounter<long>("ledger.payments.applied", description: "Payments written to the ledger");
         _duplicates = meter.CreateCounter<long>("ledger.payments.duplicates",
             description: "Redelivered payments skipped by deduplication");
-        _malformed = meter.CreateCounter<long>("ledger.messages.malformed");
+        _malformed = meter.CreateCounter<long>("ledger.messages.malformed",
+            description: "Events that must not be booked, kept in rejected_events; one read again counts again");
         _batchSize = meter.CreateHistogram<int>("ledger.batch.size");
         _batchDuration = meter.CreateHistogram<double>("ledger.batch.duration", unit: "ms");
         _paymentDelay = meter.CreateHistogram<double>("ledger.payment.delay", unit: "ms",

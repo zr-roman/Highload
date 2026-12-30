@@ -1,4 +1,6 @@
 using System.Diagnostics.Metrics;
+using System.Text;
+using System.Text.Json;
 using Confluent.Kafka;
 using Contracts;
 using Ledger.Service.Consuming;
@@ -131,6 +133,59 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
         Assert.Equal([.. broken, .. traced], service.Ledger.WrittenOf(partition));
         await Eventually.WaitUntilAsync(() => spans.LinkedTo(trace.TraceId, "ledger batch").Count == 1);
         Assert.Equal(partition, spans.LinkedTo(trace.TraceId, "ledger batch")[0].GetTagItem("messaging.destination.partition.id"));
+    }
+
+    [Fact]
+    public async Task Events_That_Must_Not_Be_Booked_Are_Kept_As_They_Came_And_The_Partition_Goes_On()
+    {
+        const int partition = 5;
+        var valid = JsonSerializer.Serialize(LedgerData.Payment(merchantId: 42), ContractsJson.Default.PaymentCaptured);
+        string?[] events =
+        [
+            "{}",
+            "not json",
+            "null",
+            null,
+            "zero byte \0",
+            valid.Replace("\"RUB\"", "\"USD\"", StringComparison.Ordinal),
+            valid.Replace("\"RUB\"", "\"\\ud800\"", StringComparison.Ordinal),               // half of a surrogate pair
+            valid.Replace("\"fee\":3000", "\"fee\":150001", StringComparison.Ordinal),
+            valid.Replace("\"fee\":3000", $"\"fee\":{long.MinValue}", StringComparison.Ordinal),  // would overflow in the statement
+            valid.Replace("\"amount\":150000", $"\"amount\":{long.MaxValue}", StringComparison.Ordinal),
+        ];
+        var group = await kafka.NewGroupAsync();
+        await using var service = Start(group);
+
+        var before = await kafka.SendAsync(partition, count: 1);
+        await kafka.SendRawAsync(partition, events);
+        var after = await kafka.SendAsync(partition, count: 1);
+        await service.WaitUntilCommittedAsync();
+
+        Assert.Equal([.. before, .. after], service.Ledger.WrittenOf(partition));
+        Assert.Equal(2, await db.CountProcessedPaymentsAsync(Ct));
+        var rejected = await db.RejectedEventsAsync(Ct);
+        Assert.Equal(events, rejected.Select(e => e.Payload is null ? null : Encoding.UTF8.GetString(e.Payload)));
+        Assert.All(rejected, e => Assert.Equal(partition, e.Partition));
+        Assert.Equal(events.Length, service.Total("ledger.messages.malformed"));
+        Assert.Empty(service.Ledger.Failed);
+    }
+
+    [Fact]
+    public async Task Correct_Event_Is_Booked_After_A_Wrong_One_Of_The_Same_Payment()
+    {
+        // A wrong event that was booked would take the id in processed_payments, and the correct one would be a repeat.
+        var payment = LedgerData.Payment(merchantId: 42);
+        var group = await kafka.NewGroupAsync();
+        await using var service = Start(group);
+
+        await kafka.SendRawAsync(partition: 1,
+            JsonSerializer.Serialize(payment with { Amount = 0, Fee = 0 }, ContractsJson.Default.PaymentCaptured),
+            JsonSerializer.Serialize(payment, ContractsJson.Default.PaymentCaptured));
+        await service.WaitUntilCommittedAsync();
+
+        Assert.Single(await db.RejectedEventsAsync(Ct));
+        Assert.Equal([payment.PaymentId], service.Ledger.WrittenOf(1));
+        Assert.Equal(3, await db.CountPostingsAsync(Ct));
     }
 
     [Fact]
@@ -586,7 +641,7 @@ public sealed class PaymentsConsumerTests(KafkaFixture kafka, PostgresFixture db
             this.services = services;
             this.kafka = kafka;
             this.group = group;
-            string[] instruments = ["ledger.consumer.lag", "ledger.consumer.unwritten", "ledger.payments.applied", "ledger.payments.duplicates"];
+            string[] instruments = ["ledger.consumer.lag", "ledger.consumer.unwritten", "ledger.payments.applied", "ledger.payments.duplicates", "ledger.messages.malformed"];
             metrics = instruments.ToDictionary(
                 name => name, name => new MetricCollector<long>(services.GetRequiredService<IMeterFactory>(), LedgerMetrics.MeterName, name));
 

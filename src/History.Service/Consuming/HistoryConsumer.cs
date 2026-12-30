@@ -184,7 +184,7 @@ public sealed class HistoryConsumer(
         catch (JsonException e)
         {
             // A broken message must not stop its partition: it is logged and skipped, and its offset is committed with
-            // the batch. The ledger does the same; a real system would send it to a dead-letter topic.
+            // the batch. The ledger keeps such events in a table (rejected_events); here only the log and the metric tell.
             HistoryConsumerLog.Malformed(logger, e, result.TopicPartitionOffset);
             metrics.MalformedMessage();
         }

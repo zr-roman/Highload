@@ -45,8 +45,8 @@ public sealed class PartitionWriter : IDisposable
     private readonly CancellationToken _interrupted;
 
     // Two readers: the task, and Stop, which empties it.
-    private readonly Channel<ReadPayment> _queue =
-        Channel.CreateUnbounded<ReadPayment>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
+    private readonly Channel<ReadMessage> _queue =
+        Channel.CreateUnbounded<ReadMessage>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
 
     // Written by the task, read by the consume loop.
     private int _unwritten;
@@ -89,21 +89,28 @@ public sealed class PartitionWriter : IDisposable
     /// <summary>Set by the consume loop: the position Kafka has been told.</summary>
     public Offset Committed { get; set; } = Offset.Unset;
 
-    /// <summary>
-    /// Leaves a message for the next batch. <paramref name="payment"/> is null for one that is not a payment: there is
-    /// nothing to write, but the offset has to pass it.
-    /// </summary>
+    /// <summary>Leaves a payment for the next batch.</summary>
     /// <param name="trace">The span the payment comes from, if its trace is sampled.</param>
-    public void Add(Offset offset, PaymentCaptured? payment, ActivityContext trace = default)
+    public void Add(Offset offset, PaymentCaptured payment, ActivityContext trace = default) =>
+        Add(new ReadMessage(offset, payment, Rejected: null, _time.GetTimestamp(), trace));
+
+    /// <summary>
+    /// Leaves an event that must not be booked for the next batch. It takes its turn with the payments: the offset passes
+    /// it only once it is in rejected_events.
+    /// </summary>
+    public void Reject(Offset offset, RejectedEvent rejected, ActivityContext trace = default) =>
+        Add(new ReadMessage(offset, Payment: null, rejected, _time.GetTimestamp(), trace));
+
+    private void Add(ReadMessage message)
     {
         if (Committed == Offset.Unset)
         {
-            Committed = offset;
-            Volatile.Write(ref _position, offset);
+            Committed = message.Offset;
+            Volatile.Write(ref _position, message.Offset);
         }
 
         Interlocked.Increment(ref _unwritten);
-        _queue.Writer.TryWrite(new ReadPayment(offset, payment, _time.GetTimestamp(), trace));
+        _queue.Writer.TryWrite(message);
     }
 
     /// <summary>
@@ -136,7 +143,7 @@ public sealed class PartitionWriter : IDisposable
 
     private async Task RunAsync()
     {
-        var batch = new List<ReadPayment>();
+        var batch = new List<ReadMessage>();
         try
         {
             while (await _queue.Reader.WaitToReadAsync(_stopping))
@@ -161,7 +168,7 @@ public sealed class PartitionWriter : IDisposable
         }
     }
 
-    private async Task GatherAsync(List<ReadPayment> batch)
+    private async Task GatherAsync(List<ReadMessage> batch)
     {
         // The first payment waits for others, MaxBatchDelayMs at most, counted from the moment it was read. While a batch
         // is being written the next one gathers, so under load the wait is short, and a writer that is behind does not
@@ -180,7 +187,7 @@ public sealed class PartitionWriter : IDisposable
     /// of each a child of its own. It begins when the first payment was read and not with the statement: before it the
     /// payment was in Kafka, and between the two it waited for others or for the batch ahead of it.
     /// </summary>
-    private Activity? Trace(List<ReadPayment> batch)
+    private Activity? Trace(List<ReadMessage> batch)
     {
         if (batch.Count == 0) // stopped while it was being gathered
             return null;
@@ -194,7 +201,7 @@ public sealed class PartitionWriter : IDisposable
         return activity;
     }
 
-    private async Task<bool> TryWriteAsync(List<ReadPayment> batch)
+    private async Task<bool> TryWriteAsync(List<ReadMessage> batch)
     {
         // Stopped since the batch was gathered, or while it was: it may even be empty. A partition revoked a moment
         // later gets the statement all the same, as one that was being run: see Stop.
@@ -205,12 +212,18 @@ public sealed class PartitionWriter : IDisposable
             if (message.Payment is { } payment)
                 payments.Add(payment);
 
-        if (payments.Count == 0)
-            return true;
+        List<RejectedEvent> rejected = [.. batch.Select(message => message.Rejected).OfType<RejectedEvent>()];
 
         var partition = Partition.Partition.Value;
         try
         {
+            // First, so that a failure here does not make the payments of the batch look like repeats at the next attempt.
+            if (rejected.Count > 0)
+                await _ledger.RejectAsync(rejected, _interrupted);
+
+            if (payments.Count == 0)
+                return true;
+
             var started = _time.GetTimestamp();
             var applied = await _ledger.WriteBatchAsync(partition, payments, _interrupted);
 
@@ -225,25 +238,25 @@ public sealed class PartitionWriter : IDisposable
         }
         catch (Exception e) when (!_stopping.IsCancellationRequested)
         {
-            PartitionWriterLog.WriteFailed(_logger, e, payments.Count, partition);
+            PartitionWriterLog.WriteFailed(_logger, e, payments.Count, rejected.Count, partition);
             return false;
         }
         catch (Exception e)
         {
             // Failed or interrupted, and not this writer's to try again: the next owner of the partition does it.
-            PartitionWriterLog.GivenUp(_logger, e, partition, payments.Count, Ownership);
+            PartitionWriterLog.GivenUp(_logger, e, partition, payments.Count, rejected.Count, Ownership);
             throw new OperationCanceledException(_stopping);
         }
     }
 
-    private readonly record struct ReadPayment(Offset Offset, PaymentCaptured? Payment, long ReadAt, ActivityContext Trace);
+    private readonly record struct ReadMessage(Offset Offset, PaymentCaptured? Payment, RejectedEvent? Rejected, long ReadAt, ActivityContext Trace);
 }
 
 internal static partial class PartitionWriterLog
 {
-    [LoggerMessage(EventId = 1013, Level = LogLevel.Error, Message = "Failed to write a batch of {Count} payments for partition {Partition}, retrying")]
-    internal static partial void WriteFailed(ILogger logger, Exception? exception, int count, int partition);
+    [LoggerMessage(EventId = 1013, Level = LogLevel.Error, Message = "Failed to write a batch of {Count} payments and {Rejected} rejected events for partition {Partition}, retrying")]
+    internal static partial void WriteFailed(ILogger logger, Exception? exception, int count, int rejected, int partition);
 
-    [LoggerMessage(EventId = 1015, Level = LogLevel.Warning, Message = "Gave partition {Partition} up before its last {Count} payments were written (ownership {Ownership}): the next owner reads them again")]
-    internal static partial void GivenUp(ILogger logger, Exception? exception, int partition, int count, int ownership);
+    [LoggerMessage(EventId = 1015, Level = LogLevel.Warning, Message = "Gave partition {Partition} up before its last {Count} payments and {Rejected} rejected events were written (ownership {Ownership}): the next owner reads them again")]
+    internal static partial void GivenUp(ILogger logger, Exception? exception, int partition, int count, int rejected, int ownership);
 }

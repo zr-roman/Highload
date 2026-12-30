@@ -182,6 +182,29 @@ tests:
         alertname: KafkaExporterUnavailable
         exp_alerts: []
 
+  # One rejected event fires at once and clears when the window has passed; the zeros of a start do not fire.
+  - interval: 30s
+    input_series:
+      - series: 'ledger_messages_malformed_total{instance="pod1"}'
+        values: '0x4 1x60'
+      - series: 'ledger_messages_malformed_total{instance="pod2"}'
+        values: '0x64'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LedgerEventsRejected
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: LedgerEventsRejected
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "The Ledger rejects events of captured payments"
+              description: "Their payments have no postings. The events and the reasons are in rejected_events of the ledger database, rows with resolved_at IS NULL (docs/observability.md). The alert clears by itself, the rows stay."
+      - eval_time: 20m
+        alertname: LedgerEventsRejected
+        exp_alerts: []
+
   # A missing group (including a group without committed offsets) must not look like zero lag.
   - interval: 30s
     input_series:

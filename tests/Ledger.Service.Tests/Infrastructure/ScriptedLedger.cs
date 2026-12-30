@@ -16,6 +16,7 @@ public sealed class ScriptedLedger(ILedgerWriter? database = null) : ILedgerWrit
     private readonly ConcurrentQueue<Batch> written = new();
     private readonly ConcurrentQueue<Batch> failed = new();
     private readonly ConcurrentQueue<HeldBatch> holds = new();
+    private readonly ConcurrentQueue<RejectedEvent> rejected = new();
 
     /// <summary>Every batch the writers brought, in the order they came, a failed one as many times as it was tried.</summary>
     public IReadOnlyList<Batch> Attempts => [.. attempts];
@@ -25,6 +26,12 @@ public sealed class ScriptedLedger(ILedgerWriter? database = null) : ILedgerWrit
 
     /// <summary>The attempts that did not get there.</summary>
     public IReadOnlyList<Batch> Failed => [.. failed];
+
+    /// <summary>The events that were kept as rejected, in the order they came.</summary>
+    public IReadOnlyList<RejectedEvent> Rejected => [.. rejected];
+
+    /// <summary>How many times from now on an event cannot be kept as rejected.</summary>
+    public int FailsToReject { get; set; }
 
     public IReadOnlyList<Guid> WrittenOf(int partition) =>
         [.. written.Where(batch => batch.Partition == partition).SelectMany(batch => batch.Payments)];
@@ -82,6 +89,20 @@ public sealed class ScriptedLedger(ILedgerWriter? database = null) : ILedgerWrit
             failed.Enqueue(batch);
             throw;
         }
+    }
+
+    public async Task RejectAsync(IReadOnlyList<RejectedEvent> events, CancellationToken cancellationToken)
+    {
+        if (FailsToReject > 0)
+        {
+            FailsToReject--;
+            throw new InvalidOperationException("The ledger does not answer.");
+        }
+
+        if (database is not null)
+            await database.RejectAsync(events, cancellationToken);
+        foreach (var one in events)
+            rejected.Enqueue(one);
     }
 
     private ConcurrentQueue<Step> Steps(int partition) => script.GetOrAdd(partition, _ => new());

@@ -1,3 +1,4 @@
+using Contracts;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,10 +7,9 @@ namespace Payments.Api.Payments;
 
 public static class PaymentRules
 {
-    public const string SupportedCurrency = "RUB";
+    public const string SupportedCurrency = PaymentLimits.SupportedCurrency;
 
-    /// <summary>1 миллиард рублей в копейках: keeps the fee calculation far away from long overflow.</summary>
-    public const long MaxAmount = 100_000_000_000;
+    public const long MaxAmount = PaymentLimits.MaxAmount;
 
     public const int MaxIdempotencyKeyLength = 64;
 

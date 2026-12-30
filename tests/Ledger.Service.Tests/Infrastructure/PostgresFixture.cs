@@ -35,7 +35,7 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     // Every test starts from an empty ledger.
     public async Task ResetAsync(CancellationToken cancellationToken = default) =>
-        await ExecuteAsync("TRUNCATE accounts, postings, processed_payments RESTART IDENTITY", cancellationToken);
+        await ExecuteAsync("TRUNCATE accounts, postings, processed_payments, rejected_events RESTART IDENTITY", cancellationToken);
 
     /// <summary>Every balance by account id, in the form <see cref="LedgerData.Balances"/> builds the expected ones.</summary>
     public async Task<SortedDictionary<string, long>> AccountsAsync(CancellationToken cancellationToken = default)
@@ -76,6 +76,22 @@ public sealed class PostgresFixture : IAsyncLifetime
     {
         await using var command = DataSource.CreateCommand("SELECT count(*) FROM processed_payments");
         return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    /// <summary>What the ledger refused to book, in the order of the offsets.</summary>
+    public async Task<List<(int Partition, long Offset, string Reason, byte[]? Payload)>> RejectedEventsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await using var command = DataSource.CreateCommand(
+            "SELECT partition, kafka_offset, reason, payload FROM rejected_events ORDER BY partition, kafka_offset, message_timestamp_ms");
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        var events = new List<(int Partition, long Offset, string Reason, byte[]? Payload)>();
+        while (await reader.ReadAsync(cancellationToken))
+            events.Add((reader.GetInt32(0), reader.GetInt64(1), reader.GetString(2),
+                await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetFieldValue<byte[]>(3)));
+
+        return events;
     }
 
     public async Task ExecuteAsync(string sql, CancellationToken cancellationToken = default)

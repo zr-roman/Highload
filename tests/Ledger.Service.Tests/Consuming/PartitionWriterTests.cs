@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Confluent.Kafka;
 using Contracts;
 using Ledger.Service.Consuming;
+using Ledger.Service.Ledger;
 using Ledger.Service.Telemetry;
 using Ledger.Service.Tests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -147,18 +148,35 @@ public sealed class PartitionWriterTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Message_That_Is_Not_A_Payment_Is_Passed_Over()
+    public async Task Rejected_Events_Are_Kept_And_The_Payments_Among_Them_Are_Written()
     {
         var writer = Writer();
-        writer.Add(100, null);
+        writer.Reject(100, Rejected(100));
         var payment = Payment(merchantId: 42);
         writer.Add(101, payment);
-        writer.Add(102, null);
+        writer.Reject(102, Rejected(102));
 
         await WithTheClockAsync(() => writer.Unwritten == 0);
 
         Assert.Equal([payment.PaymentId], ledger.WrittenOf(Partition));
+        Assert.Equal([100, 102], ledger.Rejected.Select(rejected => rejected.Offset));
         Assert.Equal(103, writer.Position.Value);
+    }
+
+    [Fact]
+    public async Task Offset_Does_Not_Pass_A_Rejected_Event_Before_It_Is_Kept()
+    {
+        ledger.FailsToReject = 1;
+        var writer = Writer(batchSize: 1);
+        writer.Reject(100, Rejected(100));
+
+        await Eventually.WaitUntilAsync(() => ledger.FailsToReject == 0);
+        await Task.Delay(50, Ct);                           // the clock stands still: no second attempt yet
+        Assert.Equal((100, 1), (writer.Position.Value, writer.Unwritten));
+
+        await WithTheClockAsync(() => writer.Unwritten == 0);
+        Assert.Equal(100, Assert.Single(ledger.Rejected).Offset);
+        Assert.Equal(101, writer.Position.Value);
     }
 
     [Fact]
@@ -266,6 +284,9 @@ public sealed class PartitionWriterTests : IAsyncLifetime
         writers.Add(writer);
         return writer;
     }
+
+    private static RejectedEvent Rejected(long offset) =>
+        new(Topics.PaymentsCaptured, Partition, offset, TimestampMs: 0, "the message has no value", Payload: null);
 
     /// <summary>Messages with the offsets from 100 on, or further from there; returns the ids of the payments.</summary>
     private static Guid[] Add(PartitionWriter writer, int count, int from = 0)

@@ -5,6 +5,7 @@ using Ledger.Service.Ledger;
 using Ledger.Service.Telemetry;
 using Microsoft.Extensions.Options;
 using Platform;
+using System.Text;
 using System.Text.Json;
 
 namespace Ledger.Service.Consuming;
@@ -245,25 +246,42 @@ public class PaymentsConsumer(
 
     private void Add(ConsumeResult<string, string> message)
     {
-        PaymentCaptured? payment = null;
+        var writer = _writers[message.Partition.Value];
+        var trace = MessageTrace.Read(message.Message.Headers);
+
+        var (payment, reason, error) = Parse(message.Message.Value);
+        if (payment is not null)
+        {
+            writer.Add(message.Offset, payment, trace);
+            return;
+        }
+
+        // An event that cannot be booked must not block its partition, and must not vanish either: its payment is captured
+        // in Payments.Api. The writer keeps it in rejected_events, and only then does the offset pass it.
+        PaymentsConsumerLog.Rejected(logger, error, message.TopicPartitionOffset, reason);
+        metrics.MalformedMessage();
+        writer.Reject(message.Offset, new RejectedEvent(message.Topic, message.Partition.Value, message.Offset.Value,
+            message.Message.Timestamp.UnixTimestampMs, reason,
+            message.Message.Value is { } value ? Encoding.UTF8.GetBytes(value) : null), trace);
+    }
+
+    /// <summary>The payment of a message, or why there is none to book.</summary>
+    private static (PaymentCaptured? Payment, string Reason, JsonException? Error) Parse(string? json)
+    {
+        if (json is null)
+            return (null, "the message has no value", null);
+
         try
         {
-            payment = message.Message.Value is { } json
-                ? JsonSerializer.Deserialize(json, ContractsJson.Default.PaymentCaptured)
-                : null;
+            if (JsonSerializer.Deserialize(json, ContractsJson.Default.PaymentCaptured) is not { } payment)
+                return (null, "the message is null", null);
 
-            if (payment is null)
-                throw new JsonException("Empty message");
+            return PaymentCapturedValidator.Validate(payment) is { } reason ? (null, reason, null) : (payment, "", null);
         }
         catch (JsonException e)
         {
-            // A broken message must not block its partition: it is logged and skipped, and its offset is
-            // committed with the rest of the batch. A real system would also send it to a dead-letter topic.
-            PaymentsConsumerLog.Malformed(logger, e, message.TopicPartitionOffset);
-            metrics.MalformedMessage();
+            return (null, "the message is not the JSON of a payment", e);
         }
-
-        _writers[message.Partition.Value].Add(message.Offset, payment, MessageTrace.Read(message.Message.Headers));
     }
 
     /// <summary>
@@ -425,8 +443,8 @@ internal static partial class PaymentsConsumerLog
     [LoggerMessage(EventId = 1011, Level = LogLevel.Error, Message = "Kafka consume failed: {Reason}")]
     internal static partial void ConsumeFailed(ILogger logger, Exception? exception, string reason);
 
-    [LoggerMessage(EventId = 1012, Level = LogLevel.Error, Message = "Skipping malformed message at {Offset}")]
-    internal static partial void Malformed(ILogger logger, Exception? exception, TopicPartitionOffset offset);
+    [LoggerMessage(EventId = 1012, Level = LogLevel.Error, Message = "Rejected the event at {Offset}, it is kept in rejected_events: {Reason}")]
+    internal static partial void Rejected(ILogger logger, Exception? exception, TopicPartitionOffset offset, string reason);
 
     [LoggerMessage(EventId = 1016, Level = LogLevel.Warning, Message = "Failed to commit the offsets of {Partitions} partitions whose payments are written, retrying")]
     internal static partial void CommitFailed(ILogger logger, Exception? exception, int partitions);

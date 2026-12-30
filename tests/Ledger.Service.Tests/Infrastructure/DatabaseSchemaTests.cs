@@ -44,9 +44,9 @@ public sealed class DatabaseSchemaTests(PostgresFixture db)
 
                 await using var tables = instances[0].CreateCommand("""
                     SELECT count(*) FROM pg_tables
-                    WHERE schemaname = 'public' AND tablename IN ('accounts', 'postings', 'processed_payments')
+                    WHERE schemaname = 'public' AND tablename IN ('accounts', 'postings', 'processed_payments', 'rejected_events')
                     """);
-                Assert.Equal(3L, await tables.ExecuteScalarAsync(Ct));
+                Assert.Equal(4L, await tables.ExecuteScalarAsync(Ct));
             }
             finally
             {

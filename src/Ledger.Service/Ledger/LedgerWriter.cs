@@ -10,6 +10,9 @@ public interface ILedgerWriter
     /// Writes the payments of one partition, all or none; returns how many of them were new, not written before.
     /// </summary>
     Task<int> WriteBatchAsync(int partition, IReadOnlyList<PaymentCaptured> payments, CancellationToken cancellationToken);
+
+    /// <summary>Keeps the events that must not be booked; one that is there already is skipped.</summary>
+    Task RejectAsync(IReadOnlyList<RejectedEvent> events, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -78,5 +81,22 @@ public sealed class LedgerWriter(NpgsqlDataSource dataSource) : ILedgerWriter
 
         var applied = (long)(await command.ExecuteScalarAsync(cancellationToken))!;
         return (int)applied;
+    }
+
+    public async Task RejectAsync(IReadOnlyList<RejectedEvent> events, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand("""
+            INSERT INTO rejected_events (topic, partition, kafka_offset, message_timestamp_ms, reason, payload)
+            SELECT * FROM unnest($1::text[], $2::int[], $3::bigint[], $4::bigint[], $5::text[], $6::bytea[])
+            ON CONFLICT DO NOTHING
+            """);
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [.. events.Select(e => e.Topic)] });
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = [.. events.Select(e => e.Partition)] });
+        command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = [.. events.Select(e => e.Offset)] });
+        command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = [.. events.Select(e => e.TimestampMs)] });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [.. events.Select(e => e.Reason)] });
+        command.Parameters.Add(new NpgsqlParameter<byte[]?[]> { TypedValue = [.. events.Select(e => e.Payload)] });
+
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }

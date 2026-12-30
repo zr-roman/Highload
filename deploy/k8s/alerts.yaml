@@ -91,6 +91,19 @@ spec:
             summary: "Ledger offsets are incomplete or unavailable"
             description: "Check exporter connectivity, Kafka group offsets and all eight partitions; offsets may be absent until first commit."
 
+        # The Ledger has refused to book an event (PaymentCapturedValidator): the payment is captured in Payments.Api and
+        # has no postings. One is enough. The counter tells of new events only, so the alert clears by itself 15 minutes
+        # after the last one; what is left to sort out is in the table.
+        - alert: LedgerEventsRejected
+          expr: sum(increase(ledger_messages_malformed_total[15m])) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "The Ledger rejects events of captured payments"
+            description: >-
+              Their payments have no postings. The events and the reasons are in rejected_events of the ledger database,
+              rows with resolved_at IS NULL (docs/observability.md). The alert clears by itself, the rows stay.
+
         # Payments are taken but do not reach the Ledger: Kafka is down or the relay is stuck. Normally the oldest
         # message waits well under a second. The gauge comes over OTLP and has no staleness marker: after the relay's
         # pod dies, Prometheus keeps its last value for 5 minutes (docs/observability.md, lesson 7).

@@ -87,6 +87,13 @@ public sealed class KafkaFixture : IAsyncLifetime
         return [.. payments.Select(payment => payment.PaymentId)];
     }
 
+    /// <summary>Messages as they are, one after another to one partition; null for one without a value.</summary>
+    public async Task SendRawAsync(int partition, params string?[] values)
+    {
+        foreach (var value in values)
+            await producer.ProduceAsync(Partitions[partition], new Message<string, string> { Key = "42", Value = value! });
+    }
+
     /// <summary>How many messages of each partition the group has not committed.</summary>
     public async Task<long[]> UncommittedAsync(string group)
     {
