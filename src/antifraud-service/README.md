@@ -43,9 +43,9 @@ Errors have the body `{"error": "..."}`, like those of the bank emulator:
 At most N payments of one merchant per window, otherwise `deny` with the reason `velocity`.
 
 - **The limit.** An ordinary merchant gets `ANTIFRAUD_VELOCITY_LIMIT` per `ANTIFRAUD_VELOCITY_WINDOW_SECONDS`. A large one gets quota × window length: the rule does not cut a rate that the Payments.Api limiter lets through. A zero limit denies every payment of ordinary merchants, which is how canceling an authorization is tested. Large merchants are not affected: their limit is calculated from the quota.
-- **The window** is fixed and based on the payment's `createdAt`, not on the time of the check. Payments that waited for a repeated check while the antifraud service was down are counted in their own windows and do not pile up in the current one. At the boundary of two windows up to two limits can pass, which is acceptable for a first rule.
+- **The window** is fixed and based on the payment's `createdAt`, not on the time of the check. Payments that waited for a repeated check while the antifraud service was down are counted in their own windows and do not pile up in the current one. This works while the window's counter is alive: with the defaults, for any payment younger than 59 minutes (the counter's lifetime minus one window). An older payment may find no counter, and then the merchant gets up to one more limit for that window ([limitations](../../docs/limitations.md)). At the boundary of two windows up to two limits can pass, which is acceptable for a first rule.
 - **One payment is one increment of the counter.** In one step a Lua script marks the payment with its number in the window and increments the counter. A duplicate that did not find a stored decision gets the same number and adds nothing. So the decision on a payment does not depend on how many times it was checked.
-- **Keys:** `af:velocity:{merchantId}:{window number}` is the counter and `af:counted:{paymentId}` is the mark; both live for two windows. The decision is `af:decision:{paymentId}` and lives for `ANTIFRAUD_DECISION_TTL_SECONDS`.
+- **Keys:** `af:velocity:{merchantId}:{window number}` is the counter and `af:counted:{paymentId}` is the mark; both live for `ANTIFRAUD_VELOCITY_TTL_SECONDS`. The mark must not expire before the counter, otherwise a repeated check would count the payment twice. The decision is `af:decision:{paymentId}` and lives for `ANTIFRAUD_DECISION_TTL_SECONDS`.
 
 ## Settings
 
@@ -54,6 +54,7 @@ At most N payments of one merchant per window, otherwise `deny` with the reason 
 | `ANTIFRAUD_REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis for the counters and stored decisions |
 | `ANTIFRAUD_VELOCITY_LIMIT` | 100 | the maximum number of payments of one ordinary merchant per window |
 | `ANTIFRAUD_VELOCITY_WINDOW_SECONDS` | 60 | the length of the window in seconds |
+| `ANTIFRAUD_VELOCITY_TTL_SECONDS` | 3600 | how long the window counter and the payment marks are kept; at least two windows |
 | `ANTIFRAUD_DECISION_TTL_SECONDS` | 86400 | how long a decision is kept for repeated requests |
 | `ANTIFRAUD_MAX_IN_FLIGHT` | 8 | how many checks a process takes at a time; the next one gets a 503 at once. 0 means no limit. Without it an overloaded process takes everything, checks run past the Redis timeout, and the number of decisions drops to almost zero ([docs/load-testing.md](../../docs/load-testing.md), "Collapse beyond capacity") |
 | `ANTIFRAUD_REDIS_TIMEOUT_MS` | 20 | a Redis that did not answer within this time is considered unavailable: a 503 response. The timeout of one Payments.Api attempt is 50 ms locally and 150 ms in the k3d cluster |
