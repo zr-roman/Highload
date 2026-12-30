@@ -169,6 +169,24 @@ spec:
         - port: 4317
         - port: 4318
 ---
+# The reconciliation Job of the ledger (deploy/ledger-verify.yaml): PostgreSQL alone, where both databases are.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-ledger-verify
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ledger-verify
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: pg
+      ports:
+        - port: 5432
+---
 # History.Service: MongoDB.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

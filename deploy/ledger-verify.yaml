@@ -1,0 +1,81 @@
+# One-off Job: compares every captured payment of Payments.Api with its postings in the ledger, both ways, and fails
+# (exit 1) on a lost, a changed or a stray payment and on rejected events nobody has sorted out. Replace the image with
+# the currently deployed Ledger.Service image before creation. A label of its own, not ledger-service: with that one the
+# Service would send it requests for balances. Its NetworkPolicies are egress-ledger-verify and postgres.
+# Run it after a load, not during one: its snapshots keep VACUUM from the old versions of rows for as long as it reads.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: ledger-verify-
+  namespace: highload
+  labels:
+    app.kubernetes.io/name: ledger-verify
+spec:
+  # A finished Job, its Pod and its log are removed after a week (failed or not): read the result before that.
+  ttlSecondsAfterFinished: 604800
+  # One attempt: a failed verification is a result to read, not something to repeat six times.
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ledger-verify
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # A new pod may start before its network rules are ready. Wait for PostgreSQL before the one-shot verifier
+      # starts; do not retry the verifier itself, because a mismatch is a result that must be examined.
+      initContainers:
+        - name: wait-for-postgres
+          image: ghcr.io/cloudnative-pg/postgresql:18.4-system-trixie
+          command: ["sh", "-ec", "for i in $(seq 1 30); do pg_isready -h pg-rw -p 5432 -t 3 && exit 0; sleep 2; done; exit 1"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 26
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      containers:
+        - name: ledger-verify
+          image: ledger-service:dev
+          args: ["--verify"]
+          env:
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pg-app
+                  key: password
+            - name: ConnectionStrings__Payments
+              value: Host=pg-rw;Port=5432;Database=payments;Username=app;Password=$(PG_PASSWORD);Maximum Pool Size=2;Timeout=3;Command Timeout=30
+            - name: ConnectionStrings__Ledger
+              value: Host=pg-rw;Port=5432;Database=ledger;Username=app;Password=$(PG_PASSWORD);Maximum Pool Size=2;Timeout=3;Command Timeout=30
+            # A captured payment without postings waits this long for the consumer before it counts as lost.
+            - name: Ledger__VerifySettleSeconds
+              value: "30"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
