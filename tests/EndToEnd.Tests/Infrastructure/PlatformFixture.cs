@@ -5,6 +5,7 @@ using Contracts;
 using Ledger.Service.Ledger;
 using Npgsql;
 using Payments.Api.Telemetry;
+using Payments.Api.Tests.Infrastructure;
 using Testcontainers.Kafka;
 using Testcontainers.PostgreSql;
 using Testcontainers.Redis;
@@ -26,9 +27,9 @@ public sealed class PlatformFixture : IAsyncLifetime
         .Select(partition => new TopicPartition(Topics.PaymentsCaptured, partition))
         .ToArray();
 
-    // The same images as in docker-compose.yml.
+    // Kafka and Redis of the same versions as in docker-compose.yml; for Kafka, KafkaVersionTests checks it.
     private readonly PostgreSqlContainer postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
-    private readonly KafkaContainer kafka = new KafkaBuilder("apache/kafka:4.0.0").Build();
+    private readonly KafkaContainer kafka = new KafkaBuilder(ContainerImages.Kafka).Build();
     private readonly RedisContainer redis = new RedisBuilder("redis:7.4-alpine").Build();
 
     private ServiceFactory<PaymentsMetrics> paymentsApi = null!;

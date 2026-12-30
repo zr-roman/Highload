@@ -1,17 +1,17 @@
 ﻿using Confluent.Kafka;
 using Confluent.Kafka.Admin;
 using Contracts;
+using Payments.Api.Tests.Infrastructure;
 using Testcontainers.Kafka;
 
 namespace History.Service.Tests.Infrastructure;
 
 /// <summary>
-/// Kafka with the two topics the history reads, 8 partitions each, as Payments.Api creates them. The image of the
-/// end-to-end tests (PlatformFixture).
+/// Kafka with the two topics the history reads, 8 partitions each, as Payments.Api creates them.
 /// </summary>
 public sealed class KafkaFixture : IAsyncLifetime
 {
-    private readonly KafkaContainer container = new KafkaBuilder("apache/kafka:4.0.0").Build();
+    private readonly KafkaContainer container = new KafkaBuilder(ContainerImages.Kafka).Build();
 
     public string BootstrapServers => container.GetBootstrapAddress();
 

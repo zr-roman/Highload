@@ -53,6 +53,14 @@ class ChangeDetectionTests(unittest.TestCase):
         push_section = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
         self.assertIn('      - "deploy/smoke.ps1"', push_section.split("    paths:", 1)[1])
 
+    def test_files_with_a_kafka_version_run_backend_and_match_push_filter(self):
+        workflow = (ROOT / ".github/workflows/backend-ci.yml").read_text(encoding="utf-8")
+        push_section = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+        for path in ("docker-compose.yml", "deploy/k8s/kafka.yaml", "frontend/e2e/compose.yaml"):
+            with self.subTest(path=path):
+                self.assertTrue(detect.matches({path}, detect.BACKEND_PREFIXES, detect.BACKEND_FILES))
+                self.assertIn(f'      - "{path}"', push_section.split("    paths:", 1)[1])
+
 
 class ImageReleaseTests(unittest.TestCase):
     def test_sink_initial_release_plans_its_dockerfile_and_updates_tag(self):

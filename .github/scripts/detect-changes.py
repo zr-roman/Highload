@@ -21,6 +21,10 @@ BACKEND_FILES = {
     "payments-platform.slnx",
     "deploy/ci-release.py",
     "deploy/smoke.ps1",
+    # KafkaVersionTests compares the Kafka version in these files with the one of the tests.
+    "docker-compose.yml",
+    "deploy/k8s/kafka.yaml",
+    "frontend/e2e/compose.yaml",
 }
 FRONTEND_PREFIXES = ("frontend/",)
 FRONTEND_FILES = {

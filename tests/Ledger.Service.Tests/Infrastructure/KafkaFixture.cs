@@ -10,13 +10,13 @@ using static Ledger.Service.Tests.Infrastructure.LedgerData;
 
 namespace Ledger.Service.Tests.Infrastructure;
 
-/// <summary>Kafka with the topic the ledger reads, as the services create it. The image of the end-to-end tests.</summary>
+/// <summary>Kafka with the topic the ledger reads, as the services create it.</summary>
 public sealed class KafkaFixture : IAsyncLifetime
 {
     private static readonly List<TopicPartition> Partitions =
         [.. Enumerable.Range(0, Topics.PaymentsCapturedPartitions).Select(partition => new TopicPartition(Topics.PaymentsCaptured, partition))];
 
-    private readonly KafkaContainer container = new KafkaBuilder("apache/kafka:4.0.0").Build();
+    private readonly KafkaContainer container = new KafkaBuilder(ContainerImages.Kafka).Build();
 
     private IAdminClient admin = null!;
     private IProducer<string, string> producer = null!;
