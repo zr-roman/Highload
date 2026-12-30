@@ -6,7 +6,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("shows that the posting count check is unavailable on an older Ledger", async () => {
+it("shows that the newer checks are unavailable on an older Ledger", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn().mockResolvedValue(
@@ -21,7 +21,7 @@ it("shows that the posting count check is unavailable on an older Ledger", async
   );
   render(<LedgerDiagnostics />);
   fireEvent.click(screen.getByRole("button", { name: "Проверить журнал" }));
-  expect(await screen.findByText("Нет данных в текущей версии Ledger")).toBeVisible();
+  expect(await screen.findAllByText("Нет данных в текущей версии Ledger")).toHaveLength(3);
 });
 
 it("rejects an invalid posting count instead of displaying it", async () => {
@@ -55,6 +55,8 @@ it("only scans on request and distinguishes a failed request from inconsistent p
         unbalancedPayments: 3,
         totalBalance: -175,
         incorrectPostingCounts: 4,
+        wrongSignPayments: 5,
+        rejectedEvents: 6,
       }),
     );
   vi.stubGlobal("fetch", fetchLedger);
@@ -67,6 +69,8 @@ it("only scans on request and distinguishes a failed request from inconsistent p
   fireEvent.click(button);
   expect(await screen.findByText("Обнаружены расхождения")).toBeVisible();
   expect(screen.getByText("Платежи с количеством проводок не равным трём").nextElementSibling).toHaveTextContent("4");
+  expect(screen.getByText("Платежи с проводкой неверного знака").nextElementSibling).toHaveTextContent("5");
+  expect(screen.getByText("Отклонённые события, которые ещё не разобраны").nextElementSibling).toHaveTextContent("6");
   expect(screen.getByText(/-1,75/)).toBeVisible();
   expect(fetchLedger).toHaveBeenLastCalledWith(
     "/invariants",

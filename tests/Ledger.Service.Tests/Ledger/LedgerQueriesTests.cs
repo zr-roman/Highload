@@ -70,7 +70,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
     [Fact]
     public async Task Books_The_Writer_Makes_Hold_The_Invariants()
     {
-        Assert.Equal(new LedgerInvariants(0, 0, 0, 0, 0), await queries.CheckInvariantsAsync(Ct));
+        Assert.Equal(new LedgerInvariants(0, 0, 0, 0, 0, 0, 0), await queries.CheckInvariantsAsync(Ct));
 
         var repeated = Payment(1);
         await writer.WriteBatchAsync(0, [Payment(1), repeated, Payment(2)], Ct);
@@ -78,7 +78,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
         await writer.WriteBatchAsync(0, [repeated, Payment(2)], Ct);       // a redelivery, with a new payment after it
 
         var invariants = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 0, TotalBalance: 0, Payments: 7, IncorrectPostingCounts: 0), invariants);
+        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 0, TotalBalance: 0, Payments: 7, IncorrectPostingCounts: 0, WrongSignPayments: 0, RejectedEvents: 0), invariants);
         Assert.True(invariants.Ok);
     }
 
@@ -91,7 +91,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
         await db.ExecuteAsync("UPDATE accounts SET balance = balance * 2", Ct);
 
         var result = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(0, 0, 0, 1, 1), result);
+        Assert.Equal(new LedgerInvariants(0, 0, 0, 1, 1, 0, 0), result);
         Assert.False(result.Ok);
     }
 
@@ -104,7 +104,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
         await db.ExecuteAsync("UPDATE accounts SET balance = 0", Ct);
 
         var result = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(0, 0, 0, 1, 1), result);
+        Assert.Equal(new LedgerInvariants(0, 0, 0, 1, 1, 0, 0), result);
         Assert.False(result.Ok);
     }
 
@@ -132,8 +132,46 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
             Ct);
 
         var invariants = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 2, MismatchedAccounts: 0, TotalBalance: 0, Payments: 2, IncorrectPostingCounts: 2), invariants);
+        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 2, MismatchedAccounts: 0, TotalBalance: 0, Payments: 2, IncorrectPostingCounts: 2, WrongSignPayments: 0, RejectedEvents: 0), invariants);
         Assert.False(invariants.Ok);
+    }
+
+    [Theory]
+    [InlineData(1_000, 1_500)]      // the merchant pays for selling
+    [InlineData(1_000, -500)]       // the platform pays the merchant
+    [InlineData(-1_000, 0)]         // the payment runs backwards
+    [InlineData(0, 0)]              // nothing was paid
+    public async Task Posting_Of_The_Wrong_Sign_Is_Caught_By_The_Sign_Check_Alone(long amount, long fee)
+    {
+        // The consumer rejects such an event; here it goes past the consumer straight to the writer.
+        await writer.WriteBatchAsync(0, [Payment(42), Payment(42, amount, fee)], Ct);
+
+        var invariants = await queries.CheckInvariantsAsync(Ct);
+        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 0, TotalBalance: 0, Payments: 2, IncorrectPostingCounts: 0, WrongSignPayments: 1, RejectedEvents: 0), invariants);
+        Assert.False(invariants.Ok);
+    }
+
+    [Fact]
+    public async Task Payment_Without_A_Fee_Or_With_Nothing_But_The_Fee_Has_The_Right_Signs()
+    {
+        await writer.WriteBatchAsync(0, [Payment(42, 1_000, 0), Payment(42, 1_000, 1_000)], Ct);
+
+        Assert.True((await queries.CheckInvariantsAsync(Ct)).Ok);
+    }
+
+    [Fact]
+    public async Task Rejected_Events_Are_Counted_Until_They_Are_Sorted_Out_And_Do_Not_Spoil_The_Books()
+    {
+        await writer.WriteBatchAsync(0, [Payment(42)], Ct);
+        await writer.RejectAsync(
+            [.. Enumerable.Range(0, 2).Select(offset => new RejectedEvent(Topics.PaymentsCaptured, 0, offset, 0, "amount is missing", [1]))], Ct);
+
+        var invariants = await queries.CheckInvariantsAsync(Ct);
+        Assert.Equal(2, invariants.RejectedEvents);
+        Assert.True(invariants.Ok);
+
+        await db.ExecuteAsync("UPDATE rejected_events SET resolved_at = now() WHERE kafka_offset = 0", Ct);
+        Assert.Equal(1, (await queries.CheckInvariantsAsync(Ct)).RejectedEvents);
     }
 
     [Fact]
@@ -149,7 +187,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
             """, Ct);
 
         var invariants = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 2, TotalBalance: 0, Payments: 2, IncorrectPostingCounts: 0), invariants);
+        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 2, TotalBalance: 0, Payments: 2, IncorrectPostingCounts: 0, WrongSignPayments: 0, RejectedEvents: 0), invariants);
         Assert.False(invariants.Ok);
     }
 
@@ -164,7 +202,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
         await db.ExecuteAsync("DELETE FROM accounts WHERE id = 'fee:p0'", Ct);
 
         var invariants = await queries.CheckInvariantsAsync(Ct);
-        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 0, TotalBalance: -3_000, Payments: 2, IncorrectPostingCounts: 0), invariants);
+        Assert.Equal(new LedgerInvariants(UnbalancedPayments: 0, MismatchedAccounts: 0, TotalBalance: -3_000, Payments: 2, IncorrectPostingCounts: 0, WrongSignPayments: 0, RejectedEvents: 0), invariants);
         Assert.False(invariants.Ok);
     }
 

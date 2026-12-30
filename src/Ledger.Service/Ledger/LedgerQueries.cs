@@ -2,10 +2,21 @@ using Npgsql;
 
 namespace Ledger.Service.Ledger;
 
-public sealed record LedgerInvariants(long UnbalancedPayments, long MismatchedAccounts, long TotalBalance, long Payments, long IncorrectPostingCounts)
+/// <param name="WrongSignPayments">
+/// Payments with a posting of the wrong sign: clearing not below zero, the merchant or the fee below it. A fee above the
+/// amount does that, and the postings still sum to zero. Holds while there are no refunds: they reverse the signs.
+/// </param>
+/// <param name="RejectedEvents">Events the ledger refused to book and nobody has sorted out yet.</param>
+public sealed record LedgerInvariants(
+    long UnbalancedPayments, long MismatchedAccounts, long TotalBalance, long Payments, long IncorrectPostingCounts,
+    long WrongSignPayments, long RejectedEvents)
 {
-    /// <summary>Money neither appeared nor disappeared.</summary>
-    public bool Ok => UnbalancedPayments == 0 && MismatchedAccounts == 0 && TotalBalance == 0 && IncorrectPostingCounts == 0;
+    /// <summary>
+    /// Money neither appeared nor disappeared. RejectedEvents is not a part of it: this is about what is booked, and the
+    /// books are right without the events that were kept out of them.
+    /// </summary>
+    public bool Ok => UnbalancedPayments == 0 && MismatchedAccounts == 0 && TotalBalance == 0 && IncorrectPostingCounts == 0
+        && WrongSignPayments == 0;
 }
 
 public sealed class LedgerQueries(NpgsqlDataSource dataSource)
@@ -44,7 +55,8 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
 
         await using var command = new NpgsqlCommand("""
             WITH per_payment AS MATERIALIZED (
-                SELECT payment_id, count(*) AS posting_count, sum(amount) AS total
+                SELECT payment_id, count(*) AS posting_count, sum(amount) AS total,
+                       bool_or(CASE WHEN account_id LIKE 'clearing:%' THEN amount >= 0 ELSE amount < 0 END) AS wrong_sign
                 FROM postings GROUP BY payment_id
             )
             SELECT
@@ -58,7 +70,9 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
                 (SELECT count(*) FROM processed_payments),
                 (SELECT count(*) FROM processed_payments AS processed
                  LEFT JOIN per_payment AS payment ON payment.payment_id = processed.payment_id
-                 WHERE coalesce(payment.posting_count, 0) <> 3)
+                 WHERE coalesce(payment.posting_count, 0) <> 3),
+                (SELECT count(*) FROM per_payment WHERE wrong_sign),
+                (SELECT count(*) FROM rejected_events WHERE resolved_at IS NULL)
             """, connection, transaction);
 
         // The client has a limit of its own: Npgsql gives up after CommandTimeout, 30 s by default, whatever
@@ -69,6 +83,8 @@ public sealed class LedgerQueries(NpgsqlDataSource dataSource)
         await reader.ReadAsync(cancellationToken);
 
         // Nothing to commit: the transaction only scopes SET LOCAL and is rolled back when disposed.
-        return new LedgerInvariants(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4));
+        return new LedgerInvariants(
+            reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4),
+            reader.GetInt64(5), reader.GetInt64(6));
     }
 }

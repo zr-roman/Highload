@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { getLedgerInvariants, type LedgerInvariants } from "./api";
 
+const NO_DATA = "Нет данных в текущей версии Ledger";
+
 export default function LedgerDiagnostics() {
   const [result, setResult] = useState<LedgerInvariants | null>(null);
   const [loading, setLoading] = useState(false);
@@ -62,7 +64,15 @@ export default function LedgerDiagnostics() {
                 </div>
                 <div>
                   <dt>Платежи с количеством проводок не равным трём</dt>
-                  <dd>{result.incorrectPostingCounts ?? "Нет данных в текущей версии Ledger"}</dd>
+                  <dd>{result.incorrectPostingCounts ?? NO_DATA}</dd>
+                </div>
+                <div>
+                  <dt>Платежи с проводкой неверного знака</dt>
+                  <dd>{result.wrongSignPayments ?? NO_DATA}</dd>
+                </div>
+                <div>
+                  <dt>Отклонённые события, которые ещё не разобраны</dt>
+                  <dd>{result.rejectedEvents ?? NO_DATA}</dd>
                 </div>
                 <div>
                   <dt>Счета с расхождением баланса и проводок</dt>
