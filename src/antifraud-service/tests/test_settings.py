@@ -8,6 +8,7 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "ANTIFRAUD_REDIS_URL",
         "ANTIFRAUD_VELOCITY_LIMIT",
         "ANTIFRAUD_VELOCITY_WINDOW_SECONDS",
+        "ANTIFRAUD_VELOCITY_TTL_SECONDS",
         "ANTIFRAUD_DECISION_TTL_SECONDS",
         "ANTIFRAUD_REDIS_TIMEOUT_MS",
         "ANTIFRAUD_MAX_IN_FLIGHT",
@@ -19,6 +20,7 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert settings.velocity_limit == 100
     assert settings.velocity_window_seconds == 60
+    assert settings.velocity_ttl_seconds == 3600
     assert settings.redis_timeout_ms == 20
     assert settings.max_in_flight == 8
     assert settings.deny_merchants == (0, 0)
@@ -41,6 +43,7 @@ def test_zero_limit_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         ("ANTIFRAUD_VELOCITY_LIMIT", "-1"),
         ("ANTIFRAUD_VELOCITY_WINDOW_SECONDS", "0"),
+        ("ANTIFRAUD_VELOCITY_TTL_SECONDS", "119"),  # less than two windows of 60 seconds
         ("ANTIFRAUD_DECISION_TTL_SECONDS", "0"),
         ("ANTIFRAUD_REDIS_TIMEOUT_MS", "0"),
         ("ANTIFRAUD_MAX_IN_FLIGHT", "-1"),

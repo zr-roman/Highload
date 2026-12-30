@@ -58,12 +58,12 @@ async def count_payment(request: CheckRequest, redis: Redis, settings: Settings)
     """Counts the payment in its merchant's window, once, and returns its number there: 1 for the first one."""
     window = window_of(request, settings.velocity_window_seconds)
 
-    # The counter outlives its window by one more window, so a payment checked a little late still finds it.
-    # The mark lives as long: once the decision is stored, a repeat gets it and never runs the script,
-    # so the mark only has to cover the duplicates that come before that.
-    ttl_seconds = 2 * settings.velocity_window_seconds
-
+    # The counter must outlive the wait of a payment for recovery: while the antifraud or the bank is down, that is
+    # minutes. Once the counter is gone, the payments of its window are counted from 1 again, up to one more limit.
+    # The mark lives as long, and is set no earlier: a payment counted before its decision could be stored must not be
+    # counted again while the counter is alive.
     script = redis.register_script(COUNT_PAYMENT)
     return await script(
-        keys=[mark_key(request.payment_id), counter_key(request.merchant_id, window)], args=[ttl_seconds]
+        keys=[mark_key(request.payment_id), counter_key(request.merchant_id, window)],
+        args=[settings.velocity_ttl_seconds],
     )

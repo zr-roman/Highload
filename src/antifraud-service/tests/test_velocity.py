@@ -169,4 +169,23 @@ async def test_counter_and_mark_expire(redis: FakeAsyncRedis, settings: Settings
     window = window_of(request, settings.velocity_window_seconds)
     for key in (counter_key(MERCHANT, window), mark_key(request.payment_id)):
         ttl = await redis.ttl(key)
-        assert 0 < ttl <= 2 * settings.velocity_window_seconds, key
+        assert settings.velocity_ttl_seconds - 60 < ttl <= settings.velocity_ttl_seconds, key
+
+
+async def test_payment_checked_long_after_its_window_still_finds_the_counter(
+    redis: FakeAsyncRedis, settings: Settings
+) -> None:
+    # Recovery brings a payment that waited while the antifraud was down. The window is a second long, so that a real
+    # pause of more than two windows, for which the counter used to live, stays short.
+    short_window = dataclasses.replace(settings, velocity_limit=1, velocity_window_seconds=1)
+    counted_before = payment()
+    await count_payment(counted_before, redis, short_window)
+
+    await asyncio.sleep(2.2)
+
+    late = await check_payment(payment(), redis, short_window)
+    # Counted before the pause, but its decision was never stored: it keeps its place and is not counted again.
+    repeated = await check_payment(counted_before, redis, short_window)
+
+    assert late.decision is Decision.DENY
+    assert repeated.decision is Decision.ALLOW
