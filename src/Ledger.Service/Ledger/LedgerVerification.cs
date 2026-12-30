@@ -14,7 +14,9 @@ namespace Ledger.Service.Ledger;
 /// <param name="CaughtUpWhileWaiting">Payments without postings at first that the consumer booked during the settle time.</param>
 /// <param name="Missing">Captured payments without postings, still after the settle time, and with no event to explain it.</param>
 /// <param name="Rejected">Captured payments without postings whose event waits in rejected_events for a person.</param>
-/// <param name="ResolvedWithoutPostings">The same, but the event is marked as resolved: a person has decided. Not an error.</param>
+/// <param name="ResolvedWithoutPostings">The same, but the event is marked as resolved. An error all the same: the
+/// mark is set after the correct event is booked (docs/observability.md), so here that step was skipped or has failed, and
+/// nothing else reports it any more.</param>
 /// <param name="Mismatched">Payments whose postings differ from the row, or are not one of each kind.</param>
 /// <param name="Orphans">Payments with postings that Payments.Api has not captured.</param>
 /// <param name="UnresolvedEvents">
@@ -41,9 +43,10 @@ public sealed record LedgerVerificationReport(
 {
     /// <summary>
     /// Unlike /invariants, this counts the unresolved events: the invariants are about what is booked, this is about
-    /// whether everything captured is booked.
+    /// whether everything captured is booked. Every captured payment is in exactly one of the counts from Matched to
+    /// Mismatched, so comparing two totals covers all the ways not to match, also one added later.
     /// </summary>
-    public bool Ok => Missing == 0 && Rejected == 0 && Mismatched == 0 && Orphans == 0 && UnresolvedEvents == 0;
+    public bool Ok => Captured == Matched && Orphans == 0 && UnresolvedEvents == 0;
 }
 
 /// <summary>

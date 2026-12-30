@@ -39,7 +39,7 @@ if (args is ["--verify"])
     Console.WriteLine($"Ledger verification: caught up while waiting: {report.CaughtUpWhileWaiting}.");
     Console.WriteLine($"Ledger verification: missing: {report.Missing}. {string.Join(", ", report.MissingSample)}");
     Console.WriteLine($"Ledger verification: not booked, the event is rejected: {report.Rejected}. {string.Join(", ", report.RejectedSample)}");
-    Console.WriteLine($"Ledger verification: not booked, the event is resolved, not an error: {report.ResolvedWithoutPostings}. {string.Join(", ", report.ResolvedSample)}");
+    Console.WriteLine($"Ledger verification: not booked, the event is resolved: {report.ResolvedWithoutPostings}. {string.Join(", ", report.ResolvedSample)}");
     Console.WriteLine($"Ledger verification: mismatched: {report.Mismatched}. {string.Join("; ", report.MismatchedSample)}");
     Console.WriteLine($"Ledger verification: orphans: {report.Orphans}. {string.Join(", ", report.OrphanSample)}");
     Console.WriteLine($"Ledger verification: rejected events not sorted out: {report.UnresolvedEvents}, {report.UnreadableEvents} of them without a payment id.");

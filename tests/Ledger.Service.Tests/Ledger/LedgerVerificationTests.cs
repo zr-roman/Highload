@@ -192,7 +192,7 @@ public sealed class LedgerVerificationTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Rejected_Events_Fail_The_Verification_Until_They_Are_Sorted_Out()
+    public async Task Rejected_Events_Fail_The_Verification_Until_Their_Payments_Are_Booked()
     {
         var (rejected, lost) = (Payment(1), Payment(2));
         await CaptureAsync(rejected, lost);
@@ -212,15 +212,21 @@ public sealed class LedgerVerificationTests(PostgresFixture db) : IAsyncLifetime
         Assert.Equal([rejected.PaymentId.ToString()], report.RejectedSample);
         Assert.Equal((5, 4), (report.UnresolvedEvents, report.UnreadableEvents));
 
-        // Sorted out by hand and the lost payment booked: the payment of the event stays without postings, and that is
-        // reported but is no longer an error.
+        // Marked as sorted out and the lost payment booked, but the payment of the event has no postings still: the mark
+        // does not bring the money into the ledger.
         await db.ExecuteAsync("UPDATE rejected_events SET resolved_at = now()", Ct);
         await writer.WriteBatchAsync(0, [lost], Ct);
         report = await VerifyAsync();
 
-        Assert.True(report.Ok);
-        Assert.Equal((0, 1), (report.Rejected, report.ResolvedWithoutPostings));
+        Assert.False(report.Ok);
+        Assert.Equal((0, 0, 1, 0), (report.Missing, report.Rejected, report.ResolvedWithoutPostings, report.UnresolvedEvents));
         Assert.Equal([rejected.PaymentId.ToString()], report.ResolvedSample);
+
+        await writer.WriteBatchAsync(0, [rejected], Ct);
+        report = await VerifyAsync();
+
+        Assert.True(report.Ok);
+        Assert.Equal((2, 0), (report.Matched, report.ResolvedWithoutPostings));
     }
 
     [Fact]
