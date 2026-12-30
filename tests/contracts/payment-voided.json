@@ -1,0 +1,1 @@
+{"paymentId" : "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c44", "merchantId" : 42, "amount" : 150000, "currency" : "RUB", "status" : "voided", "createdAt" : "2026-12-30T10:15:29.987654+00:00", "finalizedAt" : "2026-12-30T10:15:32.123456+00:00"}

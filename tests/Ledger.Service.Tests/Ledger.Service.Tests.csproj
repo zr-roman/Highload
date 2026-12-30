@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\contracts\*.json" LinkBase="contracts" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
@@ -27,7 +28,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The same waiting helper as in the service tests. -->
+    <!-- The same helpers as in the service tests. -->
+    <Compile Include="..\Payments.Api.Tests\Infrastructure\ContractFile.cs" Link="Infrastructure\ContractFile.cs" />
     <Compile Include="..\Payments.Api.Tests\Infrastructure\Eventually.cs" Link="Infrastructure\Eventually.cs" />
     <Compile Include="..\Payments.Api.Tests\Infrastructure\RecordedSpans.cs" Link="Infrastructure\RecordedSpans.cs" />
   </ItemGroup>

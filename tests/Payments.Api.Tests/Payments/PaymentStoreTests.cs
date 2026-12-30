@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Contracts;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -216,6 +217,39 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
                 ids.Add(await db.InsertPaymentAsync(Age, status, Ct));
             return ids;
         }
+    }
+
+    [Theory]
+    [InlineData("captured", Topics.PaymentsCaptured, "capturedAt")]
+    [InlineData("declined", Topics.PaymentsFinalized, "finalizedAt")]
+    [InlineData("voided", Topics.PaymentsFinalized, "finalizedAt")]
+    public async Task Event_Built_By_Sql_Is_The_Reference_One_The_Consumers_Read(string status, string topic, string finalTime)
+    {
+        var id = await db.InsertPaymentAsync(Age, status == "captured" ? "authorized" : "created", Ct);
+        switch (status)
+        {
+            case "captured": Assert.NotNull(await store.MarkCapturedAsync(id, 3_000, "42", Ct)); break;
+            case "declined": Assert.True(await store.MarkDeclinedAsync(id, "42", Ct)); break;
+            default: Assert.True(await store.MarkVoidedAsync(id, "42", Ct)); break;
+        }
+
+        var reference = JsonNode.Parse(ContractFile.Read($"payment-{status}.json"))!.AsObject();
+        var (_, payload) = Assert.Single(await db.OutboxAsync(topic, Ct));
+        var written = JsonNode.Parse(payload)!.AsObject();
+
+        // The id and the times differ from run to run: their form is compared, everything else by value.
+        Assert.Equal(id.ToString(), (string?)written["paymentId"]);
+        written["paymentId"] = (string?)reference["paymentId"];
+        foreach (var name in new[] { "createdAt", finalTime })
+        {
+            const string time = @"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?[+-]\d\d:\d\d$";
+            Assert.Matches(time, (string?)reference[name]);
+            Assert.Matches(time, (string?)written[name]);
+            written[name] = (string?)reference[name];
+        }
+
+        // No field missing, renamed, added or of another type; the order does not matter. A new field goes to the file too.
+        Assert.True(JsonNode.DeepEquals(reference, written), $"The reference is {reference.ToJsonString()}, the event is {payload}");
     }
 
     // The one PaymentFinalized of the payment, read back with the serializer its consumers use, says what the row says.
