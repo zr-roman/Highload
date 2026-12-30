@@ -205,7 +205,7 @@ If the reconciliation finds a difference, the Job fails and `wait` runs until it
 | `missing` | The payment is captured and has no postings, for no known reason | yes |
 | `not booked, the event is rejected` | No postings; the event waits in `rejected_events` for a person | yes |
 | `not booked, the event is resolved` | No postings, but the event is marked as resolved | no |
-| `mismatched` | The postings differ from the payment; the fields are named, `postings` means there is not one of each kind | yes |
+| `mismatched` | The postings differ from the payment; the fields are named. `postings`: there is not one of each kind; `merchantAccount`, `clearingAccount`, `feeAccount`: an account with a wrong name; `partition`: the accounts belong to different partitions | yes |
 | `orphans` | There are postings, but the payment is not `captured` in Payments.Api | yes |
 | `rejected events not sorted out` | All unresolved events, including those whose payment id cannot be read | yes |
 
@@ -213,7 +213,7 @@ For a lost payment, publish its event to `payments.captured` again: a repeat is 
 
 Ledger.Service creates the `rejected_events` table when it starts. If the new version has not run on this database yet, the reconciliation says so and works without the table: a payment without postings then counts as `missing`.
 
-Run it after a load, not during one: while it reads, PostgreSQL cannot remove the old versions of rows. On 2 million payments (6 million postings) it took 4.8–5.2 s and 285 MB of temporary files on the database's disk (30 Dec 2026, PostgreSQL 16 in a cloud container, 6 runs, the postings stored in the order of the payments). It has not been measured on the laptop.
+Run it after a load, not during one: while it reads, PostgreSQL cannot remove the old versions of rows. On 2 million payments (6 million postings) it took 4.8–5.2 s and 285 MB of temporary files on the database's disk (30 Dec 2026, PostgreSQL 16 in a cloud container, 6 runs, the postings stored in the order of the payments). That was before the account names were compared: reading them made the Ledger query about 1 s longer on the same data (6.5–8.0 s against 5.3–6.6 s). It has not been measured on the laptop.
 
 ## Metrics and lag in the local cluster
 
