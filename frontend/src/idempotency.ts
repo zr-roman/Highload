@@ -4,6 +4,9 @@
  * One key per payment, not one in all: paying B while the outcome of A is unknown must not lose the key of A.
  * sessionStorage, not localStorage: one tab, gone with it, and two tabs do not share an attempt.
  * Storage can be missing or throw (private mode, blocked site data); then the keys live in memory only.
+ *
+ * The name and the format outlive a release: a tab opened before it still holds the old ones after F5. Changing either
+ * without moving the old data loses the keys, and a payment sent again may become a second one.
  */
 const STORAGE_KEY = "highload.pending-payments";
 

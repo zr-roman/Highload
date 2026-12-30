@@ -35,7 +35,8 @@ async function submitAndSettle(merchantId?: string, amount?: string) {
 const keysSent = () => vi.mocked(createPayment).mock.calls.map((call) => call[1]);
 
 describe("creating a payment", () => {
-  beforeEach(() => vi.clearAllMocks());
+  // Reset, not clear: an answer queued by a failed test must not reach the next one.
+  beforeEach(() => vi.resetAllMocks());
 
   it("names the amount field by its label alone and describes it with the hint", () => {
     render(<CreatePaymentPanel />);
@@ -127,6 +128,19 @@ describe("creating a payment", () => {
 
     await screen.findByTestId("payment-card");
     expect(keysSent()[1]).toBe(keysSent()[0]);
+  });
+
+  it("preserves an unresolved payment across a frontend upgrade", async () => {
+    // Written out, not through idempotency.ts: this is what a tab holds from the release before. If this test fails,
+    // the storage has changed, and the old data must be moved to the new format.
+    sessionStorage.setItem("highload.pending-payments", '{"42:125050:RUB":"key-of-the-old-release"}');
+    vi.mocked(createPayment).mockResolvedValueOnce(payment);
+    render(<CreatePaymentPanel />);
+    fill("42", "1250,50");
+    fireEvent.click(screen.getByRole("button", { name: "Повторить попытку" }));
+
+    await screen.findByTestId("payment-card");
+    expect(keysSent()).toEqual(["key-of-the-old-release"]);
   });
 
   it.each([429, 409, 404, 503])("keeps the key through timeout, %i and retry", async (status) => {
