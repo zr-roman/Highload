@@ -101,6 +101,63 @@ public sealed class HistoryVerificationTests(MongoFixture mongo)
     }
 
     [Fact]
+    public async Task No_Transaction_Stays_Open_While_The_Consumer_Is_Given_The_Settle_Time()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var postgres = await StartPostgresAsync(ct);
+        await using var db = NpgsqlDataSource.Create(postgres.GetConnectionString());
+        var store = await FilledStoreAsync(db, ct);
+
+        var first = (await store.Payments.Find(FilterDefinition<BsonDocument>.Empty).Limit(1).ToListAsync(ct))
+            .Select(PaymentDocument.FromBson).Single();
+        await store.Payments.DeleteOneAsync(IdFilter(first.PaymentId), ct);
+
+        var firstFind = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continueFind = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var findSeen = 0;
+        var settings = MongoClientSettings.FromConnectionString(mongo.ConnectionString);
+        settings.ClusterConfigurator = cluster => cluster.Subscribe<CommandStartedEvent>(eventData =>
+        {
+            if (eventData.CommandName == "find" && Interlocked.Exchange(ref findSeen, 1) == 0)
+            {
+                firstFind.TrySetResult();
+                continueFind.Task.GetAwaiter().GetResult();
+            }
+        });
+        using var verifierClient = new MongoClient(settings);
+        var verifierStore = new HistoryStore(verifierClient, Options.Create(new HistoryOptions
+        {
+            Database = store.Payments.Database.DatabaseNamespace.DatabaseName,
+        }));
+
+        // Far longer than the test: the verification is still waiting when the transactions are counted.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var verification = Task.Run(() => new HistoryVerification(db, verifierStore).RunAsync(TimeSpan.FromMinutes(10), stop.Token), ct);
+
+        try
+        {
+            // The snapshot is open during the passes, so the count below does see it.
+            await firstFind.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            Assert.Equal(1, await OpenTransactionsAsync(db, ct));
+            continueFind.TrySetResult();
+
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(30));
+            while (await OpenTransactionsAsync(db, limit.Token) > 0)
+                await Task.Delay(TimeSpan.FromMilliseconds(50), limit.Token);
+
+            Assert.False(verification.IsCompleted);
+        }
+        finally
+        {
+            continueFind.TrySetResult();
+            await stop.CancelAsync();
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => verification);
+    }
+
+    [Fact]
     public async Task Payment_Finalised_After_Snapshot_Is_Not_Reported_As_An_Orphan()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -170,6 +227,17 @@ public sealed class HistoryVerificationTests(MongoFixture mongo)
 
     private static FilterDefinition<BsonDocument> IdFilter(Guid id) =>
         Builders<BsonDocument>.Filter.Eq("_id", new BsonBinaryData(id, GuidRepresentation.Standard));
+
+    /// <summary>Transactions of the other sessions of this database.</summary>
+    private static async Task<long> OpenTransactionsAsync(NpgsqlDataSource db, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand("""
+            SELECT count(*) FROM pg_stat_activity
+            WHERE datname = current_database() AND backend_type = 'client backend'
+              AND pid <> pg_backend_pid() AND xact_start IS NOT NULL
+            """);
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
 
     private static async Task<PostgreSqlContainer> StartPostgresAsync(CancellationToken ct)
     {

@@ -7,7 +7,9 @@ namespace History.Service.History;
 
 /// <summary>What <see cref="HistoryVerification"/> found. Lists hold a sample of the ids; the counts are complete.</summary>
 /// <param name="PostgresFinal">Final payments in the PostgreSQL snapshot.</param>
-/// <param name="MongoDocuments">Documents of the history that the second pass walked.</param>
+/// <param name="MongoDocuments">
+/// Documents of the history that the second pass walked, before the settle time: one written during it may not be counted.
+/// </param>
 /// <param name="Matched">Payments whose document says the same as the row, field by field.</param>
 /// <param name="Missing">Rows with no document, still after the settle time: the history lost them.</param>
 /// <param name="Mismatched">Rows whose document differs: a field that should never differ.</param>
@@ -37,12 +39,14 @@ public sealed record VerificationReport(
 /// </summary>
 /// <remarks>
 /// <para>
-/// One REPEATABLE READ snapshot for the whole run, as in <see cref="HistoryBackfill"/>: a payment that becomes final
-/// during the run is not in it, so it can neither be «missing» nor change the count.
+/// One REPEATABLE READ snapshot for both passes, as in <see cref="HistoryBackfill"/>: a payment that becomes final
+/// during the run is not in it, so it can neither be «missing» nor change the count. While it is open, VACUUM cannot
+/// reclaim the old versions of rows, so it is closed before the settle time.
 /// </para>
 /// <para>
-/// A row without a document is not yet an error: its event may still be in Kafka. The first pass collects such rows
-/// and, after <c>settle</c>, looks for them again; only those still absent are reported. A document without a row in
+/// A row without a document is not yet an error: its event may still be in Kafka. The first pass collects the
+/// ids of such rows, and after both passes and <c>settle</c> they are looked up again; only those still absent are
+/// reported. Their rows are read anew, without the snapshot: a final payment never changes. A document without a row in
 /// the snapshot is looked up once more outside it: a payment that is final now was just finalised after the snapshot
 /// (not an error), one that is not final at all is an orphan.
 /// </para>
@@ -62,7 +66,7 @@ public sealed class HistoryVerification(NpgsqlDataSource postgres, HistoryStore 
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
 
         long postgresFinal = 0, matched = 0, mismatched = 0;
-        var absent = new Dictionary<Guid, PaymentDocument>();
+        var absent = new List<Guid>();   // ids alone: with the history lost, this is every final payment
         var mismatchedSample = new List<string>();
         Guid? after = null;
 
@@ -82,7 +86,7 @@ public sealed class HistoryVerification(NpgsqlDataSource postgres, HistoryStore 
             {
                 if (!documents.TryGetValue(row.PaymentId, out var document))
                 {
-                    absent[row.PaymentId] = row;
+                    absent.Add(row.PaymentId);
                     continue;
                 }
 
@@ -99,47 +103,6 @@ public sealed class HistoryVerification(NpgsqlDataSource postgres, HistoryStore 
             }
 
             Console.WriteLine($"History verification, rows: {postgresFinal} checked, {absent.Count} without a document, {mismatched} differ.");
-        }
-
-        // Rows without a document: give the consumer the settle time, then look again.
-        long caughtUp = 0;
-        var missingSample = new List<string>();
-
-        if (absent.Count > 0 && settle > TimeSpan.Zero)
-        {
-            Console.WriteLine($"History verification: {absent.Count} rows have no document yet, waiting {settle.TotalSeconds:0} s for the consumer.");
-            await Task.Delay(settle, cancellationToken);
-        }
-
-        long missing = 0;
-
-        foreach (var chunk in absent.Keys.Chunk(BatchSize))
-        {
-            var documents = await FindDocumentsAsync(chunk, cancellationToken);
-
-            foreach (var id in chunk)
-            {
-                if (!documents.TryGetValue(id, out var document))
-                {
-                    missing++;
-                    if (missingSample.Count < SampleSize)
-                        missingSample.Add(id.ToString());
-
-                    continue;
-                }
-
-                var differences = Differences(absent[id], document);
-                if (differences.Count == 0)
-                {
-                    caughtUp++;
-                    matched++;
-                    continue;
-                }
-
-                mismatched++;
-                if (mismatchedSample.Count < SampleSize)
-                    mismatchedSample.Add($"{id}: {string.Join(", ", differences)}");
-            }
         }
 
         // Pass 2: every document must have its row. The same snapshot, so «no row» means «not final when it began».
@@ -191,6 +154,48 @@ public sealed class HistoryVerification(NpgsqlDataSource postgres, HistoryStore 
         }
 
         await transaction.CommitAsync(cancellationToken);
+
+        // Rows without a document: give the consumer the settle time, then look again. The snapshot is closed by now.
+        long caughtUp = 0;
+        long missing = 0;
+        var missingSample = new List<string>();
+
+        if (absent.Count > 0 && settle > TimeSpan.Zero)
+        {
+            Console.WriteLine($"History verification: {absent.Count} rows have no document yet, waiting {settle.TotalSeconds:0} s for the consumer.");
+            await Task.Delay(settle, cancellationToken);
+        }
+
+        foreach (var chunk in absent.Chunk(BatchSize))
+        {
+            var documents = await FindDocumentsAsync(chunk, cancellationToken);
+            var rows = await FinalRowsAsync([.. documents.Keys], cancellationToken);
+
+            foreach (var id in chunk)
+            {
+                if (!documents.TryGetValue(id, out var document))
+                {
+                    missing++;
+                    if (missingSample.Count < SampleSize)
+                        missingSample.Add(id.ToString());
+
+                    continue;
+                }
+
+                // Payments.Api never takes a final status back: without the row, somebody has changed the table by hand.
+                var differences = rows.TryGetValue(id, out var row) ? Differences(row, document) : ["not final any more"];
+                if (differences.Count == 0)
+                {
+                    caughtUp++;
+                    matched++;
+                    continue;
+                }
+
+                mismatched++;
+                if (mismatchedSample.Count < SampleSize)
+                    mismatchedSample.Add($"{id}: {string.Join(", ", differences)}");
+            }
+        }
 
         return new VerificationReport(postgresFinal, mongoDocuments, matched, missing, mismatched, orphans, caughtUp, newer,
             missingSample, mismatchedSample, orphanSample);
@@ -244,15 +249,42 @@ public sealed class HistoryVerification(NpgsqlDataSource postgres, HistoryStore 
 
         while (await reader.ReadAsync(cancellationToken))
         {
-            batch.Add(new PaymentDocument(
-                reader.GetGuid(0), reader.GetInt64(1), reader.GetInt64(2),
-                reader.IsDBNull(3) ? null : reader.GetInt64(3),
-                reader.GetString(4), reader.GetString(5),
-                reader.GetFieldValue<DateTimeOffset>(6), reader.GetFieldValue<DateTimeOffset>(7)));
+            batch.Add(ReadRow(reader));
         }
 
         return batch;
     }
+
+    /// <summary>Those of the payments that are final now, outside the snapshot.</summary>
+    private async Task<Dictionary<Guid, PaymentDocument>> FinalRowsAsync(Guid[] ids, CancellationToken cancellationToken)
+    {
+        var rows = new Dictionary<Guid, PaymentDocument>(ids.Length);
+        if (ids.Length == 0)
+            return rows;
+
+        await using var command = postgres.CreateCommand("""
+            SELECT id, merchant_id, amount, fee, currency, status, created_at, updated_at
+            FROM payments
+            WHERE id = ANY($1) AND status IN ('captured', 'declined', 'voided')
+            """);
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = ids });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = ReadRow(reader);
+            rows.Add(row.PaymentId, row);
+        }
+
+        return rows;
+    }
+
+    private static PaymentDocument ReadRow(NpgsqlDataReader reader) => new(
+        reader.GetGuid(0), reader.GetInt64(1), reader.GetInt64(2),
+        reader.IsDBNull(3) ? null : reader.GetInt64(3),
+        reader.GetString(4), reader.GetString(5),
+        reader.GetFieldValue<DateTimeOffset>(6), reader.GetFieldValue<DateTimeOffset>(7));
 
     /// <summary>Which of the ids are final payments: in the snapshot of the transaction, or, with none, as of now.</summary>
     private async Task<HashSet<Guid>> FinalIdsAsync(
