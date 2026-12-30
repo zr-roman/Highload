@@ -37,9 +37,13 @@ public sealed class PaymentCompletion(
         return statusChanged;
     }
 
-    // «Отменено»: the bank released the hold. The metric of voids is the saga's, by reason (PaymentsMetrics.Voided).
+    // «Отменено»: the bank says it holds nothing. The metric of voids is the saga's, by reason (PaymentsMetrics.Voided).
     public async Task<bool> RecordVoidedAsync(Payment payment, CancellationToken cancellationToken) =>
         await store.MarkVoidedAsync(payment.Id, Key(payment), cancellationToken);
+
+    // A deny of the antifraud: 'voided' before the void is sent, with the void owed to the bank (PaymentStore).
+    public async Task<bool> DenyAsync(Payment payment, CancellationToken cancellationToken) =>
+        await store.MarkDeniedAsync(payment.Id, Key(payment), cancellationToken);
 
     // Timeout reversal: 'voided' before the bank has confirmed anything, with the void owed to it (PaymentStore).
     public async Task<bool> ReverseAsync(Payment payment, CancellationToken cancellationToken) =>

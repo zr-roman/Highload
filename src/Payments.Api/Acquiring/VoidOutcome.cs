@@ -9,14 +9,14 @@ public enum VoidOutcome
     /// <summary>
     /// The bank has no decision for the payment and has not recorded the void (404). The emulator records the void of
     /// an unknown payment and answers <see cref="Voided"/>, so this is a broken contract: another bank, an old emulator.
-    /// After a deny of the antifraud nothing is held, and the saga records 'voided' with a warning, as for 409: the
-    /// authorization has been answered, none is on its way. A reversal keeps its debt: there one may still come.
+    /// The payment keeps its debt of a void: after a reversal the authorization may still come, and after a deny a bank
+    /// that has approved the payment and does not know it is no proof that nothing is held.
     /// </summary>
     NotFound,
 
     /// <summary>
     /// The bank declined the payment (409): there is no authorization to void. Final: no later authorization of the same
-    /// payment id is approved, and a reversal relies on it.
+    /// payment id is approved, and the debt of a void is paid.
     /// </summary>
     Conflict,
 

@@ -46,9 +46,8 @@ public static class DenyPhase
         checks.Add(new Check("антифрод отказывал, и сага отменяла авторизации", counts.Deny > 0 && voided > 0,
             $"отказов {Phase.N(counts.Deny)}, платежей фазы в `voided` — {voided}" +
             (counts.Deny > 0 ? "" : $": правило частоты не сработало — у продавца {HotMerchant} меньше 100 платежей в минуту?")));
-        checks.Add(new Check("каждый отказ закончился отменой авторизации", Phase.Same(counts.Deny, counts.VoidsOfDenies),
-            $"отказов {Phase.N(counts.Deny)}, отмен после отказа {Phase.N(counts.VoidsOfDenies)}: void {Phase.N(counts.VoidedOnDeny)}, " +
-            $"void ответил 404 — {Phase.N(counts.VoidNotFound)}, 409 — {Phase.N(counts.VoidConflict)}"));
+        checks.Add(new Check("каждый отказ закончился отменой авторизации", Phase.Same(counts.Deny, counts.VoidedOnDeny),
+            $"отказов {Phase.N(counts.Deny)}, отмен после отказа {Phase.N(counts.VoidedOnDeny)}"));
         checks.Add(Phase.Settled(statuses, settled, limit));
         checks.Add(new Check("антифрод отвечал: без решения меньше 5 % проверок в запросе",
             counts.ChecksInRequest > 0 && counts.UnknownInRequest / counts.ChecksInRequest < 0.05,

@@ -80,7 +80,7 @@ public sealed class PaymentsMetrics
             description: "Payments captured without a decision of the antifraud, below Antifraud:FailOpenBelowAmount; request path only");
 
         _voided = meter.CreateCounter<long>("payments.voided",
-            description: "Payments voided; tags reason (antifraud_deny, void_not_found, void_conflict, bank_voided, timeout_reversal) and path");
+            description: "Payments voided; tags reason (antifraud_deny, bank_voided, timeout_reversal) and path");
 
         _leftInProgress = meter.CreateCounter<long>("payments.left_in_progress",
             description: "Sagas that stopped short of a final status; tags waits_for (bank, antifraud) and path. " +
@@ -230,8 +230,6 @@ public sealed class PaymentsMetrics
     private static string Name(VoidReason reason) => reason switch
     {
         VoidReason.AntifraudDeny => "antifraud_deny",
-        VoidReason.VoidNotFound => "void_not_found",
-        VoidReason.VoidConflict => "void_conflict",
         VoidReason.BankVoided => "bank_voided",
         VoidReason.TimeoutReversal => "timeout_reversal",
         _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, null),

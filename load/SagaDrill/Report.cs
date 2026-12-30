@@ -67,7 +67,7 @@ public static class Report
         text.Append("| | |\n|---|---|\n");
         text.Append(CultureInfo.InvariantCulture, $"| Платежи фазы в базе | {string.Join(", ", deny.Statuses.OrderByDescending(s => s.Value).Select(s => $"`{s.Key}` — {N(s.Value)}"))} |\n");
         text.Append(CultureInfo.InvariantCulture, $"| Решения антифрода | разрешил {N(c.Allow)}, отказал {N(c.Deny)}, нет решения {N(c.Unknown)} |\n");
-        text.Append(CultureInfo.InvariantCulture, $"| Отмены | после отказа: void {N(c.VoidedOnDeny)}, void ответил 404 — {N(c.VoidNotFound)}, 409 — {N(c.VoidConflict)}; " +
+        text.Append(CultureInfo.InvariantCulture, $"| Отмены | после отказа антифрода — {N(c.VoidedOnDeny)}; " +
             $"банк уже отменил — {N(c.BankVoided)} |\n");
         text.Append(CultureInfo.InvariantCulture, $"| Без проверки (fail open) | {N(c.FailOpen)} |\n");
         text.Append(CultureInfo.InvariantCulture, $"| Отменённые по продавцам | {(deny.VoidedByMerchant.Count == 0 ? "—" : string.Join(", ", deny.VoidedByMerchant.Select(m => $"{m.Merchant} — {N(m.Voided)}")))} |\n");
@@ -112,7 +112,7 @@ public static class Report
             $"в восстановлении {N(c.UnknownInRecovery)} |\n");
         text.Append(CultureInfo.InvariantCulture, $"| Без проверки (fail open) | {N(c.FailOpen)} |\n");
         text.Append(CultureInfo.InvariantCulture, $"| Ждали антифрод в `authorized` | {N(c.WaitedInRequest)} платежей; восстановление застало антифрод молчащим {N(c.WaitedInRecovery)} раз |\n");
-        text.Append(CultureInfo.InvariantCulture, $"| Отмены | после отказа: void {N(c.VoidedOnDeny)}, void ответил 404 — {N(c.VoidNotFound)}, 409 — {N(c.VoidConflict)}; " +
+        text.Append(CultureInfo.InvariantCulture, $"| Отмены | после отказа антифрода — {N(c.VoidedOnDeny)}; " +
             $"банк уже отменил — {N(c.BankVoided)} |\n");
         text.Append(CultureInfo.InvariantCulture, $"| Платежи от {OutagePhase.Roubles(outage.FailOpenBelow)}, созданные пока антифрод лежал (с +{OutagePhase.ShutDown.TotalSeconds:0} с: до того его поды ещё завершались) | " +
             $"{N(large.Made)}: проведены после его возвращения — {N(large.Captured - large.CapturedBeforeBack)}, отменены — {N(large.Voided)}, " +
@@ -157,7 +157,7 @@ public static class Report
             $"в восстановлении {N(c.UnknownInRecovery)} |\n");
         text.Append(CultureInfo.InvariantCulture, $"| Без проверки (fail open) | {N(c.FailOpen)} |\n");
         text.Append(CultureInfo.InvariantCulture, $"| Ждали антифрод в `authorized` | {N(c.WaitedInRequest)} платежей; восстановление застало антифрод молчащим {N(c.WaitedInRecovery)} раз |\n");
-        text.Append(CultureInfo.InvariantCulture, $"| Отмены | после отказа: void {N(c.VoidedOnDeny)}, void ответил 404 — {N(c.VoidNotFound)}, 409 — {N(c.VoidConflict)}; " +
+        text.Append(CultureInfo.InvariantCulture, $"| Отмены | после отказа антифрода — {N(c.VoidedOnDeny)}; " +
             $"банк уже отменил — {N(c.BankVoided)} |\n");
         text.Append(CultureInfo.InvariantCulture, $"| Платежи от {OutagePhase.Roubles(redis.FailOpenBelow)}, созданные без Redis | " +
             $"{N(large.Made)}: проведены после его возвращения — {N(large.Captured - large.CapturedBeforeBack)}, отменены — {N(large.Voided)}, " +

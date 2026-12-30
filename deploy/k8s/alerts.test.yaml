@@ -286,7 +286,6 @@ tests:
               description: >-
                 Neither captured nor voided. Usually the antifraud is down: the log of recovery says
                 "Antifraud unavailable, recovery paused".
-                "Bank unavailable" there: the bank does not answer the void.
                 kubectl -n highload get pods -l app.kubernetes.io/name=antifraud;
                 kubectl -n highload logs -l app.kubernetes.io/name=payments-api --prefix --tail=100
       - eval_time: 6m

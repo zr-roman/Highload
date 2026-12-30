@@ -50,7 +50,7 @@ END $$;
 
 -- The payments in progress, 'created' or 'authorized', for PaymentRecovery to find: a queue, like outbox. A row is
 -- written by the statement that writes the payment and deleted by the one that gives it a final status (captured,
--- declined, voided; a reversed payment leaves it later, see bank_void_owed below), so the search reads the payments in progress, not the whole history. An index on payments for the search would not do: a partial
+-- declined, voided; one whose void is owed leaves it later, see bank_void_owed below), so the search reads the payments in progress, not the whole history. An index on payments for the search would not do: a partial
 -- one, WHERE status = 'created', makes status an indexed column, and the status change stops being a HOT update.
 -- At 1500 payments a second that cost p99 400 -> 671 ms (docs/load-testing.md, «Индекс для поиска зависших»).
 --
@@ -86,7 +86,8 @@ BEGIN
     END IF;
 END $$;
 
--- The debt of a void to the bank: recovery reversed a payment the bank had no decision for (PaymentStore.MarkReversedAsync).
+-- The debt of a void to the bank: the antifraud denied the payment (PaymentStore.MarkDeniedAsync),
+-- or recovery reversed one the bank had no decision for (MarkReversedAsync).
 -- The payment is 'voided', final for everyone, and its row stays in the queue until the bank has confirmed the void: an
 -- authorization that reaches the bank late would otherwise leave a hold nobody releases. The default is a constant, so
 -- the ALTER rewrites nothing.

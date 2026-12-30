@@ -54,13 +54,10 @@ public sealed class Counters
 /// <param name="WaitedInRecovery">The same in recovery: a payment counts once for each pass that found the antifraud silent.</param>
 public sealed record SagaCounts(
     double Allow, double Deny, double Unknown, double ChecksInRequest, double UnknownInRequest, double FailOpen,
-    double VoidedOnDeny, double VoidNotFound, double VoidConflict, double BankVoided,
+    double VoidedOnDeny, double BankVoided,
     double WaitedInRequest, double WaitedInRecovery)
 {
-    /// <summary>Every void that answers a deny: the bank voided, or had nothing to void (404, 409).</summary>
-    public double VoidsOfDenies => VoidedOnDeny + VoidNotFound + VoidConflict;
-
-    public double Voided => VoidsOfDenies + BankVoided;
+    public double Voided => VoidedOnDeny + BankVoided;
 
     public double UnknownInRecovery => Unknown - UnknownInRequest;
 
@@ -72,8 +69,6 @@ public sealed record SagaCounts(
         UnknownInRequest: after.Since(before, "decisions", ("path", "request"), ("outcome", "unknown")),
         FailOpen: after.Since(before, "fail_open"),
         VoidedOnDeny: after.Since(before, "voided", ("reason", "antifraud_deny")),
-        VoidNotFound: after.Since(before, "voided", ("reason", "void_not_found")),
-        VoidConflict: after.Since(before, "voided", ("reason", "void_conflict")),
         BankVoided: after.Since(before, "voided", ("reason", "bank_voided")),
         WaitedInRequest: after.Since(before, "left", ("waits_for", "antifraud"), ("path", "request")),
         WaitedInRecovery: after.Since(before, "left", ("waits_for", "antifraud"), ("path", "recovery")));

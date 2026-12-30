@@ -139,8 +139,7 @@ spec:
               kubectl -n highload logs -l app.kubernetes.io/name=payments-api --prefix --tail=100
 
         # 'authorized': the bank holds the buyer's money, and the payment is neither captured nor voided. The
-        # antifraud gives no decision (a large payment does not fail open, and recovery never does), or the bank does
-        # not answer the void.
+        # antifraud gives no decision (a large payment does not fail open, and recovery never does).
         - alert: PaymentsStuckInAuthorized
           expr: max(payments_in_progress_oldest_age_seconds{status="authorized"}) > 300
           for: 30s
@@ -151,7 +150,6 @@ spec:
             description: >-
               Neither captured nor voided. Usually the antifraud is down: the log of recovery says
               "Antifraud unavailable, recovery paused".
-              "Bank unavailable" there: the bank does not answer the void.
               kubectl -n highload get pods -l app.kubernetes.io/name=antifraud;
               kubectl -n highload logs -l app.kubernetes.io/name=payments-api --prefix --tail=100
 

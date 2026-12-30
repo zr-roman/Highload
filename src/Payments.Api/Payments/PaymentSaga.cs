@@ -9,8 +9,9 @@ namespace Payments.Api.Payments;
 /// The orchestrator of a payment (stage 4): the bank authorizes, the antifraud checks, and the payment is captured, or
 /// its authorization is voided. The state of the saga is the payment's status: each step is written before the next one
 /// starts, so a process that dies anywhere leaves a status that says where to go on from. The bank and the antifraud
-/// know nothing of the saga, they answer calls, and both keep their answer by payment id: a step repeated after a
-/// failure gets the same answer and does no harm.
+/// know nothing of the saga, they answer calls, and both keep their answer by payment id, so a step repeated after a
+/// failure does no harm. The antifraud keeps its answer in Redis, which may lose it: a deny is therefore written here
+/// before the bank is told to void.
 /// </summary>
 /// <remarks>
 /// One saga for both paths: the request (<see cref="RunAsync"/>) and recovery (<see cref="ContinueAsync"/>). They
@@ -53,7 +54,7 @@ public sealed class PaymentSaga(
     /// Recovery: goes on from where the saga of a stuck payment stopped. From 'created' it asks the bank for its
     /// decision instead of authorizing again; from 'authorized' it goes straight to the antifraud, which answers a
     /// repeated check with its stored decision. No fail open: nobody waits for recovery, so a payment without a decision
-    /// of the antifraud waits for one. A payment already 'voided' is one recovery reversed and still owes the bank a void.
+    /// of the antifraud waits for one. A payment already 'voided' still owes the bank a void, after a deny or a reversal.
     /// </summary>
     public async Task<SagaResult> ContinueAsync(Payment payment, CancellationToken cancellationToken)
     {
@@ -71,7 +72,7 @@ public sealed class PaymentSaga(
                 return Counted(await CheckAsync(payment, SagaPath.Recovery, cancellationToken), SagaPath.Recovery);
 
             case PaymentStatus.Voided:
-                return await PayVoidDebtAsync(payment, cancellationToken);
+                return await PayVoidDebtAsync(payment, "voided before", cancellationToken);
 
             default:
                 throw new InvalidOperationException($"Payment {payment.Id} is {payment.Status}: the saga has nothing to continue");
@@ -144,7 +145,7 @@ public sealed class PaymentSaga(
                     PaymentSagaLog.Denied(logger,
                         authorized.Id, reasons);
                 }
-                return await VoidAsync(authorized, path, cancellationToken);
+                return await DenyAsync(authorized, path, cancellationToken);
 
             case AntifraudOutcome.Unknown when failOpen && authorized.Amount < threshold:
                 // Fail open: a small fraud costs less than a lost sale and a client kept waiting.
@@ -189,64 +190,47 @@ public sealed class PaymentSaga(
             return await MovedOnAsync(payment.Id, cancellationToken);
 
         metrics.Voided(VoidReason.TimeoutReversal, SagaPath.Recovery);
-        return await PayVoidDebtAsync(payment with { Status = PaymentStatus.Voided }, cancellationToken);
+        return await PayVoidDebtAsync(payment with { Status = PaymentStatus.Voided }, "the bank had no decision, reversed", cancellationToken);
     }
 
-    private async Task<SagaResult> PayVoidDebtAsync(Payment reversed, CancellationToken cancellationToken)
+    private async Task<SagaResult> PayVoidDebtAsync(Payment voided, string reason, CancellationToken cancellationToken)
     {
-        var outcome = await acquirer.VoidAsync(reversed, cancellationToken);
+        var outcome = await acquirer.VoidAsync(voided, cancellationToken);
 
         switch (outcome)
         {
             case VoidOutcome.Voided:
-                await store.SettleVoidAsync(reversed.Id, cancellationToken);
-                return new SagaResult(reversed, SagaStep.Done, "the bank had no decision, reversed");
+                await store.SettleVoidAsync(voided.Id, cancellationToken);
+                return new SagaResult(voided, SagaStep.Done, reason);
 
             case VoidOutcome.Conflict:
-                // The late authorization was declined. The debt is paid only because a decline is final at the bank: no
-                // later authorization of the same payment id can be approved (docs/decisions.md).
-                await store.SettleVoidAsync(reversed.Id, cancellationToken);
-                return new SagaResult(reversed, SagaStep.Done, "the bank had no decision, reversed; it declined the late authorization");
+                // Declined; after a reversal, that was the late authorization. The debt is paid only because a decline is
+                // final at the bank: no later authorization of the same payment id can be approved (docs/decisions.md).
+                await store.SettleVoidAsync(voided.Id, cancellationToken);
+                return new SagaResult(voided, SagaStep.Done, $"{reason}; the bank had declined it, there is nothing to void");
 
             case VoidOutcome.NotFound:
                 // Not an answer to rely on: a bank that does not remember the void would approve a late authorization.
-                return new SagaResult(reversed, SagaStep.OwesVoid, "the bank does not know the payment and has not recorded its void");
+                return new SagaResult(voided, SagaStep.OwesVoid, "the bank does not know the payment and has not recorded its void");
 
             case VoidOutcome.Unknown:
-                return new SagaResult(reversed, SagaStep.OwesVoid, "no answer from the bank to the void");
+                return new SagaResult(voided, SagaStep.OwesVoid, "no answer from the bank to the void");
 
             default:
-                throw new InvalidOperationException($"Unexpected void outcome {outcome} for payment {reversed.Id}");
+                throw new InvalidOperationException($"Unexpected void outcome {outcome} for payment {voided.Id}");
         }
     }
 
-    // The compensation of the authorization: the bank releases the hold on the buyer's money.
-    private async Task<SagaResult> VoidAsync(Payment authorized, SagaPath path, CancellationToken cancellationToken)
+    // The compensation of the authorization. As in a reversal, the decision is made in the row first, where of 'captured'
+    // and 'voided' one wins, and only the winner calls the bank: whatever the antifraud answers to a later check, and
+    // whoever else works on the payment, a payment whose void was sent is never captured.
+    private async Task<SagaResult> DenyAsync(Payment authorized, SagaPath path, CancellationToken cancellationToken)
     {
-        var outcome = await acquirer.VoidAsync(authorized, cancellationToken);
+        if (!await completion.DenyAsync(authorized, cancellationToken))
+            return await MovedOnAsync(authorized.Id, cancellationToken);
 
-        switch (outcome)
-        {
-            case VoidOutcome.Voided:
-                return await RecordVoidedAsync(authorized, "the antifraud denied it", VoidReason.AntifraudDeny, path, cancellationToken);
-
-            case VoidOutcome.NotFound or VoidOutcome.Conflict:
-                // The bank holds no money for the payment either way (it lost the decision, or declined the payment),
-                // and for the client the payment is refused after the bank, as by a void. A repeat would answer the same.
-                PaymentSagaLog.VoidResolved(logger,
-                    authorized.Id, outcome);
-                return await RecordVoidedAsync(authorized, $"the antifraud denied it, the void found {outcome}",
-                    outcome == VoidOutcome.NotFound ? VoidReason.VoidNotFound : VoidReason.VoidConflict, path, cancellationToken);
-
-            case VoidOutcome.Unknown:
-                // The void may or may not have happened. The payment stays in 'authorized': recovery gets the stored
-                // deny from the antifraud and voids again, which the bank takes as a repeat.
-                PaymentSagaLog.VoidUnknown(logger, authorized.Id);
-                return new SagaResult(authorized, SagaStep.WaitsForBank, "no answer from the bank to the void");
-
-            default:
-                throw new InvalidOperationException($"Unexpected void outcome {outcome} for payment {authorized.Id}");
-        }
+        metrics.Voided(VoidReason.AntifraudDeny, path);
+        return await PayVoidDebtAsync(authorized with { Status = PaymentStatus.Voided }, "the antifraud denied it", cancellationToken);
     }
 
     private async Task<SagaResult> RecordVoidedAsync(
@@ -278,17 +262,11 @@ public enum SagaPath
     Recovery,
 }
 
-/// <summary>Why a payment ended in 'voided': for the metric, which shows the void answers 404 and 409 apart.</summary>
+/// <summary>Why a payment ended in 'voided': for the metric.</summary>
 public enum VoidReason
 {
-    /// <summary>The compensation: the antifraud denied, and the bank voided the authorization.</summary>
+    /// <summary>The compensation: the antifraud denied. Counted with the decision, before the bank has confirmed the void.</summary>
     AntifraudDeny,
-
-    /// <summary>The antifraud denied, and the bank had no decision to void (404): it lost it.</summary>
-    VoidNotFound,
-
-    /// <summary>The antifraud denied, and the bank had declined the payment (409): nothing to void.</summary>
-    VoidConflict,
 
     /// <summary>The bank answered the authorization or the lookup with an authorization voided before.</summary>
     BankVoided,
@@ -306,7 +284,7 @@ public enum SagaStep
     /// <summary>Another saga had moved the payment on first; <see cref="SagaResult.Payment"/> is what it recorded.</summary>
     MovedOn,
 
-    /// <summary>The bank gave no answer, to the authorization or to the void: the payment waits in progress.</summary>
+    /// <summary>The bank gave no answer to the authorization or the lookup: the payment waits in 'created'.</summary>
     WaitsForBank,
 
     /// <summary>The antifraud gave no decision, and the payment did not fail open: it waits in 'authorized'.</summary>
@@ -333,12 +311,6 @@ internal static partial class PaymentSagaLog
 
     [LoggerMessage(EventId = 1036, Level = LogLevel.Information, Message = "Antifraud gave no decision on payment {PaymentId}: captured unchecked, the amount {Amount} is below {FailOpenBelowAmount}")]
     internal static partial void CapturedUnchecked(ILogger logger, Guid paymentId, long amount, long failOpenBelowAmount);
-
-    [LoggerMessage(EventId = 1037, Level = LogLevel.Warning, Message = "Void of payment {PaymentId}: the bank answered {VoidOutcome}, recorded as voided")]
-    internal static partial void VoidResolved(ILogger logger, Guid paymentId, VoidOutcome voidOutcome);
-
-    [LoggerMessage(EventId = 1038, Level = LogLevel.Warning, Message = "Void of payment {PaymentId}: no answer from the bank, left in 'authorized'")]
-    internal static partial void VoidUnknown(ILogger logger, Guid paymentId);
 
     [LoggerMessage(EventId = 1039, Level = LogLevel.Information, Message = "Payment {PaymentId} moved on without this saga: answering with what is recorded")]
     internal static partial void Superseded(ILogger logger, Guid paymentId);

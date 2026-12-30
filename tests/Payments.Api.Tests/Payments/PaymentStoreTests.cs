@@ -207,6 +207,41 @@ public sealed class PaymentStoreTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("authorized")]
+    [InlineData("created")]         // 'authorized' lost in a crash of Postgres
+    public async Task Denied_Payment_Owes_Its_Void_And_Can_No_Longer_Be_Captured(string status)
+    {
+        var id = await db.InsertPaymentAsync(Age, status, Ct);
+
+        Assert.True(await store.MarkDeniedAsync(id, "42", Ct));
+
+        Assert.False(await store.MarkAuthorizedAsync(id, Ct));
+        Assert.Null(await store.MarkCapturedAsync(id, 3_000, "42", Ct));
+        Assert.False(await store.MarkDeniedAsync(id, "42", Ct));
+        Assert.Equal("voided", await db.GetStatusAsync(id, Ct));
+        await AssertFinalizedEventAsync(id, "42", PaymentFinalStatus.Voided);
+        Assert.Equal(id, Assert.Single(await store.FindStaleInProgressAsync(TimeSpan.Zero, 10, Ct)).Id);
+
+        await store.SettleVoidAsync(id, Ct);
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+    }
+
+    [Theory]
+    [InlineData("captured")]        // its money is taken: no void may follow
+    [InlineData("declined")]
+    [InlineData("voided")]
+    public async Task Deny_Of_A_Final_Payment_Changes_Nothing(string status)
+    {
+        var id = await db.InsertPaymentAsync(Age, status, Ct);
+
+        Assert.False(await store.MarkDeniedAsync(id, "42", Ct));
+
+        Assert.Equal(status, await db.GetStatusAsync(id, Ct));
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+        Assert.Equal(0L, await db.CountOutboxAsync(Ct));
+    }
+
+    [Theory]
     [InlineData("authorized")]      // the request got there first: its hold must not be voided
     [InlineData("captured")]
     [InlineData("declined")]

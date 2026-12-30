@@ -1413,26 +1413,6 @@
           "range": true
         },
         {
-          "refId": "B",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(payments_voided_total{reason=\"void_not_found\"}[$__rate_interval]))",
-          "legendFormat": "void: 404, банк не знает платёж",
-          "range": true
-        },
-        {
-          "refId": "C",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(rate(payments_voided_total{reason=\"void_conflict\"}[$__rate_interval]))",
-          "legendFormat": "void: 409, банк отклонял платёж",
-          "range": true
-        },
-        {
           "refId": "D",
           "datasource": {
             "type": "prometheus",
@@ -1454,7 +1434,7 @@
     {
       "type": "timeseries",
       "title": "Оставлено в работе",
-      "description": "Саги, которые остановились, не дойдя до финального статуса, в секунду: банк не ответил (на авторизацию или void) или антифрод не дал решения, а fail open нельзя. Такой платёж ждёт в created или authorized, и его доводит восстановление.",
+      "description": "Саги, которые остановились, не дойдя до финального статуса, в секунду: банк не ответил на авторизацию или антифрод не дал решения, а fail open нельзя. Такой платёж ждёт в created или authorized, и его доводит восстановление.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

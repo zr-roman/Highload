@@ -96,43 +96,45 @@ public sealed class PaymentSagaTests(PostgresFixture db) : IAsyncLifetime
         AssertCounted(voided, ("reason", "antifraud_deny"), ("path", "request"));
     }
 
-    [Theory]
-    [InlineData(VoidOutcome.NotFound, "void_not_found")]    // the emulator lost the decision on a restart
-    [InlineData(VoidOutcome.Conflict, "void_conflict")]     // the bank had declined the payment
-    public async Task Void_That_Finds_No_Hold_Is_Recorded_As_Voided_With_A_Warning(VoidOutcome answer, string reason)
+    [Fact]
+    public async Task Void_The_Bank_Has_Nothing_For_Settles_The_Denied_Payment()
     {
         var payment = await NewPaymentAsync();
         bank.AnswerAuthorization(payment.Id, AcquirerOutcome.Approved);
         antifraud.Answer(payment.Id, AntifraudOutcome.Deny);
-        bank.AnswerVoid(payment.Id, answer);
+        bank.AnswerVoid(payment.Id, VoidOutcome.Conflict);          // declined, and a decline is final: no hold
 
         var result = await Saga().RunAsync(payment, Ct);
 
-        // The bank holds no money either way, and a repeated void would answer the same.
         Assert.Equal(PaymentStatus.Voided, result.Status);
         Assert.Equal("voided", await db.GetStatusAsync(payment.Id, Ct));
-        var warning = Assert.Single(Logs(), r => r.Level == LogLevel.Warning);
-        Assert.Equal(answer.ToString(), warning.GetStructuredStateValue("VoidOutcome"));
-        AssertCounted(voided, ("reason", reason), ("path", "request"));    // apart from a plain void on the dashboard
+        Assert.Equal(0L, await db.CountPendingAsync(Ct));
+        AssertCounted(voided, ("reason", "antifraud_deny"), ("path", "request"));
     }
 
-    [Fact]
-    public async Task Void_Without_An_Answer_Leaves_The_Payment_Authorized()
+    [Theory]
+    [InlineData(VoidOutcome.Unknown)]
+    [InlineData(VoidOutcome.NotFound)]      // a broken contract: no proof that nothing is held
+    public async Task Denied_Payment_Is_Voided_Before_The_Bank_Hears_Of_It_And_Owes_The_Void_Until_It_Is_Confirmed(VoidOutcome answer)
     {
         var payment = await NewPaymentAsync();
         bank.AnswerAuthorization(payment.Id, AcquirerOutcome.Approved);
         antifraud.Answer(payment.Id, AntifraudOutcome.Deny);
-        bank.AnswerVoid(payment.Id, VoidOutcome.Unknown);
+        bank.ScriptVoid(payment.Id, async () =>
+        {
+            Assert.Equal("voided", await db.GetStatusAsync(payment.Id, Ct));
+            return answer;
+        });
 
         var result = await Saga().RunAsync(payment, Ct);
 
-        // The void may or may not have happened: recovery voids again, which the bank takes as a repeat.
-        Assert.Equal(PaymentStatus.Authorized, result.Status);
-        Assert.Equal("authorized", await db.GetStatusAsync(payment.Id, Ct));
-        Assert.Equal(1L, await db.CountPendingAsync(Ct));
-        Assert.Equal(0L, await db.CountOutboxAsync(Ct));
-        AssertCounted(leftInProgress, ("waits_for", "bank"), ("path", "request"));
-        Assert.Empty(voided.GetMeasurementSnapshot());
+        // Final for the client at once; the void is what recovery still has to do.
+        Assert.Equal(PaymentStatus.Voided, result.Status);
+        Assert.Equal(1L, await db.CountOutboxAsync(Topics.PaymentsFinalized, Ct));
+        Assert.Equal(0L, await db.CountOutboxAsync(Topics.PaymentsCaptured, Ct));
+        Assert.Equal(PaymentStatus.Voided, Assert.Single(await store.FindStaleInProgressAsync(TimeSpan.Zero, 10, Ct)).Status);
+        AssertCounted(voided, ("reason", "antifraud_deny"), ("path", "request"));
+        Assert.Empty(leftInProgress.GetMeasurementSnapshot());
     }
 
     [Theory]

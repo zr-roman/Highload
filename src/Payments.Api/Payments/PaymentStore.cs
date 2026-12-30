@@ -167,9 +167,9 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
     /// pending_payments in the same statement, as on capture and decline, and its PaymentFinalized goes to the outbox
     /// with it. No PaymentCaptured: the ledger hears only of captured payments, so a voided one never reached it, and
     /// there is nothing to undo there.
-    /// From 'authorized', where the saga voids after a deny of the antifraud, and from 'created': the bank may already
-    /// report the authorization of a payment still in 'created' as voided (AcquirerOutcome.Voided), and a voided
-    /// authorization holds no money, whatever the row says.
+    /// For a void the bank has reported itself (AcquirerOutcome.Voided). One we still have to ask for is written before
+    /// the bank hears of it, with the debt: <see cref="MarkDeniedAsync"/>, <see cref="MarkReversedAsync"/>.
+    /// From 'authorized' too: a voided authorization holds no money, whatever the row says.
     /// </summary>
     public async Task<bool> MarkVoidedAsync(Guid paymentId, string messageKey, CancellationToken cancellationToken)
     {
@@ -201,22 +201,35 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
     /// the payment meanwhile, this one changes nothing, and no void goes to the bank.
     /// The attempts start from zero: those before were lookups that failed, not voids.
     /// </summary>
-    public async Task<bool> MarkReversedAsync(Guid paymentId, string messageKey, CancellationToken cancellationToken)
+    public Task<bool> MarkReversedAsync(Guid paymentId, string messageKey, CancellationToken cancellationToken) =>
+        MarkVoidOwedAsync(paymentId, "'created'", messageKey, cancellationToken);
+
+    /// <summary>
+    /// The antifraud denied: the payment is 'voided' now, and the void at the bank is owed, as after
+    /// <see cref="MarkReversedAsync"/>. Written before the void is sent. Were it written after, a lost answer or a crash
+    /// would leave an 'authorized' payment without a hold, and a second check that allowed it would capture it.
+    /// From 'authorized', and from 'created': a crash of Postgres may have taken 'authorized' back
+    /// (<see cref="PaymentStoreOptions.AsyncAuthorizedCommit"/>), and the deny stands all the same.
+    /// </summary>
+    public Task<bool> MarkDeniedAsync(Guid paymentId, string messageKey, CancellationToken cancellationToken) =>
+        MarkVoidOwedAsync(paymentId, "'created', 'authorized'", messageKey, cancellationToken);
+
+    private async Task<bool> MarkVoidOwedAsync(Guid paymentId, string from, string messageKey, CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand($"""
-            WITH reversed AS (
+            WITH voided AS (
                 UPDATE payments
                 SET status = 'voided', updated_at = now()
-                WHERE id = $1 AND status = 'created'
+                WHERE id = $1 AND status IN ({from})
                 RETURNING {FinalColumns}
             ),
             owed AS (
                 INSERT INTO pending_payments (id, created_at, bank_void_owed)
-                SELECT id, created_at, true FROM reversed
+                SELECT id, created_at, true FROM voided
                 ON CONFLICT (id) DO UPDATE SET bank_void_owed = true, recovery_attempts = 0, retry_after = NULL
             )
             INSERT INTO outbox (topic, message_key, payload, traceparent)
-            SELECT $2, $3, {FinalizedPayload}, $4 FROM reversed
+            SELECT $2, $3, {FinalizedPayload}, $4 FROM voided
             """);
 
         AddFinalizedParameters(command, paymentId, messageKey);
@@ -224,7 +237,7 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
-    /// <summary>The bank holds no money for the reversed payment and never will: the debt is paid, the row leaves the queue.</summary>
+    /// <summary>The bank holds no money for the voided payment and never will: the debt is paid, the row leaves the queue.</summary>
     public async Task SettleVoidAsync(Guid paymentId, CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand("DELETE FROM pending_payments WHERE id = $1 AND bank_void_owed");
@@ -261,7 +274,7 @@ public sealed partial class PaymentStore(NpgsqlDataSource dataSource, IOptions<P
 
     /// <summary>
     /// The oldest payments in progress, 'created' or 'authorized', from pending_payments, not all of them, and with
-    /// them the reversed ones, 'voided', whose void the bank has not confirmed yet. The status is checked on payments
+    /// them those 'voided' here first, whose void the bank has not confirmed yet. The status is checked on payments
     /// all the same: any other row of the queue whose payment is already final must not take a place in the batch.
     /// </summary>
     public async Task<IReadOnlyList<Payment>> FindStaleInProgressAsync(TimeSpan staleAfter, int batchSize, CancellationToken cancellationToken)
