@@ -20,4 +20,43 @@ public sealed class PaymentCapturedContractTests
             CreatedAt: DateTimeOffset.Parse("2026-12-30T10:15:29.987654Z", CultureInfo.InvariantCulture)), payment);
         Assert.Null(PaymentCapturedValidator.Validate(payment));
     }
+
+    public static TheoryData<string> InvalidEvents => [.. ContractFile.InvalidEvents.Select(e => e.Name)];
+
+    /// <summary>The ledger refuses what it must not book. It does not need createdAt, and it reads captured payments alone.</summary>
+    [Theory]
+    [MemberData(nameof(InvalidEvents))]
+    public void Invalid_Event_Is_Treated_As_The_Contract_Says(string name)
+    {
+        var invalid = Assert.Single(ContractFile.InvalidEvents, e => e.Name == name);
+
+        if (invalid.Topic != Topics.PaymentsCaptured)
+        {
+            Assert.Equal(InvalidEvent.DoesNotRead, invalid.Ledger);
+            return;
+        }
+
+        var reason = ReasonToReject(invalid.Json);
+        if (invalid.Ledger == InvalidEvent.Accepts)
+        {
+            Assert.Null(reason);
+            return;
+        }
+
+        Assert.Equal(InvalidEvent.Rejects, invalid.Ledger);
+        Assert.Contains(invalid.Field, reason, StringComparison.Ordinal);
+    }
+
+    // As PaymentsConsumer.Parse does: the serializer first, then the validator.
+    private static string? ReasonToReject(string json)
+    {
+        try
+        {
+            return PaymentCapturedValidator.Validate(JsonSerializer.Deserialize(json, ContractsJson.Default.PaymentCaptured)!);
+        }
+        catch (JsonException e)
+        {
+            return e.Message;
+        }
+    }
 }

@@ -25,6 +25,26 @@ public sealed class EventContractTests
             FinalizedAt: DateTimeOffset.Parse(finalizedAt, CultureInfo.InvariantCulture)), document);
     }
 
+    public static TheoryData<string> InvalidEvents => [.. ContractFile.InvalidEvents.Select(e => e.Name)];
+
+    /// <summary>The history copies any currency and any amount PostgreSQL has, and refuses an event it could not order.</summary>
+    [Theory]
+    [MemberData(nameof(InvalidEvents))]
+    public void Invalid_Event_Is_Treated_As_The_Contract_Says(string name)
+    {
+        var invalid = Assert.Single(ContractFile.InvalidEvents, e => e.Name == name);
+
+        if (invalid.History == InvalidEvent.Accepts)
+        {
+            Assert.NotNull(HistoryConsumer.Parse(invalid.Topic, invalid.Json));
+            return;
+        }
+
+        Assert.Equal(InvalidEvent.Rejects, invalid.History);
+        var error = Assert.Throws<JsonException>(() => HistoryConsumer.Parse(invalid.Topic, invalid.Json));
+        Assert.Contains(invalid.Field, error.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>The same events with one field spoiled; no value: the field is not there.</summary>
     [Theory]
     [InlineData("captured", "paymentId", null)]

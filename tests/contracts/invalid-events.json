@@ -1,0 +1,72 @@
+[
+  {
+    "name": "empty-payment-id", "topic": "payments.captured", "field": "paymentId",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "00000000-0000-0000-0000-000000000000", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "missing-fee", "topic": "payments.captured", "field": "fee",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "null-fee", "topic": "payments.captured", "field": "fee",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": null, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "negative-fee", "topic": "payments.captured", "field": "fee",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": -1, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "fee-exceeds-amount", "topic": "payments.captured", "field": "fee",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 150001, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "negative-amount", "topic": "payments.captured", "field": "amount",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": -150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "amount-over-the-limit", "topic": "payments.captured", "field": "amount",
+    "ledger": "rejects", "history": "accepts", "webhooks": "accepts",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 100000000001, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "null-currency", "topic": "payments.captured", "field": "currency",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": null, "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "unsupported-currency", "topic": "payments.captured", "field": "currency",
+    "ledger": "rejects", "history": "accepts", "webhooks": "accepts",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "USD", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "missing-captured-at", "topic": "payments.captured", "field": "capturedAt",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "missing-created-at", "topic": "payments.captured", "field": "createdAt",
+    "ledger": "accepts", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00"}
+  },
+  {
+    "name": "invalid-status", "topic": "payments.finalized", "field": "status",
+    "ledger": "does not read", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c44", "merchantId": 42, "amount": 150000, "currency": "RUB", "status": "captured", "createdAt": "2026-12-30T10:15:29.987654+00:00", "finalizedAt": "2026-12-30T10:15:32.123456+00:00"}
+  },
+  {
+    "name": "finalized-empty-payment-id", "topic": "payments.finalized", "field": "paymentId",
+    "ledger": "does not read", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "00000000-0000-0000-0000-000000000000", "merchantId": 42, "amount": 150000, "currency": "RUB", "status": "voided", "createdAt": "2026-12-30T10:15:29.987654+00:00", "finalizedAt": "2026-12-30T10:15:32.123456+00:00"}
+  },
+  {
+    "name": "finalized-missing-created-at", "topic": "payments.finalized", "field": "createdAt",
+    "ledger": "does not read", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c44", "merchantId": 42, "amount": 150000, "currency": "RUB", "status": "voided", "finalizedAt": "2026-12-30T10:15:32.123456+00:00"}
+  }
+]

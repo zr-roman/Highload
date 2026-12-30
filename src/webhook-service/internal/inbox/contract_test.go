@@ -1,6 +1,8 @@
 package inbox
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 )
@@ -26,6 +28,43 @@ func Test_Reference_Events_Become_Whole_Webhooks(t *testing.T) {
 				data{tc.id, 42, 150000, "RUB", tc.status, "2026-12-30T10:15:29.987654Z"}}
 			if got != want {
 				t.Fatalf("got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// The file says what every consumer does with each event; the ledger and the history check their part in .NET.
+func Test_Invalid_Events_Are_Treated_As_The_Contract_Says(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/contracts/invalid-events.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name     string          `json:"name"`
+		Topic    string          `json:"topic"`
+		Webhooks string          `json:"webhooks"`
+		Event    json.RawMessage `json:"event"`
+	}
+	if err = json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("no invalid events in the file")
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			_, _, err := decode(tc.Topic, tc.Event)
+			switch tc.Webhooks {
+			case "accepts":
+				if err != nil {
+					t.Fatalf("rejected: %v", err)
+				}
+			case "rejects":
+				if !errors.Is(err, ErrInvalidEvent) {
+					t.Fatalf("expected a permanent event error, got %v", err)
+				}
+			default:
+				t.Fatalf("unknown expectation %q", tc.Webhooks)
 			}
 		})
 	}
