@@ -89,12 +89,17 @@ await StartupRetry.RunAsync("Database schema", ct => DatabaseSchema.ApplyAsync(
 await StartupRetry.RunAsync("Kafka topic", _ => KafkaTopics.EnsureCreatedAsync(
     kafka, Topics.PaymentsCaptured, Topics.PaymentsCapturedPartitions, app.Logger), app.Logger);
 
+// A warning and not a failed start: the books are right with any number of partitions, and Kafka keeps the events for an
+// hour only, so a ledger that refuses to start loses them.
+await KafkaTopics.WarnIfPartitionsDifferAsync(
+    kafka, Topics.PaymentsCaptured, Topics.PaymentsCapturedPartitions, app.Logger);
+
 // Every counter at zero from the first export on: see LedgerMetrics.StartCountersAtZero. Once the host has started:
 // the OpenTelemetry SDK begins to listen to the meters with the host, and zeros recorded before that go nowhere.
 app.Lifetime.ApplicationStarted.Register(app.Services.GetRequiredService<LedgerMetrics>().StartCountersAtZero);
 
 app.MapGet("/balances/merchants/{merchantId:long}", async (long merchantId, LedgerQueries queries, CancellationToken ct) =>
-    await queries.GetBalanceAsync(LedgerAccounts.MerchantAccounts(merchantId), ct) is { } balance
+    await queries.GetMerchantBalanceAsync(merchantId, ct) is { } balance
         ? Results.Ok(new { merchantId, balance })
         : Results.NotFound());
 

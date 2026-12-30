@@ -1,4 +1,3 @@
-using Contracts;
 using System.Globalization;
 
 namespace Ledger.Service.Ledger;
@@ -15,14 +14,20 @@ public static class LedgerAccounts
         string.Create(CultureInfo.InvariantCulture, $"merchant:{merchantId}:p{partition}");
 
     /// <summary>
-    /// Every account that may hold a merchant's money: its sub-accounts, and merchant:{id}, the one account a merchant had
-    /// before them. The ledger is append-only, and the postings already booked to it stay there.
+    /// The one account a merchant had before the sub-accounts. The ledger is append-only, and the postings already booked
+    /// to it stay there.
     /// </summary>
-    public static string[] MerchantAccounts(long merchantId) =>
-    [
-        string.Create(CultureInfo.InvariantCulture, $"merchant:{merchantId}"),
-        .. Enumerable.Range(0, Topics.PaymentsCapturedPartitions).Select(partition => Merchant(merchantId, partition)),
-    ];
+    public static string MerchantBeforeSubAccounts(long merchantId) =>
+        string.Create(CultureInfo.InvariantCulture, $"merchant:{merchantId}");
+
+    /// <summary>
+    /// The ids of all the sub-accounts of a merchant, whatever the partition, as a range in byte order: From included, To
+    /// not ('q' follows 'p'). Not a list of partitions 0 to 7: the writer books to the partition a message came from, and
+    /// the money in the partitions of a topic that has grown would be missing from the balance.
+    /// </summary>
+    public static (string From, string To) MerchantSubAccounts(long merchantId) => (
+        string.Create(CultureInfo.InvariantCulture, $"merchant:{merchantId}:p"),
+        string.Create(CultureInfo.InvariantCulture, $"merchant:{merchantId}:q"));
 
     /// <summary>Money received from the acquirer, one sub-account per Kafka partition.</summary>
     public static string Clearing(int partition) =>

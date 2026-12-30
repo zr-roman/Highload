@@ -1,10 +1,16 @@
--- Balances. Account ids: 'merchant:<id>', 'clearing:p<partition>', 'fee:p<partition>'.
+-- Balances. Account ids: 'merchant:<id>:p<partition>', 'clearing:p<partition>', 'fee:p<partition>', and 'merchant:<id>',
+-- the one account a merchant had before the sub-accounts.
 -- Clearing and fee accounts are split by Kafka partition: every partition has its own pair,
 -- so no two consumers ever update the same row (experiments 4 and 5).
 CREATE TABLE IF NOT EXISTS accounts (
     id      text   PRIMARY KEY,
     balance bigint NOT NULL
 );
+
+-- The sub-accounts of a merchant are found by a range of ids (LedgerQueries.GetMerchantBalanceAsync). The primary key has
+-- the collation of the database, which need not order ids byte by byte; without this index the query reads all accounts.
+-- It costs the writes little: an UPDATE of the balance changes no indexed column and stays a HOT update.
+CREATE INDEX IF NOT EXISTS accounts_id_bytes_idx ON accounts (id COLLATE "C");
 
 -- Append-only journal: every payment is three postings that sum to zero. Debit < 0, credit > 0.
 -- No foreign key to accounts on purpose: an FK check locks the referenced (hot) account row.

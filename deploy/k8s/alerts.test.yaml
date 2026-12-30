@@ -234,8 +234,42 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: "Ledger offsets are incomplete or unavailable"
-              description: "Check exporter connectivity, Kafka group offsets and all eight partitions; offsets may be absent until first commit."
+              summary: "Ledger offsets are not those of eight partitions"
+              description: "Check exporter connectivity, Kafka group offsets and that the topic has exactly eight partitions; offsets may be absent until first commit."
+
+  # A ninth partition: the topic has grown, and the code has not been told.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="0"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="1"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="2"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="3"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="4"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="5"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="6"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="7"}'
+        values: '0x14'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="8"}'
+        values: '_x2 0x11'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LedgerOffsetsMissing
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: LedgerOffsetsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Ledger offsets are not those of eight partitions"
+              description: "Check exporter connectivity, Kafka group offsets and that the topic has exactly eight partitions; offsets may be absent until first commit."
 
   - interval: 30s
     input_series: []
@@ -246,8 +280,8 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: "Ledger offsets are incomplete or unavailable"
-              description: "Check exporter connectivity, Kafka group offsets and all eight partitions; offsets may be absent until first commit."
+              summary: "Ledger offsets are not those of eight partitions"
+              description: "Check exporter connectivity, Kafka group offsets and that the topic has exactly eight partitions; offsets may be absent until first commit."
       - eval_time: 5m30s
         alertname: LedgerAvailabilityMetricsMissing
         exp_alerts:

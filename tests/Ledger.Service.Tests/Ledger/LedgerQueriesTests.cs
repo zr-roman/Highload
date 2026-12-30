@@ -29,10 +29,25 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
         await writer.WriteBatchAsync(3, [Payment(1, 50_000, 1_000)], Ct);
         await writer.WriteBatchAsync(7, [Payment(1, 10_000, 200), Payment(11, 30_000, 600)], Ct);
 
-        // The same accounts as GET /balances/merchants/{id} asks for. Those of merchant 11 begin with "merchant:1" too:
+        // What GET /balances/merchants/{id} answers. The accounts of merchant 11 begin with "merchant:1" too:
         // the ids are compared whole.
-        Assert.Equal(98_000L + 49_000 + 9_800, await queries.GetBalanceAsync(LedgerAccounts.MerchantAccounts(1), Ct));
-        Assert.Equal(68_600L + 29_400, await queries.GetBalanceAsync(LedgerAccounts.MerchantAccounts(11), Ct));
+        Assert.Equal(98_000L + 49_000 + 9_800, await queries.GetMerchantBalanceAsync(1, Ct));
+        Assert.Equal(68_600L + 29_400, await queries.GetMerchantBalanceAsync(11, Ct));
+    }
+
+    [Fact]
+    public async Task Merchant_Balance_Counts_Partitions_Beyond_The_Expected_Number()
+    {
+        // The topic has grown to 16 partitions, and the code still expects 8. The writer books to the partition a payment
+        // came from.
+        await writer.WriteBatchAsync(2, [Payment(42, 100_000, 2_000)], Ct);
+        await writer.WriteBatchAsync(12, [Payment(42, 50_000, 1_000), Payment(77, 10_000, 200)], Ct);
+
+        // Neighbours in the order of the ids: none of their money is merchant 42's.
+        await writer.WriteBatchAsync(12, [Payment(4), Payment(41), Payment(43), Payment(420)], Ct);
+
+        Assert.Equal(98_000L + 49_000, await queries.GetMerchantBalanceAsync(42, Ct));
+        Assert.Equal(9_800L, await queries.GetMerchantBalanceAsync(77, Ct));    // nothing in the first 8: was 404
     }
 
     [Fact]
@@ -41,10 +56,10 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
         // Before the sub-accounts a merchant had one account, merchant:{id}. The ledger is append-only: what was booked
         // to it stays there.
         await BookAsBeforeTheSubAccountsAsync(Payment(42, 100_000, 2_000), merchantAccount: "merchant:42", partition: 2);
-        Assert.Equal(98_000L, await queries.GetBalanceAsync(LedgerAccounts.MerchantAccounts(42), Ct));
+        Assert.Equal(98_000L, await queries.GetMerchantBalanceAsync(42, Ct));
 
         await writer.WriteBatchAsync(2, [Payment(42, 50_000, 1_000)], Ct);
-        Assert.Equal(98_000L + 49_000, await queries.GetBalanceAsync(LedgerAccounts.MerchantAccounts(42), Ct));
+        Assert.Equal(98_000L + 49_000, await queries.GetMerchantBalanceAsync(42, Ct));
     }
 
     [Fact]
@@ -53,7 +68,7 @@ public sealed class LedgerQueriesTests(PostgresFixture db) : IAsyncLifetime
         await writer.WriteBatchAsync(0, [Payment(42)], Ct);
 
         // null rather than 0: the endpoint answers 404, the ledger does not know this merchant.
-        Assert.Null(await queries.GetBalanceAsync(LedgerAccounts.MerchantAccounts(43), Ct));
+        Assert.Null(await queries.GetMerchantBalanceAsync(43, Ct));
     }
 
     [Fact]

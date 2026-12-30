@@ -24,11 +24,23 @@ public sealed record LedgerInvariants(
 
 public sealed class LedgerQueries(NpgsqlDataSource dataSource)
 {
-    /// <summary>The sum of the balances of these accounts; null if none of them exists.</summary>
-    public async Task<long?> GetBalanceAsync(string[] accountIds, CancellationToken cancellationToken)
+    /// <summary>What the ledger owes a merchant: the sum of all its accounts; null if it has none.</summary>
+    /// <remarks>
+    /// COLLATE "C" compares bytes, so the range means the same whatever the collation of the database, and it is the
+    /// collation of accounts_id_bytes_idx. A range and not LIKE: with the pattern in a parameter, a generic plan cannot
+    /// use the index.
+    /// </remarks>
+    public async Task<long?> GetMerchantBalanceAsync(long merchantId, CancellationToken cancellationToken)
     {
-        await using var command = dataSource.CreateCommand("SELECT sum(balance)::bigint FROM accounts WHERE id = ANY($1)");
-        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = accountIds });
+        var (from, to) = LedgerAccounts.MerchantSubAccounts(merchantId);
+
+        await using var command = dataSource.CreateCommand("""
+            SELECT sum(balance)::bigint FROM accounts
+            WHERE id = $1 OR (id COLLATE "C" >= $2 AND id COLLATE "C" < $3)
+            """);
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = LedgerAccounts.MerchantBeforeSubAccounts(merchantId) });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = from });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = to });
         var value = await command.ExecuteScalarAsync(cancellationToken);
         return value is long balance ? balance : null;
     }

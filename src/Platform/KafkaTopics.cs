@@ -59,6 +59,33 @@ public static class KafkaTopics
             }
         }
     }
+
+    /// <summary>
+    /// Logs a warning if the topic has another number of partitions than the code expects: CreateTopics leaves a topic that
+    /// exists as it is. Never fails the caller, and asks once: this is a hint, and a topic may also grow after the start.
+    /// </summary>
+    public static async Task WarnIfPartitionsDifferAsync(string bootstrapServers, string topic, int expected, ILogger logger)
+    {
+        try
+        {
+            using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = bootstrapServers }).Build();
+            var described = await admin.DescribeTopicsAsync(
+                TopicCollection.OfTopicNames([topic]),
+                new DescribeTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(5) });
+
+            var actual = described.TopicDescriptions.Single().Partitions.Count;
+            if (actual != expected)
+                KafkaTopicsLog.PartitionsDiffer(logger, topic, actual, expected);
+        }
+        catch (DescribeTopicsException e) when (e.Results.TopicDescriptions.All(t => t.Error.Code == ErrorCode.UnknownTopicOrPart))
+        {
+            // Created a moment ago, with the expected number, and the broker that answered has not heard of it yet.
+        }
+        catch (KafkaException e)
+        {
+            KafkaTopicsLog.PartitionsUnknown(logger, topic, e.Error.Reason);
+        }
+    }
 }
 
 internal static partial class KafkaTopicsLog
@@ -71,4 +98,10 @@ internal static partial class KafkaTopicsLog
 
     [LoggerMessage(EventId = 1054, Level = LogLevel.Debug, Message = "Kafka topic {Topic} already exists")]
     internal static partial void AlreadyExists(ILogger logger, string topic);
+
+    [LoggerMessage(EventId = 1068, Level = LogLevel.Warning, Message = "Kafka topic {Topic} has {Actual} partitions, the code expects {Expected}: bring Contracts/Topics.cs, deploy/k8s/kafka.yaml and the alerts in line")]
+    internal static partial void PartitionsDiffer(ILogger logger, string topic, int actual, int expected);
+
+    [LoggerMessage(EventId = 1069, Level = LogLevel.Warning, Message = "Could not check the number of partitions of Kafka topic {Topic}: {Error}")]
+    internal static partial void PartitionsUnknown(ILogger logger, string topic, string error);
 }

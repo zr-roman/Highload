@@ -80,16 +80,18 @@ spec:
             summary: "Kafka Exporter is unavailable"
             description: "Check the exporter pod, its PodMonitor and network policies. Ledger lag cannot be monitored."
 
+        # Not only fewer than 8: with more, the topic has grown and Contracts/Topics.cs does not know. The Ledger books and
+        # sums these partitions correctly, but its limits and the spread of a large merchant are still set for 8.
         - alert: LedgerOffsetsMissing
           expr: |
-            (count(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"} >= 0) < 8)
+            (count(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"} >= 0) != 8)
             or absent(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"} >= 0)
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Ledger offsets are incomplete or unavailable"
-            description: "Check exporter connectivity, Kafka group offsets and all eight partitions; offsets may be absent until first commit."
+            summary: "Ledger offsets are not those of eight partitions"
+            description: "Check exporter connectivity, Kafka group offsets and that the topic has exactly eight partitions; offsets may be absent until first commit."
 
         # The Ledger has refused to book an event (PaymentCapturedValidator): the payment is captured in Payments.Api and
         # has no postings. One is enough. The counter tells of new events only, so the alert clears by itself 15 minutes
