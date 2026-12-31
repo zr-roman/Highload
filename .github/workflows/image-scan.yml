@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       # The only place with the version and the digest of Trivy.
       - name: Read the Trivy image
-        run: awk '/^FROM /{print "TRIVY_IMAGE=" $2; found=1} END{exit !found}' .github/trivy/Dockerfile >> "$GITHUB_ENV"
+        run: awk '/^FROM /{print "TRIVY_IMAGE=" $2; found=1} END{exit !found}' ci/trivy/Dockerfile >> "$GITHUB_ENV"
       # The threshold of the release: HIGH and CRITICAL with a fix are shown, only CRITICAL fails the run. Every image is
       # checked before that, not only up to the first bad one. Exit code 10 tells a vulnerability from an error of Trivy
       # itself (1): an image that could not be checked fails the run too.

@@ -282,7 +282,7 @@ jobs:
       - uses: actions/checkout@v7
       # The only place with the version and the digest of Trivy.
       - name: Read the Trivy image
-        run: awk '/^FROM /{print "TRIVY_IMAGE=" $2; found=1} END{exit !found}' .github/trivy/Dockerfile >> "$GITHUB_ENV"
+        run: awk '/^FROM /{print "TRIVY_IMAGE=" $2; found=1} END{exit !found}' ci/trivy/Dockerfile >> "$GITHUB_ENV"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
