@@ -14,7 +14,9 @@
 | Образ | Trivy проверяет образ до push в ghcr.io: критическая уязвимость с исправлением останавливает релиз | [Backend CI](../.github/workflows/backend-ci.yml), [Frontend CI](../.github/workflows/frontend-ci.yml) |
 | Манифесты | kubeconform проверяет каждый манифест по схемам API Kubernetes и CRD до того, как его увидит Argo CD | [.github/workflows/manifests.yml](../.github/workflows/manifests.yml) |
 | Происхождение | CI подписывает каждый образ (cosign, без ключей) и прикладывает к нему подписанный SBOM | [Backend CI](../.github/workflows/backend-ci.yml), [Frontend CI](../.github/workflows/frontend-ci.yml) |
-| Зависимости | Dependabot: actions, NuGet, uv, базовые образы — раз в неделю, не раньше 7 дней после выхода версии | [.github/dependabot.yml](../.github/dependabot.yml) |
+| Зависимости | Dependabot: actions, NuGet, uv, npm, модули Go, базовые образы — раз в неделю, не раньше 7 дней после выхода версии | [.github/dependabot.yml](../.github/dependabot.yml) |
+| Пакеты NuGet | NuGet Audit при restore: уязвимость high или critical, в том числе в транзитивном пакете, останавливает CI | [Directory.Build.props](../Directory.Build.props) |
+| Секреты в git | Gitleaks перед коммитом и в CI | [.gitleaks.toml](../.gitleaks.toml), [pre-commit](../.githooks/pre-commit), [Secrets](../.github/workflows/secrets.yml) |
 | Секреты | Пароль PostgreSQL генерирует оператор в кластере и в git его нет; пароль Grafana в git только зашифрованным (Sealed Secrets) | [gitops.ru.md](gitops.ru.md) |
 
 ## Сеть: NetworkPolicy
@@ -98,7 +100,20 @@ k3s применяет NetworkPolicy сам: в него встроен конт
 
 **Закреплённые версии.** Trivy запускается из образа `aquasec/trivy` фиксированной версии, а не через `trivy-action` и не `latest`: в марте 2026 теги `trivy-action` и образ `latest` подменили на версии, крадущие секреты CI. Закреплённая версия и проверенный релиз — защита от этого класса атак; обновлять её — осознанным коммитом.
 
-**Dependabot.** Раз в неделю pull request'ы с новыми версиями: GitHub Actions, NuGet (`Directory.Packages.props`), uv (`uv.lock` antifraud), базовые образы Dockerfile и образы в манифестах. Каждый проходит тесты CI. Новую версию Dependabot предлагает не раньше чем через 7 дней после выхода (`cooldown`): подменённые пакеты обычно находят и отзывают раньше.
+**Dependabot.** Раз в неделю pull request'ы с новыми версиями: GitHub Actions, NuGet (`Directory.Packages.props`), uv (`uv.lock` antifraud), npm (фронтенд и его линтеры), модули Go (webhook-service), базовые образы Dockerfile и образы в манифестах. Каждый проходит тесты CI. Новую версию Dependabot предлагает не раньше чем через 7 дней после выхода (`cooldown`): подменённые пакеты обычно находят и отзывают раньше.
+
+**NuGet Audit.** Для `net10.0` `dotnet restore` сверяет все пакеты, включая транзитивные, с базой уязвимостей nuget.org. В CI предупреждения считаются ошибками, поэтому без исключения уязвимость уровня low в тестовом пакете остановила бы любой релиз. Сборку останавливают только high (NU1903) и critical (NU1904), low и moderate остаются в логе. Trivy эту проверку не заменяет: он видит только то, что попало в образ, и только на `main`, а аудит видит и тестовые пакеты и работает в pull request.
+
+## Секреты в git
+
+Репозиторий публичный, поэтому отправленный в него секрет надо считать утёкшим и менять, даже если следующий коммит его удалил. Поэтому Gitleaks проверяет дважды:
+
+- **перед коммитом**: хук [.githooks/pre-commit](../.githooks/pre-commit) проверяет подготовленные изменения. Хуки из репозитория git сам не включает, это делается один раз на клон (команды ниже). Если Gitleaks не установлен, хук останавливает коммит, а не пропускает проверку молча;
+- **в CI**: workflow `Secrets` проверяет всю историю ветки на каждый push и pull request. Он ловит коммит, сделанный без хука, но к этому моменту секрет уже опубликован.
+
+Известные ложные срабатывания записаны в [.gitleaks.toml](../.gitleaks.toml): значения, зашифрованные `kubeseal`, и тестовый секрет подписи вебхуков. Исключения сверяют само значение, а не только файл, поэтому открытый токен в `*-sealed.yaml` всё равно найдётся.
+
+Если настоящий секрет нашёлся уже после push: сначала отозвать и заменить его, потом добавить fingerprint из отчёта Gitleaks в `.gitleaksignore`, иначе CI останется красным из-за истории.
 
 ## Цепочка поставок: манифесты, подпись, SBOM
 
@@ -127,6 +142,14 @@ Trivy отвечает на вопрос «нет ли в образе изве�
 ## Как проверить
 
 ```powershell
+# Секреты: установить Gitleaks и включить хук (один раз на клон), затем проверить всю историю
+winget install Gitleaks.Gitleaks
+git config core.hooksPath .githooks
+gitleaks git --redact --verbose
+
+# NuGet: уязвимые пакеты, включая транзитивные
+dotnet list payments-platform.slnx package --vulnerable --include-transitive
+
 # Политики и поды
 kubectl -n highload get networkpolicy
 kubectl -n highload get pods
