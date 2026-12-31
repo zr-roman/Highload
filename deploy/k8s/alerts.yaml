@@ -95,6 +95,27 @@ spec:
             summary: "Kafka Exporter is unavailable"
             description: "Check the exporter pod, its PodMonitor and network policies. Ledger lag cannot be monitored."
 
+        # The exporter answers, but a metric is gone: an alert on it is then silent or false, and promtool does not notice. The
+        # offsets of a group are asked for only where it has a lag: on a new stand no group has committed anything yet.
+        - alert: KafkaExporterMetricsMissing
+          expr: |
+            (
+              sum(absent(kafka_topic_partition_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}))
+              or sum(absent(kafka_topic_partition_oldest_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}))
+              or count(
+                kafka_consumergroup_lag{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+                unless on (consumergroup, topic, partition)
+                kafka_consumergroup_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+              ) > 0
+            )
+            and max(up{job="kafka-exporter", namespace="highload"}) == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Kafka Exporter works but does not give every metric the alerts read"
+            description: "Without the offsets of the topics HistoryOffsetsMissing is silent; without the offsets of a group LedgerPartitionStalled and HistoryPartitionStalled may fire for nothing. Usually an update of Strimzi or a change of topicRegex in kafka.yaml. The command that shows which metric is gone is in docs/observability.md."
+
         # Not only fewer than 8: with more, the topic has grown and Contracts/Topics.cs does not know. The Ledger books and
         # sums these partitions correctly, but its limits and the spread of a large merchant are still set for 8.
         - alert: LedgerOffsetsMissing
@@ -422,11 +443,12 @@ spec:
           annotations:
             summary: "Redis has been dropping keys at its memory limit for 10 minutes"
             description: "The oldest keys go first, often already expired: a warning, not a failure. If it goes on, the counters and decisions of the antifraud live less than an hour, and a payment that waited long may be counted again (docs/redis.md, Memory). Look at the rate of checks and at PaymentsStuckInAuthorized."
-        # Three copies (redis.yaml). Without the metrics of the master the alert above is silent.
+        # Three copies (redis.yaml). Without the metrics of the master the alert above is silent. A copy counts only with the
+        # counter that alert reads: redis_up alone would hide its loss in an update of the exporter or in monitors.yaml.
         - alert: RedisMetricsUnavailable
           expr: |
-            count(redis_up{job="redis", namespace="highload"} == 1) < 3
-              or absent(redis_up{job="redis", namespace="highload"} == 1)
+            count(redis_up{job="redis", namespace="highload"} == 1 and on (namespace, pod) redis_evicted_keys_total{job="redis", namespace="highload"}) < 3
+              or absent(redis_up{job="redis", namespace="highload"} == 1 and on (namespace, pod) redis_evicted_keys_total{job="redis", namespace="highload"})
           for: 5m
           labels:
             severity: warning

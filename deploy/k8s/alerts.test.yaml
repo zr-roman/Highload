@@ -314,6 +314,124 @@ tests:
         alertname: KafkaExporterUnavailable
         exp_alerts: []
 
+  # The exporter answers, but the oldest offsets of the topics are gone after 2 minutes. Prometheus keeps the last value for
+  # 5 more minutes, and the alert waits another 5.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="kafka-exporter",namespace="highload",instance="exporter"}'
+        values: '1x40'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '5x40'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x4 _x36'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '0x40'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Kafka Exporter works but does not give every metric the alerts read"
+              description: "Without the offsets of the topics HistoryOffsetsMissing is silent; without the offsets of a group LedgerPartitionStalled and HistoryPartitionStalled may fire for nothing. Usually an update of Strimzi or a change of topicRegex in kafka.yaml. The command that shows which metric is gone is in docs/observability.md."
+
+  # The same for the newest offsets.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="kafka-exporter",namespace="highload",instance="exporter"}'
+        values: '1x40'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '5x4 _x36'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x40'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '0x40'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Kafka Exporter works but does not give every metric the alerts read"
+              description: "Without the offsets of the topics HistoryOffsetsMissing is silent; without the offsets of a group LedgerPartitionStalled and HistoryPartitionStalled may fire for nothing. Usually an update of Strimzi or a change of topicRegex in kafka.yaml. The command that shows which metric is gone is in docs/observability.md."
+
+  # A group has a lag and no offset.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="kafka-exporter",namespace="highload",instance="exporter"}'
+        values: '1x40'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '5x40'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x40'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Kafka Exporter works but does not give every metric the alerts read"
+              description: "Without the offsets of the topics HistoryOffsetsMissing is silent; without the offsets of a group LedgerPartitionStalled and HistoryPartitionStalled may fire for nothing. Usually an update of Strimzi or a change of topicRegex in kafka.yaml. The command that shows which metric is gone is in docs/observability.md."
+
+  # All there, and a new stand where no group has committed anything: no alert.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="kafka-exporter",namespace="highload",instance="exporter"}'
+        values: '1x40'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '5x40'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x40'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '0x40'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+
+  - interval: 30s
+    input_series:
+      - series: 'up{job="kafka-exporter",namespace="highload",instance="exporter"}'
+        values: '1x40'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x40'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+
+  # The exporter does not answer at all: KafkaExporterUnavailable tells of it, once is enough.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="kafka-exporter",namespace="highload",instance="exporter"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+
   # One rejected event fires at once and clears when the window has passed; the zeros of a start do not fire.
   - interval: 30s
     input_series:
@@ -1059,6 +1177,12 @@ tests:
         values: "1x60"
       - series: 'redis_up{job="redis", namespace="highload", pod="redis-2"}'
         values: "1x8 0x20 1x30"
+      - series: 'redis_evicted_keys_total{job="redis", namespace="highload", pod="redis-0"}'
+        values: '0x60'
+      - series: 'redis_evicted_keys_total{job="redis", namespace="highload", pod="redis-1"}'
+        values: '0x60'
+      - series: 'redis_evicted_keys_total{job="redis", namespace="highload", pod="redis-2"}'
+        values: '0x60'
     alert_rule_test:
       - eval_time: 9m
         alertname: RedisMetricsUnavailable
@@ -1072,6 +1196,38 @@ tests:
               summary: "Not every copy of Redis reports its metrics"
               description: "There should be three. kubectl -n highload get pods -l app.kubernetes.io/name=redis. If the pods are ready, check the exporter container, the PodMonitor and the network policy: until then dropped keys may go unseen."
       - eval_time: 16m
+        alertname: RedisMetricsUnavailable
+        exp_alerts: []
+
+  # Every copy answers, but one has lost the counter of dropped keys from 4:30 to 19:00. Prometheus keeps the last value
+  # for 5 more minutes.
+  - interval: 30s
+    input_series:
+      - series: 'redis_up{job="redis", namespace="highload", pod="redis-0"}'
+        values: '1x60'
+      - series: 'redis_up{job="redis", namespace="highload", pod="redis-1"}'
+        values: '1x60'
+      - series: 'redis_up{job="redis", namespace="highload", pod="redis-2"}'
+        values: '1x60'
+      - series: 'redis_evicted_keys_total{job="redis", namespace="highload", pod="redis-0"}'
+        values: '0x60'
+      - series: 'redis_evicted_keys_total{job="redis", namespace="highload", pod="redis-1"}'
+        values: '0x60'
+      - series: 'redis_evicted_keys_total{job="redis", namespace="highload", pod="redis-2"}'
+        values: '0x8 _x30 0x20'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: RedisMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: RedisMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Not every copy of Redis reports its metrics"
+              description: "There should be three. kubectl -n highload get pods -l app.kubernetes.io/name=redis. If the pods are ready, check the exporter container, the PodMonitor and the network policy: until then dropped keys may go unseen."
+      - eval_time: 21m
         alertname: RedisMetricsUnavailable
         exp_alerts: []
 
