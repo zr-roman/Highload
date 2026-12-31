@@ -102,7 +102,7 @@ The difference is in the base image: a chiseled image has neither a shell nor a 
 
 **Released images once a week.** The check in CI sees an image only when it is built, and a service that nobody changes is not rebuilt for months. So on Mondays the workflow [Released images](../.github/workflows/image-scan.yml) scans the images whose tags are in `deploy/k8s/kustomization.yaml` on `main`, that is, the ones running in the cluster. The threshold is the same: a critical vulnerability with a fix fails the run, and GitHub sends an email. It can also be started by hand from the Actions tab. The fix is to update the package or the base image, usually by a pull request from Dependabot: CI then rebuilds the service. If the base image was fixed under the same tag, any commit that changes the service's sources rebuilds it.
 
-**Pinned versions.** Trivy runs from the `aquasec/trivy` image of a fixed version, not through `trivy-action` and not from `latest`: in March 2026 the `trivy-action` tags and the `latest` image were replaced with versions that steal CI secrets. So the image is pinned by digest, and in one place, [.github/trivy/Dockerfile](../.github/trivy/Dockerfile): all three workflows read it from there. Dependabot offers a new version no sooner than 7 days after its release, and it is merged deliberately.
+**Pinned versions.** Trivy runs from the `aquasec/trivy` image of a fixed version, not through `trivy-action` and not from `latest`: in March 2026 the `trivy-action` tags and the `latest` image were replaced with versions that steal CI secrets. So the image is pinned by digest, and in one place, [ci/trivy/Dockerfile](../ci/trivy/Dockerfile): all three workflows read it from there. Dependabot offers a new version no sooner than 7 days after its release, and it is merged deliberately.
 
 **Fresh packages in the frontend image.** Its Dockerfile runs `apk upgrade`, which brings the Alpine fixes released after the base image. When the image is published, this stage is always built without the cache: otherwise, with an unchanged UI, the step would come from an earlier build, without the fixes released since.
 
@@ -193,6 +193,6 @@ cosign verify $frontendId $iss ghcr.io/zr-roman/frontend:<tag>
 cosign verify-attestation --type cyclonedx $frontendId $iss ghcr.io/zr-roman/frontend:<tag> > $null
 
 # Image: the same scan as in CI
-$trivy = (Select-String '^FROM (\S+)' .github/trivy/Dockerfile).Matches[0].Groups[1].Value
+$trivy = (Select-String '^FROM (\S+)' ci/trivy/Dockerfile).Matches[0].Groups[1].Value
 docker run --rm $trivy image --severity HIGH,CRITICAL --ignore-unfixed --no-progress ghcr.io/zr-roman/ledger-service:<tag>
 ```
