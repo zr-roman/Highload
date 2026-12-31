@@ -53,6 +53,21 @@ spec:
             summary: "Ledger has {{ $value | humanize }} uncommitted messages"
             description: "Check Ledger, its database and Kafka; consumer offsets can trail committed database writes."
 
+        # A partition with events in which no offset is committed for 10 minutes. By partition and not in sum: each one has a
+        # writer of its own, which repeats a failed batch without end, while the others go on, their offsets move, and the
+        # threshold above is far away. Critical: the payments of the partition are captured and have no postings.
+        - alert: LedgerPartitionStalled
+          expr: |
+            max by (topic, partition) (kafka_consumergroup_lag{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"}) > 0
+            unless on (topic, partition)
+            max by (topic, partition) (increase(kafka_consumergroup_current_offset{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"}[10m])) > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The Ledger stands still in partition {{ $labels.partition }} of {{ $labels.topic }}"
+            description: "Payments are captured and have no postings: events wait, and no offset has been committed for 10 minutes. The Ledger log says what its writer of the partition repeats (Failed to write a batch). Kafka keeps events for an hour: after a longer stop check with --verify (docs/observability.md)."
+
         - alert: LedgerUnavailable
           expr: kube_deployment_status_replicas_available{namespace="highload", deployment="ledger-service"} == 0
           for: 1m
@@ -116,15 +131,10 @@ spec:
             summary: "The history skips payment events it must not write"
             description: "The payments behind them are missing from the history, not from PostgreSQL. kubectl -n highload logs -l app.kubernetes.io/name=history-service --tail=-1 | grep 'Skipping malformed message' gives the partition, the offset and the reason; the backfill brings the payments in (docs/observability.md)."
 
-        # Two ways to fall behind: many events wait, or a few wait and no offset is committed for 10 minutes. The second one
-        # sees a history that stands still while there is little traffic; the threshold alone would not. Both read the
-        # offsets in Kafka and not the metrics of History.Service: those vanish with a dead pod, and a consume loop that
-        # hangs leaves its lag at the last value.
+        # Both alerts on the lag read the offsets in Kafka and not the metrics of History.Service: those vanish with a dead
+        # pod, and a consume loop that hangs leaves its lag at the last value.
         - alert: HistoryConsumerBacklog
-          expr: |
-            sum(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"} >= 0) > 1000
-            or (sum(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"} >= 0) > 0
-              and sum(increase(kafka_consumergroup_current_offset{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"}[10m])) == 0)
+          expr: sum(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"} >= 0) > 1000
           for: 2m
           labels:
             severity: warning
@@ -132,7 +142,21 @@ spec:
             summary: "The history of payments is behind"
             description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
 
-        # What HistoryConsumerBacklog cannot see: without a committed offset there is no lag, or it is -1. Not a count of
+        # As LedgerPartitionStalled. The history has one batch for all its partitions, so mostly they stand still together:
+        # this one sees that too when there is little traffic. A warning: the history is a copy.
+        - alert: HistoryPartitionStalled
+          expr: |
+            max by (topic, partition) (kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"}) > 0
+            unless on (topic, partition)
+            max by (topic, partition) (increase(kafka_consumergroup_current_offset{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"}[10m])) > 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The history stands still in {{ $labels.topic }}, partition {{ $labels.partition }}"
+            description: "Events wait, and no offset has been committed for 10 minutes. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+
+        # What the two alerts above cannot see: without a committed offset there is no lag, or it is -1. Not a count of
         # eight as for the Ledger and the webhooks: the history commits only where it has read something, so on a new stand
         # that would fire until every partition has had an event. Here a partition counts only while it holds events. A
         # topic that has grown is told by WebhookKafkaOffsetsIncomplete.
@@ -149,7 +173,7 @@ spec:
             severity: warning
           annotations:
             summary: "The history has no offset in partitions that hold events"
-            description: "HistoryConsumerBacklog does not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+            description: "The alerts on the lag do not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
 
         # Fires with nothing waiting too. The readiness probe checks MongoDB, so this tells of a MongoDB that is away as well.
         # That kube-state-metrics itself is gone is told by LedgerAvailabilityMetricsMissing.

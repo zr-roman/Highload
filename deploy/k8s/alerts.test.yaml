@@ -408,16 +408,18 @@ tests:
         values: '0+5x20 100x60'
     alert_rule_test:
       - eval_time: 15m
-        alertname: HistoryConsumerBacklog
+        alertname: HistoryPartitionStalled
         exp_alerts: []
       - eval_time: 25m
-        alertname: HistoryConsumerBacklog
+        alertname: HistoryPartitionStalled
         exp_alerts:
           - exp_labels:
               severity: warning
+              topic: payments.captured
+              partition: "0"
             exp_annotations:
-              summary: "The history of payments is behind"
-              description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+              summary: "The history stands still in payments.captured, partition 0"
+              description: "Events wait, and no offset has been committed for 10 minutes. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
 
   # Nothing committed and nothing waiting: no payments, no alert.
   - interval: 30s
@@ -428,7 +430,7 @@ tests:
         values: '100x80'
     alert_rule_test:
       - eval_time: 25m
-        alertname: HistoryConsumerBacklog
+        alertname: HistoryPartitionStalled
         exp_alerts: []
 
   # The service dies when it has caught up: its own metrics end, the last lag at zero. Three events come 5 minutes later.
@@ -444,16 +446,18 @@ tests:
         values: '100x80'
     alert_rule_test:
       - eval_time: 11m
-        alertname: HistoryConsumerBacklog
+        alertname: HistoryPartitionStalled
         exp_alerts: []
       - eval_time: 13m
-        alertname: HistoryConsumerBacklog
+        alertname: HistoryPartitionStalled
         exp_alerts:
           - exp_labels:
               severity: warning
+              topic: payments.captured
+              partition: "0"
             exp_annotations:
-              summary: "The history of payments is behind"
-              description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+              summary: "The history stands still in payments.captured, partition 0"
+              description: "Events wait, and no offset has been committed for 10 minutes. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
       - eval_time: 12m
         alertname: HistoryMetricsMissing
         exp_alerts: []
@@ -478,13 +482,149 @@ tests:
         values: '100x80'
     alert_rule_test:
       - eval_time: 13m
-        alertname: HistoryConsumerBacklog
+        alertname: HistoryPartitionStalled
         exp_alerts:
           - exp_labels:
               severity: warning
+              topic: payments.captured
+              partition: "0"
             exp_annotations:
-              summary: "The history of payments is behind"
-              description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+              summary: "The history stands still in payments.captured, partition 0"
+              description: "Events wait, and no offset has been committed for 10 minutes. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+
+  # The history. One partition stands still from the 10th minute to the 15th; the second has events waiting and moves on, the third
+  # has nothing to read. Only the first is named, and in sum the lag is far from the threshold.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '0x19 3x10 0x50'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '100x30 103x50'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.finalized",partition="1"}'
+        values: '3x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.finalized",partition="1"}'
+        values: '0+5x80'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.finalized",partition="2"}'
+        values: '0x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.finalized",partition="2"}'
+        values: '100x80'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: HistoryPartitionStalled
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: HistoryPartitionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              topic: payments.captured
+              partition: "0"
+            exp_annotations:
+              summary: "The history stands still in payments.captured, partition 0"
+              description: "Events wait, and no offset has been committed for 10 minutes. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+      - eval_time: 13m
+        alertname: HistoryConsumerBacklog
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: HistoryPartitionStalled
+        exp_alerts: []
+
+  # All the partitions with events stand still: each is named.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '0x19 3x60'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '100x80'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.finalized",partition="1"}'
+        values: '0x19 3x60'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.finalized",partition="1"}'
+        values: '100x80'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: HistoryPartitionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              topic: payments.captured
+              partition: "0"
+            exp_annotations:
+              summary: "The history stands still in payments.captured, partition 0"
+              description: "Events wait, and no offset has been committed for 10 minutes. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+          - exp_labels:
+              severity: warning
+              topic: payments.finalized
+              partition: "1"
+            exp_annotations:
+              summary: "The history stands still in payments.finalized, partition 1"
+              description: "Events wait, and no offset has been committed for 10 minutes. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+
+  # The Ledger. One partition stands still from the 10th minute to the 15th; the second has events waiting and moves on, the third
+  # has nothing to read. Only the first is named, and in sum the lag is far from the threshold.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="0"}'
+        values: '0x19 3x10 0x50'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="0"}'
+        values: '100x30 103x50'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="1"}'
+        values: '3x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="1"}'
+        values: '0+5x80'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="2"}'
+        values: '0x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="2"}'
+        values: '100x80'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: LedgerPartitionStalled
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: LedgerPartitionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              topic: payments.captured
+              partition: "0"
+            exp_annotations:
+              summary: "The Ledger stands still in partition 0 of payments.captured"
+              description: "Payments are captured and have no postings: events wait, and no offset has been committed for 10 minutes. The Ledger log says what its writer of the partition repeats (Failed to write a batch). Kafka keeps events for an hour: after a longer stop check with --verify (docs/observability.md)."
+      - eval_time: 13m
+        alertname: LedgerConsumerBacklog
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LedgerPartitionStalled
+        exp_alerts: []
+
+  # All the partitions with events stand still: each is named.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="0"}'
+        values: '0x19 3x60'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="0"}'
+        values: '100x80'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="1"}'
+        values: '0x19 3x60'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="ledger",topic="payments.captured",partition="1"}'
+        values: '100x80'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: LedgerPartitionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              topic: payments.captured
+              partition: "0"
+            exp_annotations:
+              summary: "The Ledger stands still in partition 0 of payments.captured"
+              description: "Payments are captured and have no postings: events wait, and no offset has been committed for 10 minutes. The Ledger log says what its writer of the partition repeats (Failed to write a batch). Kafka keeps events for an hour: after a longer stop check with --verify (docs/observability.md)."
+          - exp_labels:
+              severity: critical
+              topic: payments.captured
+              partition: "1"
+            exp_annotations:
+              summary: "The Ledger stands still in partition 1 of payments.captured"
+              description: "Payments are captured and have no postings: events wait, and no offset has been committed for 10 minutes. The Ledger log says what its writer of the partition repeats (Failed to write a batch). Kafka keeps events for an hour: after a longer stop check with --verify (docs/observability.md)."
 
   # The history has never committed, and events come after 2 minutes. When Kafka has deleted them, the alert clears.
   - interval: 30s
@@ -504,7 +644,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: "The history has no offset in partitions that hold events"
-              description: "HistoryConsumerBacklog does not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+              description: "The alerts on the lag do not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
       - eval_time: 21m
         alertname: HistoryOffsetsMissing
         exp_alerts: []
@@ -535,7 +675,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: "The history has no offset in partitions that hold events"
-              description: "HistoryConsumerBacklog does not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+              description: "The alerts on the lag do not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
 
   # Nothing to read, in a new topic or after the retention: a missing offset is no trouble.
   - interval: 30s
@@ -553,7 +693,7 @@ tests:
         alertname: HistoryOffsetsMissing
         exp_alerts: []
 
-  # Every partition with events has an offset; that some of them wait is the business of HistoryConsumerBacklog.
+  # Every partition with events has an offset; that some of them wait is the business of the alerts on the lag.
   - interval: 30s
     input_series:
       - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
