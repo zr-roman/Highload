@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Contracts;
 using Ledger.Service.Consuming;
 using Payments.Api.Tests.Infrastructure;
@@ -19,6 +20,34 @@ public sealed class PaymentCapturedContractTests
             CapturedAt: DateTimeOffset.Parse("2026-12-30T10:15:31.123456Z", CultureInfo.InvariantCulture),
             CreatedAt: DateTimeOffset.Parse("2026-12-30T10:15:29.987654Z", CultureInfo.InvariantCulture)), payment);
         Assert.Null(PaymentCapturedValidator.Validate(payment));
+    }
+
+    public static TheoryData<string, string> EventTimes
+    {
+        get
+        {
+            var times = new TheoryData<string, string>();
+            foreach (var item in JsonNode.Parse(ContractFile.Read("event-times.json"))!.AsArray())
+                times.Add((string)item!["time"]!, (string)item["utc"]!);
+
+            return times;
+        }
+    }
+
+    /// <summary>
+    /// The forms of time that EventTimeConverter lets through, and the moments they mean, to the microsecond. The Go test of
+    /// webhook-service reads the same file, so the two patterns cannot part on any of these. The history has this converter too.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(EventTimes))]
+    public void Allowed_Form_Of_Time_Is_Read_As_The_Same_Moment(string time, string utc)
+    {
+        var json = JsonNode.Parse(ContractFile.Read("payment-captured.json"))!;
+        json["capturedAt"] = time;
+
+        var payment = JsonSerializer.Deserialize(json.ToJsonString(), ContractsJson.Default.PaymentCaptured)!;
+
+        Assert.Equal(utc, payment.CapturedAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture));
     }
 
     public static TheoryData<string> InvalidEvents => [.. ContractFile.InvalidEvents.Select(e => e.Name)];

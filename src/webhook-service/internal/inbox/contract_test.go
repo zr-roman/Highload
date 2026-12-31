@@ -33,6 +33,36 @@ func Test_Reference_Events_Become_Whole_Webhooks(t *testing.T) {
 	}
 }
 
+// The forms of time that eventTime lets through, and the moments they mean. The .NET test of EventTimeConverter reads the
+// same file, so the two patterns cannot part on any of these.
+func Test_Allowed_Forms_Of_Time_Are_Read_As_The_Same_Moment(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/contracts/event-times.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Time string `json:"time"`
+		UTC  string `json:"utc"`
+	}
+	if err = json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("no times in the file")
+	}
+	for _, tc := range cases {
+		t.Run(tc.Time, func(t *testing.T) {
+			var got eventTime
+			if err := json.Unmarshal([]byte(`"`+tc.Time+`"`), &got); err != nil {
+				t.Fatal(err)
+			}
+			if utc := timestamp(got.Time); utc != tc.UTC {
+				t.Fatalf("got %s, want %s", utc, tc.UTC)
+			}
+		})
+	}
+}
+
 // The file says what every consumer does with each event; the ledger and the history check their part in .NET.
 func Test_Invalid_Events_Are_Treated_As_The_Contract_Says(t *testing.T) {
 	raw, err := os.ReadFile("../../../../tests/contracts/invalid-events.json")
