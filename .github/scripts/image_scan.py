@@ -10,7 +10,7 @@ def scan(image, trivy):
     report = subprocess.check_output([
         "docker", "run", "--rm", "-v", "trivy-cache:/root/.cache/trivy",
         trivy, "image", "--ignore-unfixed", "--severity", "HIGH,CRITICAL",
-        "--no-progress", "--format", "json", image,
+        "--quiet", "--no-progress", "--format", "json", image,
     ])
     results = json.loads(report)["Results"]
     if not isinstance(results, list) or not results:

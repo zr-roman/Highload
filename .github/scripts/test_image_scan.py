@@ -28,6 +28,19 @@ class ImageScanTests(unittest.TestCase):
             self.assertEqual([call.args[0][-1] for call in docker.call_args_list], images)
         return summary.getvalue()
 
+    def test_trivy_uses_quiet_json_and_release_policy(self):
+        with patch("image_scan.subprocess.check_output", return_value=report()) as docker:
+            image_scan.scan("image:1", "trivy")
+        docker.assert_called_once()
+        command = docker.call_args.args[0]
+        args = command[command.index("trivy") + 1:]
+        self.assertEqual(args[0], "image")
+        for flag in ("--quiet", "--no-progress", "--ignore-unfixed"):
+            self.assertIn(flag, args)
+        for flag, value in (("--format", "json"), ("--severity", "HIGH,CRITICAL")):
+            self.assertEqual(args.count(flag), 1)
+            self.assertEqual(args[args.index(flag) + 1], value)
+
     def test_high_only_passes(self):
         self.assertIn("| 1 | 0 |", self.check_scan([report("HIGH")], 0))
 
