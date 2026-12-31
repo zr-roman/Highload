@@ -7,3 +7,13 @@ metadata:
     # capabilities, privilege escalation, no seccomp). The manifests meet it (docs/security.md); this keeps it so.
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
+---
+# Kubernetes makes this ServiceAccount itself in every namespace, and a pod that names no other one runs under it. Here
+# it gives no API token by default: a new pod is without one even if its manifest forgets to say so. A pod that does
+# need the API sets automountServiceAccountToken: true, which wins over this, and gets a ServiceAccount of its own.
+# PostgreSQL and Kafka are not affected: their operators make ServiceAccounts for them.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+automountServiceAccountToken: false
