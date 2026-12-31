@@ -12,8 +12,11 @@ COPY src/antifraud-service/pyproject.toml src/antifraud-service/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY src/antifraud-service/antifraud ./antifraud
 
-# The same base image as the build stage: the venv refers to /usr/local/bin/python3.12.
+# The same base image as the build stage: the venv refers to the Python of the image.
 FROM python:3.15-slim
+# The service never installs packages: uv did it in the build stage. pip carries its own copies of libraries, setuptools
+# 70.3.0 with CVE-2025-47273 among them, and they are updated only with pip itself.
+RUN python -m pip uninstall --yes --root-user-action=ignore pip
 RUN useradd --system --uid 10001 --no-create-home antifraud
 WORKDIR /app
 COPY --from=build /app/.venv ./.venv

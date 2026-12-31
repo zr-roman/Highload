@@ -106,6 +106,8 @@ The difference is in the base image: a chiseled image has neither a shell nor a 
 
 **Packages in the frontend image.** The base image is the `slim` variant: 21 packages instead of 71, without `curl` and the dynamic NGINX modules, which static files do not need. The Dockerfile runs `apk upgrade`, which brings the Alpine fixes released after the base image. When the image is published, this stage is always built without the cache: otherwise, with an unchanged UI, the step would come from an earlier build, without the fixes released since.
 
+**No pip in the antifraud image.** The packages are installed by uv in the build stage, and the service itself installs nothing. pip is removed from the final image because it carries its own copies of libraries: Trivy found an old setuptools with a high vulnerability there, and updating the service's dependencies does not touch it.
+
 **Actions by SHA.** Third-party actions (`docker/*`, `golangci`, `sigstore`, `astral-sh`) are pinned to a full commit SHA, with the version in a comment: a tag can be moved to other code, a SHA cannot. This matters because the same workflows publish the images and hold the key of the release GitHub App. GitHub's own `actions/*` stay on major tags. Dependabot updates the SHA and the comment together.
 
 **Dependabot.** Once a week it opens pull requests with new versions: GitHub Actions, NuGet (`Directory.Packages.props`), uv (`uv.lock` of the antifraud service), npm (the frontend and its lint tools), Go modules (webhook-service), the base images of the Dockerfiles and the images in the manifests. Each goes through the CI tests. Dependabot offers a new version no sooner than 7 days after its release (`cooldown`): substituted packages are usually found and withdrawn before that.
