@@ -137,6 +137,19 @@ public class RepeatFlawTests
         Assert.Equal((delivered, delivered), (result.LoadDelivered, result.Passed));
     }
 
+    [Theory]
+    [InlineData(6, false)]
+    [InlineData(5, true)]
+    public void Hot_429s_Are_Expected_Only_With_The_Limiter(int scenario, bool delivered)
+    {
+        var run = MatrixRun.All.Single(r => r.Id == scenario);
+        var sample = Samples.Repeat(run, 0, Samples.Outcomes(captured: 15_000), Quiet);
+        var result = sample with { K6 = sample.K6 with { HotRequests = 135_000, HotRateLimited = 135_000 } };
+
+        Assert.True(result.Valid);
+        Assert.Equal((delivered, delivered), (result.LoadDelivered, result.Passed));
+    }
+
     [Fact]
     public void Threshold_Of_The_Dropped_Iterations_Is_Not_One_Of_Performance()
     {

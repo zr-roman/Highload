@@ -101,14 +101,11 @@ public sealed record RunResult(
     /// <summary>The share of the planned payments that k6 did not send.</summary>
     public double DroppedShare => (double)K6.Dropped / ((long)Run.Rate * DurationSeconds);
 
-    /// <summary>
-    /// The stand got the load of the run. If not, the repeat stays in the medians as a result of an overload, but the rate
-    /// is not sustained, and the percentiles are too low: the answers to the payments not sent are missing from them.
-    /// A 429 to another merchant than the hot one counts as a payment not sent: the limiter refused it before any work, and
-    /// these merchants are far below the limit, so k6, for which a 429 is no failure, would not notice. The 429 of the hot
-    /// merchant are what the limiter is for.
-    /// </summary>
-    public bool LoadDelivered => (K6.Dropped + K6.OtherRateLimited) * 100 <= (long)Run.Rate * DurationSeconds * MaxLostLoadPercent;
+    /// <summary>Only the enabled limiter is expected to reject payments of the hot merchant.</summary>
+    public long LostRequests => K6.Dropped + K6.OtherRateLimited + (Run.Limiter ? 0 : K6.HotRateLimited);
+
+    /// <summary>Excess losses fail the repeat but keep it in the medians as evidence of overload.</summary>
+    public bool LoadDelivered => LostRequests * 100 <= (long)Run.Rate * DurationSeconds * MaxLostLoadPercent;
 
     /// <summary>The thresholds of latency and errors held.</summary>
     public bool PerformancePassed => K6.CrossedPerformance.Count == 0;
