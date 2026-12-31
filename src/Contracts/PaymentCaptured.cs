@@ -3,7 +3,6 @@ using System.Text.Json.Serialization;
 namespace Contracts;
 
 /// <summary>
-/// Проводка:
 /// Published by Payments.Api through the outbox after the acquirer approved the payment.
 /// Amounts are in minor units (kopecks): money never goes through floating point.
 /// For the ledger, and for the history of payments as well (stage 5): a captured payment has this event alone, the

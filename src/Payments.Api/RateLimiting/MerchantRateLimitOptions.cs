@@ -5,12 +5,12 @@ public sealed class MerchantRateLimitOptions
     public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// С какой скоростью пополняется bucket
+    /// How fast the bucket refills
     /// </summary>
     public double TokensPerSecond { get; set; } = 200;
 
     /// <summary>
-    ///  Ёмкость bucket'а, то есть сколько запросов можно отправить разом после паузы
+    /// The capacity of the bucket: how many requests can be sent at once after a pause
     /// </summary>
     public int Burst { get; set; } = 400;
 

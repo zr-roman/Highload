@@ -5,7 +5,8 @@ namespace Contracts;
 /// ledger never hears of it; the history of payments and, in stage 6, the webhooks do. A captured payment has
 /// <see cref="PaymentCaptured"/> instead, which they read as well: one event per final payment, in two topics.
 /// Why not one event for every final status: a second outbox row for each captured payment doubled the rows the relay
-/// moves, and under the load of the matrix the outbox fell a minute behind (docs/load-testing.md, «Этап 5»).
+/// moves, and under the load of the matrix the outbox fell a minute behind (docs/load-testing.md, "Stage 5: the
+/// cost of the final status event").
 /// Published by Payments.Api through the outbox, built by the statement that writes the status from the row it has
 /// just written, so there is one per payment, only if the transition really happened, and every field is what the
 /// database holds. Amounts are in minor units (kopecks).

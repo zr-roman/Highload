@@ -12,21 +12,21 @@ public sealed class RecoveryOptions
             DrillPaymentId = null;
     }
 
-    /// <summary>Пауза между проходами, когда батч пришёл неполным (зависших платежей больше нет).
-    /// Полный батч → следующий берётся сразу.</summary>
+    /// <summary>The pause between passes when the batch was not full (no more stale payments), its payments all failed, or the
+    /// bank or the antifraud was unavailable. After a full batch that made progress the next one is taken at once.</summary>
     public TimeSpan Interval { get; set; } = TimeSpan.FromSeconds(10);
 
-    /// <summary>Сколько платёж должен пролежать в очереди, чтобы его взяло восстановление.
-    /// Должен быть больше двух самых долгих саг запроса (авторизация, проверка антифрода и void, каждый вызов —
-    /// до общего таймаута своего конвейера), иначе восстановление перехватит платёж, по которому эндпоинт ещё
-    /// ждёт ответ или делает отмену.</summary>
+    /// <summary>How long a payment must stay in the queue before recovery takes it. Must be longer than two of the
+    /// longest sagas of a request (the authorization, the antifraud check and the void, each call up to the total timeout
+    /// of its pipeline): otherwise recovery takes over a payment whose endpoint still waits for an answer or is sending
+    /// the void.</summary>
     public TimeSpan StaleAfter { get; set; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Сколько зависших платежей брать из базы за один запрос. У каждой из трёх очередей (решения
-    /// банка, void и антифрод) запрос свой.</summary>
+    /// <summary>How many stale payments one query takes from the database. Each of the three queues (the decisions of
+    /// the bank, the voids and the antifraud) has a query of its own.</summary>
     public int BatchSize { get; set; } = 100;
 
-    /// <summary>Сколько платежей одной очереди восстанавливаются одновременно; очередей три, всего втрое больше.
-    /// Небольшое, потому что восстановление делит с платежами тот же rate limiter и circuit breaker.</summary>
+    /// <summary>How many payments of one queue are recovered at the same time; there are three queues, so three times as
+    /// many in all. Small, because recovery shares the rate limiter and the circuit breaker with the payments.</summary>
     public int MaxParallelism { get; set; } = 8;
 }

@@ -8,7 +8,7 @@ namespace Payments.Api.Payments;
 public sealed class PaymentCompletion(
     PaymentStore store, PaymentTransitions transitions, IOptions<FeeOptions> feeOptions, MerchantQuotas quotas, PaymentsMetrics metrics, ILogger<PaymentCompletion> logger)
 {
-    // «Провести»: после allow антифрода или fail open, только из 'authorized' (сага).
+    // After an allow of the antifraud or a fail open, only from 'authorized' (the saga).
     // Returns the fee; null if the payment had moved on.
     public async Task<long?> CaptureAsync(Payment payment, SagaPath path, CancellationToken cancellationToken)
     {
@@ -26,7 +26,6 @@ public sealed class PaymentCompletion(
         }
     }
 
-    // «Отклонить».
     public async Task<bool> DeclineOnBankDenialAsync(Payment payment, CancellationToken cancellationToken)
     {
         var statusChanged = await store.MarkDeclinedAsync(payment.Id, Key(payment), cancellationToken);
@@ -37,7 +36,7 @@ public sealed class PaymentCompletion(
         return statusChanged;
     }
 
-    // «Отменено»: the bank says it holds nothing. The metric of voids is the saga's, by reason (PaymentsMetrics.Voided).
+    // The bank says it holds nothing. The metric of voids is the saga's, by reason (PaymentsMetrics.Voided).
     public async Task<bool> RecordVoidedAsync(Payment payment, CancellationToken cancellationToken) =>
         await store.MarkVoidedAsync(payment.Id, Key(payment), cancellationToken);
 

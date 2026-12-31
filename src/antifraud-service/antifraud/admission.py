@@ -4,7 +4,7 @@ Without it an overloaded process takes every request, and they queue in its even
 but the process gets to the answer later than ANTIFRAUD_REDIS_TIMEOUT_MS: the timeout fires, and the check that has
 cost its processor ends in 503 all the same. The more overload, the more processor goes to checks already lost: at
 1500 checks a second four processes gave about 70 decisions a second instead of the 1000 they give at 1000
-(docs/load-testing.md, "Обвал за пределом мощности").
+(docs/load-testing.md, "Collapse beyond capacity").
 
 With the limit, a check over it gets 503 at once, without parsing the body and without Redis: the checks taken stay
 within the budget, decisions a second stay near the capacity, and only the excess gets "outcome unknown" — in a

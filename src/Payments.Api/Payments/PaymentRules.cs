@@ -44,7 +44,7 @@ public static class PaymentRules
 
 public sealed class FeeOptions
 {
-    /// <summary>Комиссия в базовых пунктах: 200 б.п. = 2 %.</summary>
+    /// <summary>The fee in basis points: 200 bps = 2%.</summary>
     public int Bps { get; set; } = 200;
 
     /// <summary>

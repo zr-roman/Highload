@@ -285,10 +285,10 @@ internal static partial class PaymentRecoveryLog
     [LoggerMessage(EventId = 1046, Level = LogLevel.Warning, Message = "{Dependency} unavailable, recovery paused for {Interval}")]
     internal static partial void Paused(ILogger logger, RecoveryDependency dependency, TimeSpan interval);
 
-    [LoggerMessage(EventId = 1047, Level = LogLevel.Error, Message = "Разбор батча сломался (очередь {Queue}), ретрай через {Interval}.")]
+    [LoggerMessage(EventId = 1047, Level = LogLevel.Error, Message = "Recovery pass failed (queue {Queue}), retrying in {Interval}")]
     internal static partial void PassFailed(ILogger logger, Exception? exception, RecoveryDependency queue, TimeSpan interval);
 
-    [LoggerMessage(EventId = 1048, Level = LogLevel.Information, Message = "Очередь {Queue}, всего платежей: проведено={Captured}, отклонено={Declined}, отменено={Voided}, пропущено={Skipped}, обработаны ранее={PreviouslyResolved}.")]
+    [LoggerMessage(EventId = 1048, Level = LogLevel.Information, Message = "Recovery queue {Queue}: captured={Captured}, declined={Declined}, voided={Voided}, skipped={Skipped}, previously resolved={PreviouslyResolved}")]
     internal static partial void Summary(ILogger logger, RecoveryDependency queue, int captured, int declined, int voided, int skipped, int previouslyResolved);
 
     [LoggerMessage(EventId = 1049, Level = LogLevel.Information, Message = "Payment {PaymentId} recovered as {Status}: {Reason}")]
@@ -297,7 +297,7 @@ internal static partial class PaymentRecoveryLog
     [LoggerMessage(EventId = 1050, Level = LogLevel.Information, Message = "Payment {PaymentId} was previously resolved")]
     internal static partial void PreviouslyResolved(ILogger logger, Guid paymentId);
 
-    [LoggerMessage(EventId = 1051, Level = LogLevel.Error, Message = "Ошибка при восстановлении платежа {PaymentId}")]
+    [LoggerMessage(EventId = 1051, Level = LogLevel.Error, Message = "Failed to recover payment {PaymentId}")]
     internal static partial void RecoveryFailed(ILogger logger, Exception? exception, Guid paymentId);
 
     [LoggerMessage(EventId = 1052, Level = LogLevel.Error, Message = "Payment {PaymentId} needs manual recovery review after repeated failures")]

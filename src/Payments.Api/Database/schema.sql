@@ -52,7 +52,7 @@ END $$;
 -- written by the statement that writes the payment and deleted by the one that gives it a final status (captured,
 -- declined, voided; one whose void is owed leaves it later, see bank_void_owed below), so the search reads the payments in progress, not the whole history. An index on payments for the search would not do: a partial
 -- one, WHERE status = 'created', makes status an indexed column, and the status change stops being a HOT update.
--- At 1500 payments a second that cost p99 400 -> 671 ms (docs/load-testing.md, «Индекс для поиска зависших»).
+-- At 1500 payments a second that cost p99 400 -> 671 ms (docs/load-testing.md, "Index for finding stuck payments").
 --
 -- Created together with its rows: the payments left in progress before the queue existed, which recovery would
 -- never find otherwise. Only when the table is new, so later starts do not scan payments; schema.sql runs under an

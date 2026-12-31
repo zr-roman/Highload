@@ -2,28 +2,20 @@ namespace Payments.Api.Payments;
 
 public enum PaymentStatus
 {
-    /// <summary>
-    /// Создан
-    /// </summary>
     Created,
 
     /// <summary>
-    /// Банк одобрил, решение антифрода ещё не принято (сага, этап 4)
+    /// The bank approved, the antifraud has not decided yet (the saga, stage 4)
     /// </summary>
     Authorized,
 
-    /// <summary>
-    /// Проведен
-    /// </summary>
     Captured,
 
-    /// <summary>
-    /// Отклонен
-    /// </summary>
     Declined,
 
     /// <summary>
-    /// Авторизация отменена в банке (void), деньги не списаны
+    /// No money is taken. Written before the void is sent to the bank after a deny of the antifraud or a timeout
+    /// reversal, so the bank may still hold the money: the void is then owed (bank_void_owed in pending_payments)
     /// </summary>
     Voided,
 }

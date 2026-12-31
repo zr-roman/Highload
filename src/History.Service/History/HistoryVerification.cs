@@ -34,7 +34,7 @@ public sealed record VerificationReport(
 
 /// <summary>
 /// Compares every final payment of PostgreSQL with its document in the history, both ways, field by field. The history
-/// is a copy that keeps no guarantee (README, «Гарантии и их цена»), so this is how one knows that the copy is whole
+/// is a copy that keeps no guarantee (README, "Guarantees and their cost"), so this is how one knows that the copy is whole
 /// after a backfill, an outage of MongoDB, or a consumer that fell behind.
 /// </summary>
 /// <remarks>

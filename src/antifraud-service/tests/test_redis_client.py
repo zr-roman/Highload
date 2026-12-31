@@ -2,7 +2,8 @@
 
 Against servers that take the connection and never answer, the way a Sentinel short of processor looks to the
 client. Before the fix redis-py retried the connection to each Sentinel 10 times with pauses up to a second: a check
-whose three Sentinels were slow answered 503 after 29 s (docs/load-testing.md, "Этап 4: учения саги на стенде").
+whose three Sentinels were slow answered 503 after 29 s (docs/load-testing.md, "Stage 4: saga drills in the
+Kubernetes cluster").
 """
 
 import asyncio

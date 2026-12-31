@@ -80,14 +80,14 @@ func (b *Bank) Authorize(req AuthorizationRequest) (Authorization, error) {
 
 	d, ok := b.decisions[req.PaymentID]
 
-	// Отмена пришла раньше авторизации: холд не ставится, платёж остаётся отменённым.
+	// The void came before the authorization: no hold is placed, the payment stays voided.
 	if ok && !d.decided() {
 		d.request = req // from now on a request with other details is a conflict, as for any payment
 		b.decisions[req.PaymentID] = d
 		return d.authorization, nil
 	}
 
-	// Платёж уже был: те же данные — сохранённый ответ, другие — конфликт.
+	// A repeated payment: the same details get the saved answer, others are a conflict.
 	if ok {
 		if req != d.request {
 			return Authorization{}, ErrConflict
@@ -95,7 +95,6 @@ func (b *Bank) Authorize(req AuthorizationRequest) (Authorization, error) {
 		return d.authorization, nil
 	}
 
-	// Новый платёж: решить, запомнить, ответить.
 	auth := Authorization{DecidedAt: time.Now().UTC(), Status: StatusApproved, PaymentID: req.PaymentID}
 	if b.cfg.DeclineMerchants.Contains(req.MerchantID) || b.chance(b.cfg.DeclinePercent) {
 		auth.Status = StatusDeclined

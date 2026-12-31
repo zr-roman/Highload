@@ -54,7 +54,7 @@ func (b *Bank) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !sleep(r.Context(), b.processingDelay()) {
-		return // клиент ушёл, пока банк «думал»: решения нет, отвечать некому
+		return // the client left while the bank was "thinking": no decision, nobody to answer
 	}
 
 	auth, err := b.Authorize(req)
@@ -68,7 +68,7 @@ func (b *Bank) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if b.chance(b.cfg.SlowPercent) && !sleep(r.Context(), b.cfg.SlowDelay) {
-		return // клиент не дождался, но решение уже лежит в банке
+		return // the client gave up waiting, but the bank already has the decision
 	}
 
 	writeJSON(w, http.StatusOK, auth)
@@ -146,9 +146,9 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	defer timer.Stop()
 
 	select {
-	case <-timer.C: // время вышло: дождались
+	case <-timer.C:
 		return true
-	case <-ctx.Done(): // запрос отменили раньше
+	case <-ctx.Done():
 		return false
 	}
 }

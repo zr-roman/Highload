@@ -4,12 +4,11 @@ using System.Diagnostics;
 namespace Payments.Api.Database;
 
 /// <summary>
-/// Сессионная блокировка на отдельном соединении;
-/// процесс умер — соединение закрылось — лидером стал другой экземпляр;
-/// соединение простаивает, но не в состоянии «idle in transaction».
-/// Пока объект жив, сервис — лидер, а DisposeAsync отпускает блокировку явно: соединение возвращается в пул,
-/// и сессия с блокировкой живёт дальше. DISCARD ALL снял бы её, только когда соединение снова возьмут из пула,
-/// а с No Reset On Close=true его нет совсем.
+/// A session lock on a connection of its own: when the process dies, the connection closes and another instance becomes
+/// the leader. The connection is idle, but not "idle in transaction".
+/// The service is the leader while this object lives. DisposeAsync frees the lock explicitly, because the connection goes
+/// back to the pool and the session lives on with the lock. DISCARD ALL would free it only when the connection is next
+/// taken from the pool, and with No Reset On Close=true it is not sent at all.
 /// </summary>
 internal sealed class AdvisoryLeaderLock : IAsyncDisposable
 {
