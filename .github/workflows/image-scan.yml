@@ -24,29 +24,9 @@ jobs:
       # The only place with the version and the digest of Trivy.
       - name: Read the Trivy image
         run: awk '/^FROM /{print "TRIVY_IMAGE=" $2; found=1} END{exit !found}' ci/trivy/Dockerfile >> "$GITHUB_ENV"
-      # The threshold of the release: HIGH and CRITICAL with a fix are shown, only CRITICAL fails the run. Every image is
-      # checked before that, not only up to the first bad one. Exit code 10 tells a vulnerability from an error of Trivy
-      # itself (1): an image that could not be checked fails the run too.
+      - name: Test the scan policy
+        run: python3 -m unittest discover -s .github/scripts -p 'test_image_scan.py'
       - name: Scan the images of main
         run: |
           images=$(yq '.images[] | .newName + ":" + .newTag' deploy/k8s/kustomization.yaml)
-          test -n "$images"  # nothing found: the file has changed its form
-          trivy() {
-            docker run --rm -v trivy-cache:/root/.cache/trivy "$TRIVY_IMAGE" image --ignore-unfixed "$@"
-          }
-          failed=0
-          printf '| Image | Critical with a fix |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
-          for image in $images; do
-            echo "::group::$image"
-            trivy --severity HIGH,CRITICAL --no-progress "$image" || true
-            echo "::endgroup::"
-            code=0
-            trivy --severity CRITICAL --exit-code 10 --quiet --skip-db-update "$image" > /dev/null || code=$?
-            case "$code" in
-              0) result="no" ;;
-              10) result="**yes**"; failed=1; echo "::error::$image has a critical vulnerability with a fix" ;;
-              *) result="**not checked**"; failed=1; echo "::error::Trivy could not check $image" ;;
-            esac
-            echo "| \`$image\` | $result |" >> "$GITHUB_STEP_SUMMARY"
-          done
-          exit "$failed"
+          python3 .github/scripts/image_scan.py <<< "$images"
