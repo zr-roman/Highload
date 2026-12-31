@@ -20,14 +20,31 @@ jobs:
         with:
           persist-credentials: false
       # Use the PR's pin, shared by both release pipelines and the weekly scan.
-      - name: Validate the image reference and run Trivy
+      - name: Validate the pinned image and verify the Trivy version
         shell: bash
         run: |
           image=$(awk '/^FROM /{print $2}' ci/trivy/Dockerfile)
-          if [[ ! "$image" =~ ^aquasec/trivy:[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}$ ]]; then
+          if [[ ! "$image" =~ ^aquasec/trivy:([0-9]+\.[0-9]+\.[0-9]+)@sha256:[a-f0-9]{64}$ ]]; then
             echo "::error file=ci/trivy/Dockerfile::Expected one aquasec/trivy version pinned by SHA-256"
             exit 1
           fi
+          expected="${BASH_REMATCH[1]}"
           docker pull "$image"
-          docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
-            --security-opt=no-new-privileges "$image" --version
+          output=$(docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges "$image" --version)
+          # Ignore database metadata, but require exactly one complete Version line.
+          if ! actual=$(awk '
+            $1 == "Version:" { count++; version = $2; if (NF != 2) invalid = 1 }
+            END {
+              if (count != 1 || invalid || version !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+              print version
+            }
+          ' <<< "$output"); then
+            echo "::error::Expected exactly one valid Version line from trivy --version"
+            exit 1
+          fi
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error file=ci/trivy/Dockerfile::Expected Trivy $expected, got $actual"
+            exit 1
+          fi
+          echo "Verified Trivy $actual"
