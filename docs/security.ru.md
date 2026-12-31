@@ -102,7 +102,9 @@ k3s применяет NetworkPolicy сам: в него встроен конт
 
 **Выпущенные образы раз в неделю.** Проверка в CI видит образ только при сборке, а сервис, который никто не меняет, не пересобирается месяцами. Поэтому по понедельникам workflow [Released images](../.github/workflows/image-scan.yml) проверяет образы, теги которых записаны в `deploy/k8s/kustomization.yaml` на `main`, то есть те, что работают в кластере. Порог тот же: критическая уязвимость с исправлением роняет прогон, и GitHub присылает письмо. Запустить проверку можно и вручную, на вкладке Actions. Исправление — обновить пакет или базовый образ, обычно через pull request от Dependabot: после этого CI пересоберёт сервис. Если базовый образ исправили под тем же тегом, сервис пересоберёт любой коммит, меняющий его исходники.
 
-**Закреплённые версии.** Trivy запускается из образа `aquasec/trivy` фиксированной версии, а не через `trivy-action` и не `latest`: в марте 2026 теги `trivy-action` и образ `latest` подменили на версии, крадущие секреты CI. Закреплённая версия и проверенный релиз — защита от этого класса атак; обновлять её — осознанным коммитом.
+**Закреплённые версии.** Trivy запускается из образа `aquasec/trivy` фиксированной версии, а не через `trivy-action` и не `latest`: в марте 2026 теги `trivy-action` и образ `latest` подменили на версии, крадущие секреты CI. Поэтому образ закреплён по digest и в одном месте, [.github/trivy/Dockerfile](../.github/trivy/Dockerfile): все три workflow читают его оттуда. Новую версию Dependabot предлагает не раньше чем через 7 дней после выхода, а вливается она осознанно.
+
+**Свежие пакеты в образе фронтенда.** Его Dockerfile выполняет `apk upgrade`: так в образ попадают исправления Alpine, вышедшие после базового образа. При публикации этот этап всегда собирается без кэша: иначе при неизменном интерфейсе шаг взялся бы из прошлой сборки, без исправлений, вышедших после неё.
 
 **Actions по SHA.** Сторонние actions (`docker/*`, `golangci`, `sigstore`, `astral-sh`) закреплены полным SHA коммита, версия — в комментарии: тег можно перевесить на другой код, SHA — нет. Это важно, потому что те же workflow публикуют образы и держат ключ релизного GitHub App. Собственные `actions/*` GitHub остаются на мажорных тегах. Dependabot обновляет SHA вместе с комментарием.
 
@@ -191,5 +193,6 @@ cosign verify $frontendId $iss ghcr.io/zr-roman/frontend:<тег>
 cosign verify-attestation --type cyclonedx $frontendId $iss ghcr.io/zr-roman/frontend:<тег> > $null
 
 # Образ: то же сканирование, что в CI
-docker run --rm aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --ignore-unfixed --no-progress ghcr.io/zr-roman/ledger-service:<тег>
+$trivy = (Select-String '^FROM (\S+)' .github/trivy/Dockerfile).Matches[0].Groups[1].Value
+docker run --rm $trivy image --severity HIGH,CRITICAL --ignore-unfixed --no-progress ghcr.io/zr-roman/ledger-service:<тег>
 ```
