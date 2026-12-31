@@ -46,7 +46,7 @@ class Settings:
             raise ValueError(f"ANTIFRAUD_DENY_MERCHANTS must be empty or FROM-TO with 0 < FROM <= TO, got {low}-{high}")
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         return cls(
             grpc_bind=os.environ.get("ANTIFRAUD_GRPC_BIND", ""),
             redis_url=os.environ.get("ANTIFRAUD_REDIS_URL", "redis://127.0.0.1:6379/0"),

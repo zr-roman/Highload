@@ -60,7 +60,7 @@ jobs:
           cache: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: '3.12'
+          python-version: '3.15'
       - run: npm ci --prefix frontend
       - name: Collect coverage before scanner changes MSBuild settings
         shell: pwsh
@@ -89,7 +89,7 @@ jobs:
             '/d:sonar.inclusions=src/**/*.cs,src/antifraud-service/antifraud/**/*.py,src/bank-emulator/**/*.go,src/bank-emulator/go.mod,frontend/src/**/*.ts,frontend/src/**/*.tsx' \
             '/d:sonar.exclusions=**/obj/**,**/bin/**,**/node_modules/**,**/.venv/**,**/*_test.go,**/*.test.ts,**/*.test.tsx,**/*.spec.ts,**/*.spec.tsx,**/*.d.ts,frontend/src/testing.ts,frontend/src/test-setup.ts,**/*_pb2.py,**/*_pb2_grpc.py' \
             /d:sonar.coverageReportPaths=artifacts/coverage/report/SonarQube.xml \
-            /d:sonar.python.version=3.12,3.15 \
+            /d:sonar.python.version=3.15 \
             /d:sonar.python.coverage.reportPaths=artifacts/coverage/python/coverage.xml \
             /d:sonar.go.coverage.reportPaths=artifacts/coverage/go/coverage.out \
             /d:sonar.javascript.lcov.reportPaths=artifacts/coverage/frontend/lcov.info
