@@ -67,6 +67,7 @@ The pods of `highload` have these settings:
 - `seccompProfile: RuntimeDefault`: the standard system call filter of the container runtime;
 - `allowPrivilegeEscalation: false`: a process will not get more rights than it started with (setuid files will not help);
 - `capabilities: drop: [ALL]`: not a single kernel privilege; services on ports above 1024 do not need them;
+- `automountServiceAccountToken: false`: the pod gets no token for the Kubernetes API, since none of these services calls it. PostgreSQL and Kafka are the exception: their operators' pods do need the API;
 - `readOnlyRootFilesystem: true`: everywhere except Kafka, whose image writes the broker config to `/opt/kafka/config` at startup. Those that need to write somewhere (the .NET services, antifraud) are given an in-memory `/tmp` of up to 64 MiB. The dashboard keeps its telemetry database in `/tmp`, so it has an ordinary `emptyDir` on disk of up to 1 GiB.
 
 The user is specified as a numeric ID where the image gives a name or starts as root: from a name Kubernetes cannot check that it is not root, and refuses to start the pod.
@@ -99,6 +100,8 @@ The first results for the images already published:
 The difference is in the base image: a chiseled image has neither a shell nor a package manager, only what is needed to run .NET, so there are 8 packages against 87 and fewer places for vulnerabilities to appear. The zlib vulnerability of the antifraud service will go away with the next build: a release rebuilds the image on a fresh `python:3.12-slim`.
 
 **Pinned versions.** Trivy runs from the `aquasec/trivy` image of a fixed version, not through `trivy-action` and not from `latest`: in March 2026 the `trivy-action` tags and the `latest` image were replaced with versions that steal CI secrets. A pinned version and a verified release protect against this class of attack; it should be updated by a deliberate commit.
+
+**Actions by SHA.** Third-party actions (`docker/*`, `golangci`, `sigstore`, `astral-sh`) are pinned to a full commit SHA, with the version in a comment: a tag can be moved to other code, a SHA cannot. This matters because the same workflows publish the images and hold the key of the release GitHub App. GitHub's own `actions/*` stay on major tags. Dependabot updates the SHA and the comment together.
 
 **Dependabot.** Once a week it opens pull requests with new versions: GitHub Actions, NuGet (`Directory.Packages.props`), uv (`uv.lock` of the antifraud service), npm (the frontend and its lint tools), Go modules (webhook-service), the base images of the Dockerfiles and the images in the manifests. Each goes through the CI tests. Dependabot offers a new version no sooner than 7 days after its release (`cooldown`): substituted packages are usually found and withdrawn before that.
 
@@ -153,6 +156,9 @@ dotnet list payments-platform.slnx package --vulnerable --include-transitive
 # Policies and pods
 kubectl -n highload get networkpolicy
 kubectl -n highload get pods
+
+# The pods have no API token: the command prints only the pods of the PostgreSQL and Kafka operators
+kubectl -n highload get pods -o json | ConvertFrom-Json | ForEach-Object items | Where-Object { $_.spec.volumes.name -like 'kube-api-access-*' } | ForEach-Object { $_.metadata.name }
 
 # Network: without the label Redis does not let you in, with the antifraud label it does. The pod itself meets restricted, otherwise admission would not let it in.
 $sc = '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"np-test","image":"busybox:1.37","command":["nc","-zv","-w","3","redis-0.redis","6379"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'

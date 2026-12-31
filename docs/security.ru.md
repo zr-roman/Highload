@@ -67,6 +67,7 @@ k3s применяет NetworkPolicy сам: в него встроен конт
 - `seccompProfile: RuntimeDefault` — стандартный фильтр системных вызовов среды выполнения;
 - `allowPrivilegeEscalation: false` — процесс не получит больше прав, чем при старте (setuid-файлы не помогут);
 - `capabilities: drop: [ALL]` — ни одной привилегии ядра; сервисам на портах выше 1024 они не нужны;
+- `automountServiceAccountToken: false` — под не получает токен API Kubernetes: ни один из этих сервисов к нему не обращается. Исключение — PostgreSQL и Kafka: подам их операторов API нужен;
 - `readOnlyRootFilesystem: true` — у всех, кроме Kafka: её образ при старте пишет конфиг брокера в `/opt/kafka/config`. Тем, кому нужно куда-то писать (.NET-сервисы, antifraud), дан `/tmp` в памяти, до 64 МиБ. У dashboard в `/tmp` лежит база телеметрии, поэтому там обычный `emptyDir` на диске, до 1 ГиБ.
 
 Пользователь задан числом там, где образ называет его по имени или стартует от root: по имени Kubernetes не может проверить, что это не root, и отказывается запускать под.
@@ -99,6 +100,8 @@ k3s применяет NetworkPolicy сам: в него встроен конт
 Разница — в базовом образе: в chiseled-образе нет ни shell, ни пакетного менеджера, только то, что нужно для запуска .NET, — 8 пакетов против 87, и уязвимостям меньше где появиться. Уязвимость zlib у antifraud уйдёт со следующей сборкой: релиз пересобирает образ на свежем `python:3.12-slim`.
 
 **Закреплённые версии.** Trivy запускается из образа `aquasec/trivy` фиксированной версии, а не через `trivy-action` и не `latest`: в марте 2026 теги `trivy-action` и образ `latest` подменили на версии, крадущие секреты CI. Закреплённая версия и проверенный релиз — защита от этого класса атак; обновлять её — осознанным коммитом.
+
+**Actions по SHA.** Сторонние actions (`docker/*`, `golangci`, `sigstore`, `astral-sh`) закреплены полным SHA коммита, версия — в комментарии: тег можно перевесить на другой код, SHA — нет. Это важно, потому что те же workflow публикуют образы и держат ключ релизного GitHub App. Собственные `actions/*` GitHub остаются на мажорных тегах. Dependabot обновляет SHA вместе с комментарием.
 
 **Dependabot.** Раз в неделю pull request'ы с новыми версиями: GitHub Actions, NuGet (`Directory.Packages.props`), uv (`uv.lock` antifraud), npm (фронтенд и его линтеры), модули Go (webhook-service), базовые образы Dockerfile и образы в манифестах. Каждый проходит тесты CI. Новую версию Dependabot предлагает не раньше чем через 7 дней после выхода (`cooldown`): подменённые пакеты обычно находят и отзывают раньше.
 
@@ -153,6 +156,9 @@ dotnet list payments-platform.slnx package --vulnerable --include-transitive
 # Политики и поды
 kubectl -n highload get networkpolicy
 kubectl -n highload get pods
+
+# У подов нет токена API: команда печатает только поды операторов PostgreSQL и Kafka
+kubectl -n highload get pods -o json | ConvertFrom-Json | ForEach-Object items | Where-Object { $_.spec.volumes.name -like 'kube-api-access-*' } | ForEach-Object { $_.metadata.name }
 
 # Сеть: без метки к Redis не пустит, с меткой antifraud — пустит. Под сам соответствует restricted, иначе его не пустит admission.
 $sc = '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"np-test","image":"busybox:1.37","command":["nc","-zv","-w","3","redis-0.redis","6379"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
