@@ -65,10 +65,10 @@ images:
     newTag: 8b49fdb3f430
     newName: ghcr.io/zr-roman/payments-api
   - name: ledger-service
-    newTag: 8b49fdb3f430
+    newTag: 139e3e11c6ae
     newName: ghcr.io/zr-roman/ledger-service
   - name: history-service
-    newTag: 8b49fdb3f430
+    newTag: 139e3e11c6ae
     newName: ghcr.io/zr-roman/history-service
   - name: bank-emulator
     newTag: 8b49fdb3f430
