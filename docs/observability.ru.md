@@ -57,7 +57,7 @@ History.Service экспортирует метрики чтения через 
 
 - **kube-prometheus-stack** ставит Argo CD из Helm-чарта: [deploy/argocd/monitoring.yaml](../deploy/argocd/monitoring.yaml), значения — [deploy/monitoring/values.yaml](../deploy/monitoring/values.yaml). Правила алертов — [deploy/k8s/alerts.yaml](../deploy/k8s/alerts.yaml), их проверяет CI (раздел [«Алерты саги»](#алерты-саги)); Alertmanager отправляет сработавшие алерты в Telegram, боту `@HighloadAlert192832Bot` (токен — SealedSecret `deploy/monitoring/secrets/alertmanager-telegram-sealed.yaml`): критичные повторяются раз в час, предупреждения раз в 4 часа, «resolved» приходит тоже. Те же алерты видны в его интерфейсе и в Grafana. Стандартные правила чарта выключены: они написаны для kubeadm, и на k3s часть из них горит постоянно.
 - **Метрики сервисов приходят по OTLP**, а не через scrape. Сервисы отправляют их в Collector ([deploy/k8s/otel-collector.yaml](../deploy/k8s/otel-collector.yaml)), тот — в OTLP-приёмник Prometheus и в Aspire dashboard. Имена при переводе: точки → `_`, у счётчиков `_total`, единица — суффиксом (`ledger.payment.delay`, мс → `ledger_payment_delay_milliseconds`), `service.name` → `job`, `service.instance.id` → `instance`.
-- **Traefik, Argo CD и Kafka Exporter** Prometheus опрашивает сам: PodMonitor и ServiceMonitor в [deploy/k8s/monitors.yaml](../deploy/k8s/monitors.yaml). Экспортёр Strimzi читает сохранённые смещения группы `ledger` даже без активных потребителей (`showAllOffsets: true`). Доступ к внутреннему порту Kafka задают политики Strimzi и [network-policies-egress.yaml](../deploy/k8s/network-policies-egress.yaml).
+- **Traefik, Argo CD, Kafka Exporter и экспортеры Redis** Prometheus опрашивает сам: PodMonitor и ServiceMonitor в [deploy/k8s/monitors.yaml](../deploy/k8s/monitors.yaml). Экспортёр Strimzi читает сохранённые смещения группы `ledger` даже без активных потребителей (`showAllOffsets: true`). Доступ к внутреннему порту Kafka задают политики Strimzi и [network-policies-egress.yaml](../deploy/k8s/network-policies-egress.yaml).
 - **Дашборды — JSON в [deploy/k8s/dashboards](../deploy/k8s/dashboards)**, kustomize собирает из них ConfigMap с меткой `grafana_dashboard: "1"`, sidecar Grafana находит его и кладёт файлы на диск. Правка дашборда — коммит, как и всё остальное. Изменённый в интерфейсе дашборд при следующей синхронизации вернётся к версии из git.
 - **Мониторинг живёт на server-0**: Prometheus, kube-state-metrics, Grafana и Collector закреплены за нодой control-plane. Почему — в находках.
 
@@ -98,6 +98,7 @@ History.Service экспортирует метрики чтения через 
 | Ноды | Ready по мнению Kubernetes |
 | Доступные реплики, рестарты | Readiness и падения контейнеров |
 | HPA | Сколько реплик есть и сколько хочет HPA, загрузка CPU против цели, CPU по подам |
+| Redis: память | Данные к `maxmemory`, вытесненные ключи в секунду, память контейнера к лимиту ([память Redis](redis.ru.md#память)) |
 
 Вертикальные пунктиры на обоих — синхронизации Argo CD: видно, какой коммит что поменял.
 

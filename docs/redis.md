@@ -42,16 +42,28 @@ The same day the three keys were written together on the cluster's version, 8.12
 | 100 | 360,000 | 179 MB | 203 MB | 0 |
 | 200 | 720,000 | 192 MB | 212 MB | 853,371 |
 
+An hour written at once contains no expired keys. Under a constant load Redis removes them late, and they take memory for a while longer. On 31 Dec 2026 the same script was run with `-Steady`: the hour squeezed into a minute (60 times the rate, a 60th of the TTL), 2.5 minutes per rate, Redis 8.12, the same machine:
+
+| Checks per second | Peak of the data | Peak of the process | Keys above the live ones | Keys dropped |
+|---|---|---|---|---|
+| 50 | 107 MB | 120 MB | 39% | 0 |
+| 75 | 188 MB | 201 MB | 44% | 0 |
+| 100 | 193 MB | 212 MB | 25% | 1,338,145 |
+
+The squeeze overstates the effect: keys expire 60 times faster than in the cluster. At the real rate, 100 per second with a TTL of an hour, the surplus reached 9% in 6 minutes and was still growing; where it stops was not measured.
+
 - **Decisions used to live for a day.** At a constant 50 checks per second that is about 1.2 GB, and by calculation the pod's 256 MB would run out in about 4.5 hours. This was not reproduced in the cluster.
-- **The limit is `maxmemory 192mb`** with a pod limit of 256 MB: the rest is for the overhead of the process. The limit is enough for about 100 checks per second held constantly.
+- **The limit is `maxmemory 192mb`** with a pod limit of 256 MB: the rest is for the overhead of the process. The limit is enough for about 75 checks per second held constantly. At 100 the live keys alone still fit, but not together with the expired ones.
 - **Above that Redis drops the keys unused for longest** (`volatile-lru`). At 200 per second there were no write errors. In a separate trial on 7.0.15 with 600,000 payments the fresh counters and the rate limits survived. `volatile-ttl` dropped them: they expire first. A dropped counter gives a merchant up to one more limit for its minute ([limitations](limitations.md)).
-- **There is no alert on Redis memory.** Dropped keys are seen in `evicted_keys` ("How to check").
+- **What watches it.** An exporter in the pod of each instance (`redis_exporter`), three panels on the dashboard «Highload · Устойчивость» (Resilience), and two warnings: `RedisEvictingKeys`, when keys have been dropped for 10 minutes, and `RedisMetricsUnavailable`, when fewer than three instances have reported their metrics for 5 minutes. A drop is not a failure in itself: the oldest keys go first, often already expired. There is no alert on the percentage of memory, it would repeat the first one.
+- **Checks repeated after a drop are not counted.** The decision and the mark usually go together, and then the antifraud service cannot tell such a payment from a new one. Look at the dropped keys together with the age of payments in `authorized`.
 - **In docker-compose there is no limit:** the load matrix runs there at higher rates.
 
 To repeat the measurement on 8.12 (needs Docker, does not touch the stand):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File load\redis-memory.ps1
+powershell -ExecutionPolicy Bypass -File load\redis-memory.ps1 -Steady -Rates "50,75,100"
 ```
 
 ## Experiment: master failure under load
