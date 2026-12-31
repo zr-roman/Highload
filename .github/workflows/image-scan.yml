@@ -1,0 +1,53 @@
+# Checks the released images once a week. Backend CI and Frontend CI scan an image only when they build it, and a
+# service that nobody changes is not rebuilt for months: a vulnerability found in the meantime would go unnoticed.
+# The images are the ones deploy/k8s/kustomization.yaml on main names, that is, the ones Argo CD keeps in the cluster.
+name: Released images
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Monday, 06:17 UTC: not on the hour, when GitHub delays scheduled runs the most
+  workflow_dispatch:
+
+permissions:
+  contents: read # the images are public: no login to ghcr.io is needed
+
+env:
+  # The version of backend-ci.yml and frontend-ci.yml, for the same reasons: change all three together.
+  TRIVY_VERSION: "0.76.2"
+
+jobs:
+  scan:
+    name: Trivy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main # also when started by hand from another branch
+          persist-credentials: false
+      # The threshold of the release: HIGH and CRITICAL with a fix are shown, only CRITICAL fails the run. Every image is
+      # checked before that, not only up to the first bad one. Exit code 10 tells a vulnerability from an error of Trivy
+      # itself (1): an image that could not be checked fails the run too.
+      - name: Scan the images of main
+        run: |
+          images=$(yq '.images[] | .newName + ":" + .newTag' deploy/k8s/kustomization.yaml)
+          test -n "$images"  # nothing found: the file has changed its form
+          trivy() {
+            docker run --rm -v trivy-cache:/root/.cache/trivy "aquasec/trivy:${TRIVY_VERSION}" image --ignore-unfixed "$@"
+          }
+          failed=0
+          printf '| Image | Critical with a fix |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          for image in $images; do
+            echo "::group::$image"
+            trivy --severity HIGH,CRITICAL --no-progress "$image" || true
+            echo "::endgroup::"
+            code=0
+            trivy --severity CRITICAL --exit-code 10 --quiet --skip-db-update "$image" > /dev/null || code=$?
+            case "$code" in
+              0) result="no" ;;
+              10) result="**yes**"; failed=1; echo "::error::$image has a critical vulnerability with a fix" ;;
+              *) result="**not checked**"; failed=1; echo "::error::Trivy could not check $image" ;;
+            esac
+            echo "| \`$image\` | $result |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$failed"
