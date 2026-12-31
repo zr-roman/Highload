@@ -76,7 +76,7 @@ The user is specified as a numeric ID where the image gives a name or starts as 
 | Service | User | Why |
 |---|---|---|
 | payments-api, ledger-service | 1654 from the image | `aspnet:10.0-noble-chiseled` is already without root |
-| frontend | 101 from the image | `nginx-unprivileged`, listens on port 8080 |
+| frontend | 101 from the image | `nginx-unprivileged` (slim), listens on port 8080 |
 | bank-emulator | 65532 from the image | `distroless/static:nonroot` |
 | antifraud | 10001 | `USER antifraud` in the Dockerfile |
 | redis | 999:1000 | the image starts as root and switches to `redis` itself; here it is `redis` from the start |
@@ -104,7 +104,7 @@ The difference is in the base image: a chiseled image has neither a shell nor a 
 
 **Pinned versions.** Trivy runs from the `aquasec/trivy` image of a fixed version, not through `trivy-action` and not from `latest`: in March 2026 the `trivy-action` tags and the `latest` image were replaced with versions that steal CI secrets. So the image is pinned by digest, and in one place, [ci/trivy/Dockerfile](../ci/trivy/Dockerfile): all three workflows read it from there. Dependabot offers a new version no sooner than 7 days after its release, and it is merged deliberately.
 
-**Fresh packages in the frontend image.** Its Dockerfile runs `apk upgrade`, which brings the Alpine fixes released after the base image. When the image is published, this stage is always built without the cache: otherwise, with an unchanged UI, the step would come from an earlier build, without the fixes released since.
+**Packages in the frontend image.** The base image is the `slim` variant: 21 packages instead of 71, without `curl` and the dynamic NGINX modules, which static files do not need. The Dockerfile runs `apk upgrade`, which brings the Alpine fixes released after the base image. When the image is published, this stage is always built without the cache: otherwise, with an unchanged UI, the step would come from an earlier build, without the fixes released since.
 
 **Actions by SHA.** Third-party actions (`docker/*`, `golangci`, `sigstore`, `astral-sh`) are pinned to a full commit SHA, with the version in a comment: a tag can be moved to other code, a SHA cannot. This matters because the same workflows publish the images and hold the key of the release GitHub App. GitHub's own `actions/*` stay on major tags. Dependabot updates the SHA and the comment together.
 
