@@ -8,20 +8,6 @@ using Microsoft.Extensions.Options;
 
 namespace History.Service.Consuming;
 
-public sealed class ConsumerOptions
-{
-    public string GroupId { get; set; } = "history";
-
-    /// <summary>The most documents in one BulkWrite.</summary>
-    public int BatchSize { get; set; } = 500;
-
-    /// <summary>The longest a document waits for its batch to fill.</summary>
-    public int MaxBatchDelayMs { get; set; } = 50;
-
-    /// <summary>The pause before a batch that failed to write is tried again.</summary>
-    public int RetryDelayMs { get; set; } = 1000;
-}
-
 /// <summary>
 /// Reads payments.captured and payments.finalized in a group of its own, independent of the ledger, and writes them
 /// to the history in batches: one BulkWrite of upserts by payment id for a batch, then the commit of its offsets.

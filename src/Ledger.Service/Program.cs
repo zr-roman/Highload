@@ -15,10 +15,7 @@ if (args is ["--verify"])
         ?? throw new InvalidOperationException("ConnectionStrings__Ledger is required for ledger verification.");
 
     // How long a captured payment may wait for its postings before it counts as lost.
-    var settleSeconds = 30;
-    if (Environment.GetEnvironmentVariable("Ledger__VerifySettleSeconds") is { Length: > 0 } configured
-        && (!int.TryParse(configured, out settleSeconds) || settleSeconds < 0))
-        throw new InvalidOperationException("Ledger__VerifySettleSeconds must be a whole number of seconds, 0 or more.");
+    var settle = SettleTime.FromEnvironment("Ledger__VerifySettleSeconds");
 
     await using var paymentsSource = NpgsqlDataSource.Create(paymentsConnection);
     await using var ledgerSource = NpgsqlDataSource.Create(ledgerConnection);
@@ -31,7 +28,7 @@ if (args is ["--verify"])
     };
 
     var report = await new LedgerVerification(paymentsSource, ledgerSource)
-        .RunAsync(TimeSpan.FromSeconds(settleSeconds), cancellation.Token);
+        .RunAsync(settle, cancellation.Token);
 
     Console.WriteLine($"Ledger verification: captured in Payments.Api: {report.Captured}.");
     Console.WriteLine($"Ledger verification: booked in the ledger: {report.Booked}.");

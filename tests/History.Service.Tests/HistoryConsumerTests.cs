@@ -1,16 +1,14 @@
 using System.Globalization;
-using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Confluent.Kafka;
 using Contracts;
 using History.Service.Consuming;
 using History.Service.History;
-using History.Service.Telemetry;
 using History.Service.Tests.Infrastructure;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using Payments.Api.Tests.Infrastructure;
@@ -169,16 +167,25 @@ public sealed class HistoryConsumerTests(ConsumerFixture platform)
     private async Task<RunningConsumer> StartAsync(HistoryStore store, string group)
     {
         var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Kafka"] = platform.Kafka.BootstrapServers })
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Kafka"] = platform.Kafka.BootstrapServers,
+                ["Consumer:GroupId"] = group,
+                ["Consumer:MaxBatchDelayMs"] = "20",
+                ["Consumer:RetryDelayMs"] = "200",
+            })
             .Build();
-        var services = new ServiceCollection().AddMetrics().BuildServiceProvider();
         var logger = new FailureCounter();
-        var consumer = new HistoryConsumer(
-            configuration,
-            Options.Create(new ConsumerOptions { GroupId = group, MaxBatchDelayMs = 20, RetryDelayMs = 200 }),
-            store,
-            new HistoryMetrics(services.GetRequiredService<IMeterFactory>()),
-            logger);
+
+        // As Program.cs has it, but the store is on a database of its own, and the logger counts the failed writes.
+        var services = new ServiceCollection()
+            .AddMetrics()
+            .AddSingleton<IConfiguration>(configuration)
+            .AddSingleton<ILogger<HistoryConsumer>>(logger)
+            .AddSingleton(store)
+            .AddHistoryConsumer(configuration.GetSection("Consumer"))
+            .BuildServiceProvider();
+        var consumer = services.GetServices<IHostedService>().OfType<HistoryConsumer>().Single();
 
         await store.EnsureIndexesAsync(Ct);
         await consumer.StartAsync(Ct);
@@ -219,7 +226,6 @@ public sealed class HistoryConsumerTests(ConsumerFixture platform)
         public async ValueTask DisposeAsync()
         {
             await consumer.StopAsync(CancellationToken.None);
-            consumer.Dispose();
             await services.DisposeAsync();
         }
     }

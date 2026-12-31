@@ -46,9 +46,7 @@ if (args is ["--verify"])
     var database = Environment.GetEnvironmentVariable("History__Database") ?? "history";
 
     // How long a row without a document may wait for the consumer before it counts as lost.
-    var settleSeconds = int.TryParse(Environment.GetEnvironmentVariable("History__VerifySettleSeconds"), out var configured)
-        ? configured
-        : 30;
+    var settle = SettleTime.FromEnvironment("History__VerifySettleSeconds");
 
     await using var postgres = NpgsqlDataSource.Create(postgresConnection);
     using var mongoClient = new MongoClient(mongoConnection);
@@ -62,7 +60,7 @@ if (args is ["--verify"])
     };
 
     var report = await new HistoryVerification(postgres, history)
-        .RunAsync(TimeSpan.FromSeconds(settleSeconds), cancellation.Token);
+        .RunAsync(settle, cancellation.Token);
 
     Console.WriteLine($"History verification: PostgreSQL final payments: {report.PostgresFinal}.");
     Console.WriteLine($"History verification: documents walked in MongoDB: {report.MongoDocuments}.");
@@ -91,11 +89,8 @@ var kafka = builder.Configuration.GetConnectionString("Kafka")
 
 // One client for the process: it holds the pool of connections and watches the server.
 builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(mongo));
-builder.Services.Configure<HistoryOptions>(builder.Configuration.GetSection("History"));
-builder.Services.Configure<ConsumerOptions>(builder.Configuration.GetSection("Consumer"));
-builder.Services.AddSingleton<HistoryStore>();
-builder.Services.AddSingleton<HistoryMetrics>();
-builder.Services.AddHostedService<HistoryConsumer>();
+builder.Services.AddHistoryStore(builder.Configuration.GetSection("History"));
+builder.Services.AddHistoryConsumer(builder.Configuration.GetSection("Consumer"));
 
 builder.Services.AddHealthChecks()
     .AddCheck<MongoHealthCheck>("mongodb", tags: [HealthCheckEndpoints.ReadyTag], timeout: TimeSpan.FromSeconds(2));
