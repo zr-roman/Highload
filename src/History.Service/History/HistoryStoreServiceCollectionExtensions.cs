@@ -7,7 +7,7 @@ public static class HistoryStoreServiceCollectionExtensions
     {
         services.AddOptions<HistoryOptions>()
             .Bind(history)
-            .Validate(o => !string.IsNullOrWhiteSpace(o.Database), "History:Database must not be empty")
+            .Validate(o => o.IsValid, HistoryOptions.Rules)
             .ValidateOnStart();
 
         services.AddSingleton<HistoryStore>();

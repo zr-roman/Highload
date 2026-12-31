@@ -15,10 +15,10 @@ if (args is ["--backfill"])
     var mongoConnection = Environment.GetEnvironmentVariable("ConnectionStrings__History")
         ?? throw new InvalidOperationException("ConnectionStrings__History is required for history backfill.");
 
-    var database = Environment.GetEnvironmentVariable("History__Database") ?? "history";
+    var options = HistoryOptions.FromEnvironment();
     await using var postgres = NpgsqlDataSource.Create(postgresConnection);
     using var mongoClient = new MongoClient(mongoConnection);
-    var history = new HistoryStore(mongoClient, Options.Create(new HistoryOptions { Database = database }));
+    var history = new HistoryStore(mongoClient, Options.Create(options));
     using var cancellation = new CancellationTokenSource();
 
     Console.CancelKeyPress += (_, eventArgs) =>
@@ -43,14 +43,14 @@ if (args is ["--verify"])
     var mongoConnection = Environment.GetEnvironmentVariable("ConnectionStrings__History")
         ?? throw new InvalidOperationException("ConnectionStrings__History is required for history verification.");
 
-    var database = Environment.GetEnvironmentVariable("History__Database") ?? "history";
+    var options = HistoryOptions.FromEnvironment();
 
     // How long a row without a document may wait for the consumer before it counts as lost.
     var settle = SettleTime.FromEnvironment("History__VerifySettleSeconds");
 
     await using var postgres = NpgsqlDataSource.Create(postgresConnection);
     using var mongoClient = new MongoClient(mongoConnection);
-    var history = new HistoryStore(mongoClient, Options.Create(new HistoryOptions { Database = database }));
+    var history = new HistoryStore(mongoClient, Options.Create(options));
     using var cancellation = new CancellationTokenSource();
 
     Console.CancelKeyPress += (_, eventArgs) =>

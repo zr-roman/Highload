@@ -4,9 +4,32 @@ using MongoDB.Driver;
 
 namespace History.Service.History;
 
+/// <summary>Where the history is: the section History of the service, History__Database of --backfill and --verify.</summary>
 public sealed class HistoryOptions
 {
+    public const string DatabaseVariable = "History__Database";
+
     public string Database { get; set; } = "history";
+
+    public bool IsValid => !string.IsNullOrWhiteSpace(Database);
+
+    public static string Rules => "History:Database must not be empty";
+
+    /// <summary>For --backfill and --verify, which read the environment and not appsettings.json.</summary>
+    public static HistoryOptions FromEnvironment() => FromDatabase(Environment.GetEnvironmentVariable(DatabaseVariable));
+
+    /// <summary>
+    /// Not set: the default. Empty is an error and not the default: the name decides where the backfill writes, and an
+    /// empty one is most likely a substitution that found nothing.
+    /// </summary>
+    public static HistoryOptions FromDatabase(string? database)
+    {
+        var options = new HistoryOptions();
+        if (database is not null)
+            options.Database = database;
+
+        return options.IsValid ? options : throw new InvalidOperationException($"{DatabaseVariable} must not be empty.");
+    }
 }
 
 /// <summary>The collection payments of MongoDB: the history of payments that History.Service writes and reads.</summary>

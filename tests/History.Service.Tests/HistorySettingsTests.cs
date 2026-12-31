@@ -8,7 +8,7 @@ using Platform;
 
 namespace History.Service.Tests;
 
-/// <summary>A wrong setting stops the service, or --verify, at the start, and says which one it is. No containers here.</summary>
+/// <summary>A wrong setting stops the service, --backfill or --verify at the start, and says which one it is. No containers here.</summary>
 public sealed class HistorySettingsTests
 {
     private const string Variable = "History__VerifySettleSeconds";
@@ -76,26 +76,46 @@ public sealed class HistorySettingsTests
         Assert.Contains(Variable, error.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Verification_With_A_Wrong_Settle_Time_Fails_Before_It_Reads_Anything()
+    [Theory]
+    [InlineData(null, "history")]
+    [InlineData("archive", "archive")]
+    public void Database_Of_The_Commands_Is_Read_From_The_Environment(string? value, string database) =>
+        Assert.Equal(database, HistoryOptions.FromDatabase(value).Database);
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void Empty_Database_Of_The_Commands_Is_An_Error_And_Not_The_Default(string value)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => HistoryOptions.FromDatabase(value));
+
+        Assert.Contains(HistoryOptions.DatabaseVariable, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("--verify", Variable, "30s", "must be a whole number of seconds")]
+    [InlineData("--verify", HistoryOptions.DatabaseVariable, " ", "must not be empty")]
+    [InlineData("--backfill", HistoryOptions.DatabaseVariable, " ", "must not be empty")]
+    public async Task Command_With_A_Wrong_Setting_Fails_Before_It_Reads_Anything(
+        string command, string variable, string value, string reason)
     {
         var processInfo = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true };
         processInfo.ArgumentList.Add(typeof(HistoryVerification).Assembly.Location);
-        processInfo.ArgumentList.Add("--verify");
+        processInfo.ArgumentList.Add(command);
 
-        // Nobody listens there: a verification that got as far as the databases would fail with another error.
+        // Nobody listens there: a command that got as far as the databases would fail with another error.
         processInfo.Environment["ConnectionStrings__Payments"] = "Host=127.0.0.1;Port=1;Database=payments;Username=app";
         processInfo.Environment["ConnectionStrings__History"] = "mongodb://127.0.0.1:1";
-        processInfo.Environment[Variable] = "30s";
+        processInfo.Environment[variable] = value;
 
-        using var process = Process.Start(processInfo) ?? throw new InvalidOperationException("Could not start the verification.");
+        using var process = Process.Start(processInfo) ?? throw new InvalidOperationException($"Could not start {command}.");
         var stdout = process.StandardOutput.ReadToEndAsync(Ct);
         var stderr = process.StandardError.ReadToEndAsync(Ct);
         await process.WaitForExitAsync(Ct);
         await stdout;
 
         Assert.NotEqual(0, process.ExitCode);
-        Assert.Contains($"{Variable} must be a whole number of seconds", await stderr, StringComparison.Ordinal);
+        Assert.Contains($"{variable} {reason}", await stderr, StringComparison.Ordinal);
     }
 
     private static IConfiguration Configuration(Dictionary<string, string?> settings) =>
