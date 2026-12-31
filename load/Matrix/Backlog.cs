@@ -139,6 +139,7 @@ public sealed class Backlog(NpgsqlDataSource payments, IAdminClient kafka, strin
         {
             // Looked at before the sample, so that a sample that has caught up is taken after the load.
             var loadOver = load.IsCompleted;
+
             if (loadOver && !load.IsCompletedSuccessfully)
                 break;
 
@@ -210,8 +211,10 @@ public sealed class Backlog(NpgsqlDataSource payments, IAdminClient kafka, strin
     private async Task<(long Rows, double AgeSeconds, TimeSpan Took)> ReadOutboxAsync(CancellationToken ct)
     {
         var took = Stopwatch.StartNew();
+
         await using var command = payments.CreateCommand(
             "SELECT count(*), coalesce(extract(epoch FROM now() - min(created_at)), 0)::float8 FROM outbox");
+
         await using var reader = await command.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         return (reader.GetInt64(0), reader.GetDouble(1), took.Elapsed);

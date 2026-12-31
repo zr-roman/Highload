@@ -51,16 +51,20 @@ public sealed record LedgerDelay(double P50, double P99)
         NpgsqlDataSource database, string sql, IReadOnlyList<DateTimeOffset> times, CancellationToken ct)
     {
         await using var connection = await database.OpenConnectionAsync(ct);
+
         // A scan of the whole table, longer than the statement_timeout of the services allows on a big one.
         await using (var unlimited = new NpgsqlCommand("SET statement_timeout = 0", connection))
             await unlimited.ExecuteNonQueryAsync(ct);
 
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 0 };
+
         foreach (var time in times)
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = time.UtcDateTime });
 
         var read = new Dictionary<Guid, DateTime>();
+
         await using var reader = await command.ExecuteReaderAsync(ct);
+
         while (await reader.ReadAsync(ct))
             read[reader.GetGuid(0)] = reader.GetDateTime(1);
 

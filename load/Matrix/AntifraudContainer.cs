@@ -62,7 +62,9 @@ public sealed partial class AntifraudContainer(string repository, string reports
 
         var networks = await Processes.RunCommandAsync("docker", "inspect", "-f",
             "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}", RedisContainer);
+
         var network = networks is { ExitCode: 0 } ? networks.Output.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() : null;
+
         if (network is null)
             throw new MatrixException($"--antifraud: no network of {RedisContainer}: docker compose up -d");
 
@@ -76,17 +78,20 @@ public sealed partial class AntifraudContainer(string repository, string reports
             Image,
             // --log-level warning: at info uvicorn writes a line per request, and the matrix would measure the log.
             "uvicorn", "antifraud.main:app", "--host", "0.0.0.0", "--port", $"{Port}", "--workers", $"{workers}", "--log-level", "warning");
+
         if (run is not { ExitCode: 0 })
             throw new MatrixException($"docker run of the antifraud failed: {run?.Errors ?? "docker not found"}");
 
         // One process is uvicorn alone; more are a supervisor and that many processes it spawns.
         var expected = workers == 1 ? 0 : workers;
         var waited = Stopwatch.StartNew();
+
         while (waited.Elapsed < ReadyTimeout)
         {
             await EnsureRunningAsync();
             var top = await Processes.RunCommandAsync("docker", "top", Container);
             var spawned = top?.Output.Split('\n').Count(line => line.Contains("spawn_main", StringComparison.Ordinal)) ?? 0;
+
             if (spawned == expected && await HealthyAsync(ct))
             {
                 Started = true;
@@ -103,6 +108,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
     public async Task EnsureRunningAsync()
     {
         var running = await Processes.RunCommandAsync("docker", "inspect", "-f", "{{.State.Running}}", Container);
+
         if (running is not { Output: "true" })
         {
             await SaveLogsAsync();
@@ -117,6 +123,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
     public static async Task FlushAsync()
     {
         var flush = await Processes.RunCommandAsync("docker", "exec", RedisContainer, "redis-cli", "-n", $"{RedisDatabase}", "flushdb");
+
         if (flush is not { ExitCode: 0 })
             throw new MatrixException($"FLUSHDB of database {RedisDatabase} of Redis failed: {flush?.Errors}");
     }
@@ -135,6 +142,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
                 // Without a terminal docker stats still clears the screen before every frame: escape sequences first.
                 var clean = Escape().Replace(line, "");
                 var match = Percent().Match(clean);
+
                 if (match.Success && clean.TrimEnd().EndsWith(Container, StringComparison.Ordinal))
                     lock (cpu)
                         cpu.Add((DateTimeOffset.Now, double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)));
@@ -149,6 +157,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
     {
         stats?.Dispose();
         stats = null;
+
         lock (cpu)
         {
             // The first sample is taken before docker stats has two readings to compare, often 0: dropped.
@@ -160,6 +169,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
     public void Dispose()
     {
         stats?.Dispose();
+
         if (!Started)
             return;
 

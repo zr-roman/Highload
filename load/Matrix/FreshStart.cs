@@ -108,11 +108,13 @@ public static class FreshStart
         var tables = new List<string>();
 
         await using (var list = new NpgsqlCommand("SELECT quote_ident(tablename) FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename", connection))
+
         await using (var reader = await list.ExecuteReaderAsync(ct))
             while (await reader.ReadAsync(ct))
                 tables.Add(reader.GetString(0));
 
         var database = new NpgsqlConnectionStringBuilder(connectionString).Database;
+
         if (tables.Count == 0)
         {
             Console.WriteLine($"  Postgres: {database} has no tables yet");

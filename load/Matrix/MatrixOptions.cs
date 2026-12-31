@@ -182,8 +182,10 @@ public sealed record MatrixOptions(
 
         if (options.GrpcTrace && !options.Grpc)
             throw Error("--grpc-trace requires --antifraud-grpc");
+
         if (options.Rate.HasValue && options.Runs is not [3])
             throw Error("--rate requires --runs 3");
+
         if (options.Rates is not null && (runsGiven || options.Rate.HasValue))
             throw Error("--rates replaces the runs of the matrix: it does not go with --runs or --rate");
 

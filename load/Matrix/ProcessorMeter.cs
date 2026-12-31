@@ -43,10 +43,12 @@ public sealed class ProcessorMeter : IDisposable
                 last[(process.Id, process.Started)] = process;
 
             var length = watch.Elapsed;
+
             // A process that was not there at the start has used all its time since.
             var used = last
                 .Select(process => (process.Key.Id, process.Value.Name, Seconds: (process.Value.Used - before.GetValueOrDefault(process.Key)).TotalSeconds))
                 .ToList();
+
             var idle = used.Where(process => process.Id == IdleProcess).Sum(process => process.Seconds);
 
             return new ProcessorUsage(
