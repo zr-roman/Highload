@@ -11,7 +11,8 @@ namespace Ledger.Service.Ledger;
 /// <param name="Booked">Payments with postings in the snapshot of the ledger.</param>
 /// <param name="Matched">Payments whose postings say the same as the row: the merchant, the amount and the fee,
 /// on accounts of one partition.</param>
-/// <param name="CaughtUpWhileWaiting">Payments without postings at first that the consumer booked during the settle time.</param>
+/// <param name="CaughtUpWhileWaiting">Payments without postings at first that the consumer booked during the settle time.
+/// Each is also in Matched or in Mismatched.</param>
 /// <param name="Missing">Captured payments without postings, still after the settle time, and with no event to explain it.</param>
 /// <param name="Rejected">Captured payments without postings whose event waits in rejected_events for a person.</param>
 /// <param name="ResolvedWithoutPostings">The same, but the event is marked as resolved. An error all the same: the
@@ -43,8 +44,9 @@ public sealed record LedgerVerificationReport(
 {
     /// <summary>
     /// Unlike /invariants, this counts the unresolved events: the invariants are about what is booked, this is about
-    /// whether everything captured is booked. Every captured payment is in exactly one of the counts from Matched to
-    /// Mismatched, so comparing two totals covers all the ways not to match, also one added later.
+    /// whether everything captured is booked. Every captured payment is in exactly one of Matched, Missing, Rejected,
+    /// ResolvedWithoutPostings and Mismatched, so comparing two totals covers all the ways not to match, also one added
+    /// later.
     /// </summary>
     public bool Ok => Captured == Matched && Orphans == 0 && UnresolvedEvents == 0;
 }

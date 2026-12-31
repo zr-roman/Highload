@@ -14,7 +14,10 @@ namespace History.Service.History;
 /// <param name="Missing">Rows with no document, still after the settle time: the history lost them.</param>
 /// <param name="Mismatched">Rows whose document differs: a field that should never differ.</param>
 /// <param name="Orphans">Documents of payments that PostgreSQL has not got in a final status, not even now.</param>
-/// <param name="CaughtUpWhileWaiting">Rows with no document at first that the consumer wrote during the settle time.</param>
+/// <param name="CaughtUpWhileWaiting">
+/// The part of Matched whose documents the consumer wrote during the settle time. A late document that differs is only in
+/// Mismatched.
+/// </param>
 /// <param name="NewerThanSnapshot">Documents of payments that became final after the snapshot: not an error.</param>
 public sealed record VerificationReport(
     long PostgresFinal,
