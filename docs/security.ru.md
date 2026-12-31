@@ -16,6 +16,7 @@
 | Происхождение | CI подписывает каждый образ (cosign, без ключей) и прикладывает к нему подписанный SBOM | [Backend CI](../.github/workflows/backend-ci.yml), [Frontend CI](../.github/workflows/frontend-ci.yml) |
 | Зависимости | Dependabot: actions, NuGet, uv, npm, модули Go, базовые образы — раз в неделю, не раньше 7 дней после выхода версии | [.github/dependabot.yml](../.github/dependabot.yml) |
 | Пакеты NuGet | NuGet Audit при restore: уязвимость high или critical, в том числе в транзитивном пакете, останавливает CI | [Directory.Build.props](../Directory.Build.props) |
+| Пакеты npm | `npm audit` в CI для фронтенда и его линтеров: high или critical останавливает сборку | [Frontend CI](../.github/workflows/frontend-ci.yml) |
 | Секреты в git | Gitleaks перед коммитом и в CI | [.gitleaks.toml](../.gitleaks.toml), [pre-commit](../.githooks/pre-commit), [Secrets](../.github/workflows/secrets.yml) |
 | Секреты | Пароль PostgreSQL генерирует оператор в кластере и в git его нет; пароль Grafana в git только зашифрованным (Sealed Secrets) | [gitops.ru.md](gitops.ru.md) |
 
@@ -106,6 +107,8 @@ k3s применяет NetworkPolicy сам: в него встроен конт
 **Dependabot.** Раз в неделю pull request'ы с новыми версиями: GitHub Actions, NuGet (`Directory.Packages.props`), uv (`uv.lock` antifraud), npm (фронтенд и его линтеры), модули Go (webhook-service), базовые образы Dockerfile и образы в манифестах. Каждый проходит тесты CI. Новую версию Dependabot предлагает не раньше чем через 7 дней после выхода (`cooldown`): подменённые пакеты обычно находят и отзывают раньше.
 
 **NuGet Audit.** Для `net10.0` `dotnet restore` сверяет все пакеты, включая транзитивные, с базой уязвимостей nuget.org. В CI предупреждения считаются ошибками, поэтому без исключения уязвимость уровня low в тестовом пакете остановила бы любой релиз. Сборку останавливают только high (NU1903) и critical (NU1904), low и moderate остаются в логе. Trivy эту проверку не заменяет: он видит только то, что попало в образ, и только на `main`, а аудит видит и тестовые пакеты и работает в pull request.
+
+**npm audit.** Frontend CI проверяет с тем же порогом `package-lock.json` фронтенда и его линтеров (`frontend/tools/lint`). Оба набора ставит `npm ci`, строго по lock-файлу: в CI те же версии, что на ноутбуке, и туда не попадёт пакет, выпущенный час назад.
 
 ## Секреты в git
 
