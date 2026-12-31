@@ -28,6 +28,16 @@ Example response:
 
 Invalid parameters return HTTP 400, and an unavailable MongoDB returns HTTP 503. The service and its tests can be checked with `dotnet run --project src/History.Service` and `dotnet test --project tests/History.Service.Tests`. The tests require Docker to be running.
 
+A setting out of range stops the service at the start:
+
+| Setting | Default | Allowed |
+|---|---|---|
+| `History:Database` | `history` | not empty |
+| `Consumer:GroupId` | `history` | not empty |
+| `Consumer:BatchSize` | 500 | 1 or more |
+| `Consumer:MaxBatchDelayMs` | 50 | 1 to 1000; with 0 every message would be a write of its own |
+| `Consumer:RetryDelayMs` | 1000 | 100 to 60000; a shorter pause would be a hot loop while MongoDB refuses writes |
+
 ## Restoring the history (`--backfill`)
 
 If the MongoDB data is lost, the history can be restored from PostgreSQL by a separate run of History.Service with the `--backfill` argument. For a local run, set the environment variables `ConnectionStrings__Payments` and `ConnectionStrings__History`, then run:
@@ -59,7 +69,7 @@ The Job reads PostgreSQL through `pg-rw` with the credentials from the existing 
 
 ## Reconciling the history (`--verify`)
 
-`--verify` compares every finalized PostgreSQL payment with its MongoDB document, in both directions and field by field (`merchantId`, `amount`, `fee`, `currency`, `status`, `createdAt`, `finalizedAt`, to the millisecond). It reads from a single PostgreSQL snapshot, like the backfill, and writes nothing. If a payment has no document, the verifier waits up to `History__VerifySettleSeconds` (30 seconds by default) for the consumer to write it, and counts it as lost only if there is still no document after the wait. The snapshot is closed before the wait, so that PostgreSQL can clean up old row versions; documents written during the wait may therefore be missing from the `documents walked in MongoDB` count. A document without a row in the snapshot is checked once more outside the snapshot: a payment that became final after the snapshot began is not an error, while a payment that does not exist in PostgreSQL or is not final is an "orphan". The exit code is 1 if there are lost, altered or extra documents:
+`--verify` compares every finalized PostgreSQL payment with its MongoDB document, in both directions and field by field (`merchantId`, `amount`, `fee`, `currency`, `status`, `createdAt`, `finalizedAt`, to the millisecond). It reads from a single PostgreSQL snapshot, like the backfill, and writes nothing. If a payment has no document, the verifier waits up to `History__VerifySettleSeconds` (30 seconds by default, from 0 to 3600; any other value is an error at the start) for the consumer to write it, and counts it as lost only if there is still no document after the wait. The snapshot is closed before the wait, so that PostgreSQL can clean up old row versions; documents written during the wait may therefore be missing from the `documents walked in MongoDB` count. A document without a row in the snapshot is checked once more outside the snapshot: a payment that became final after the snapshot began is not an error, while a payment that does not exist in PostgreSQL or is not final is an "orphan". The exit code is 1 if there are lost, altered or extra documents:
 
 ```powershell
 dotnet run --project src/History.Service -- --verify
