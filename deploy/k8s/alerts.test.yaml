@@ -576,3 +576,83 @@ tests:
       - eval_time: 13m
         alertname: AntifraudFailingOpen
         exp_alerts: []
+
+  # The master drops keys from 5:15 to 25:00, the replica none. The alert fires after 10 minutes of it and is gone
+  # once the 5-minute window holds no dropped key.
+  - interval: 15s
+    input_series:
+      - series: 'redis_evicted_keys_total{job="redis", namespace="highload", pod="redis-0"}'
+        values: "0x20 10+10x79 800x40"
+      - series: 'redis_evicted_keys_total{job="redis", namespace="highload", pod="redis-1"}'
+        values: "0x140"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: RedisEvictingKeys
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: RedisEvictingKeys
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Redis has been dropping keys at its memory limit for 10 minutes"
+              description: "The oldest keys go first, often already expired: a warning, not a failure. If it goes on, the counters and decisions of the antifraud live less than an hour, and a payment that waited long may be counted again (docs/redis.md, Memory). Look at the rate of checks and at PaymentsStuckInAuthorized."
+      - eval_time: 31m
+        alertname: RedisEvictingKeys
+        exp_alerts: []
+
+  # Keys dropped for less than 3 minutes: a peak, no alert.
+  - interval: 15s
+    input_series:
+      - series: 'redis_evicted_keys_total{job="redis", namespace="highload", pod="redis-0"}'
+        values: "0x20 10+10x11 120x60"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: RedisEvictingKeys
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RedisEvictingKeys
+        exp_alerts: []
+
+  # One copy of the three does not answer its exporter from 4:30 to 14:30.
+  - interval: 30s
+    input_series:
+      - series: 'redis_up{job="redis", namespace="highload", pod="redis-0"}'
+        values: "1x60"
+      - series: 'redis_up{job="redis", namespace="highload", pod="redis-1"}'
+        values: "1x60"
+      - series: 'redis_up{job="redis", namespace="highload", pod="redis-2"}'
+        values: "1x8 0x20 1x30"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RedisMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RedisMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Not every copy of Redis reports its metrics"
+              description: "There should be three. kubectl -n highload get pods -l app.kubernetes.io/name=redis. If the pods are ready, check the exporter container, the PodMonitor and the network policy: until then dropped keys may go unseen."
+      - eval_time: 16m
+        alertname: RedisMetricsUnavailable
+        exp_alerts: []
+
+  # No metrics of Redis at all: the PodMonitor or the network policy is wrong.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="something-else"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RedisMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RedisMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Not every copy of Redis reports its metrics"
+              description: "There should be three. kubectl -n highload get pods -l app.kubernetes.io/name=redis. If the pods are ready, check the exporter container, the PodMonitor and the network policy: until then dropped keys may go unseen."

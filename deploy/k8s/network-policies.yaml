@@ -61,6 +61,13 @@ spec:
       ports:
         - port: 6379
         - port: 26379
+    # Prometheus: the exporter next to each copy.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 9121
 ---
 # MongoDB: History.Service is the client for the history database.
 apiVersion: networking.k8s.io/v1

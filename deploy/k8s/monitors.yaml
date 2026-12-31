@@ -77,3 +77,24 @@ spec:
   podMetricsEndpoints:
     - port: metrics
       interval: 15s
+---
+# Redis (redis.yaml): the exporter in the pod of each copy. Memory against maxmemory and the keys dropped at the limit.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: redis
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 15s
+      relabelings:
+        - targetLabel: job
+          replacement: redis
+      # The exporter gives about 430 series per copy; the dashboard and the alerts need these.
+      metricRelabelings:
+        - sourceLabels: [__name__]
+          regex: redis_(up|memory_used_bytes|memory_max_bytes|evicted_keys_total)
+          action: keep
