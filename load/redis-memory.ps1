@@ -4,10 +4,16 @@
 # From the repository root, under a minute, more for higher rates:
 #   powershell -ExecutionPolicy Bypass -File load\redis-memory.ps1
 #   powershell -ExecutionPolicy Bypass -File load\redis-memory.ps1 -Rates "50,500"
+# An hour written at once has no expired keys in it, and under a constant load Redis removes them late: they take memory
+# for a while longer. -Steady shows that: a constant load with the hour squeezed into a minute (60 times the rate, a
+# 60th of the TTL, the same number of live keys), 2.5 minutes per rate. It overstates the effect: keys expire 60 times
+# faster than on the stand, and Redis falls further behind.
+#   powershell -ExecutionPolicy Bypass -File load\redis-memory.ps1 -Steady -Rates "50,75,100"
 param(
     [string] $Rates = "50,100,200",
     [int] $TtlSeconds = 3600,
-    [string] $Image = "redis:8.12-alpine"
+    [string] $Image = "redis:8.12-alpine",
+    [switch] $Steady
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,11 +36,39 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Cannot copy redis-memory.lua into $name" }
     Start-Sleep -Seconds 1
 
+    $squeeze = 60
     $results = foreach ($rate in $steps) {
         docker exec $name redis-cli flushall | Out-Null
         docker exec $name redis-cli config resetstat | Out-Null
         $empty = Get-Info memory used_memory
         $payments = $rate * $TtlSeconds
+        if ($Steady) {
+            $ttl = [int]($TtlSeconds / $squeeze)
+            $perSecond = $rate * $squeeze
+            $peak = 0; $peakProcess = 0; $peakKeys = 0; $first = 0
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while ($clock.Elapsed.TotalSeconds -lt 2.5 * $ttl) {
+                # As many payments as the clock says are due, so that a slow docker exec does not lower the rate.
+                $due = [int]($clock.Elapsed.TotalSeconds * $perSecond) - $first
+                if ($due -lt $perSecond / 2) { Start-Sleep -Milliseconds 50; continue }
+                $reply = docker exec $name redis-cli --eval /tmp/fill.lua ',' $first $due $ttl
+                if ("$reply".Trim() -ne "$due") { throw "Rate ${rate}: the write failed after $first payments: $reply" }
+                $first += $due
+                $peak = [Math]::Max($peak, (Get-Info memory used_memory))
+                $peakProcess = [Math]::Max($peakProcess, (Get-Info memory used_memory_rss))
+                $peakKeys = [Math]::Max($peakKeys, [long]("$(docker exec $name redis-cli dbsize)".Trim() -replace '\D'))
+            }
+            [pscustomobject]@{
+                ChecksPerSecond = $rate
+                LivePayments    = $payments
+                PeakUsedMB      = [Math]::Round($peak / 1MB, 1)
+                PeakProcessMB   = [Math]::Round($peakProcess / 1MB, 1)
+                # Keys above the live ones: expired, but not removed yet.
+                PeakExpiredPct  = [Math]::Round(100 * ($peakKeys / 3 / $payments - 1))
+                EvictedKeys     = Get-Info stats evicted_keys
+            }
+            continue
+        }
         for ($first = 0; $first -lt $payments; $first += $batch) {
             $count = [Math]::Min($batch, $payments - $first)
             $reply = docker exec $name redis-cli --eval /tmp/fill.lua ',' $first $count $TtlSeconds
