@@ -74,7 +74,7 @@ images:
     newTag: 8b49fdb3f430
     newName: ghcr.io/zr-roman/bank-emulator
   - name: antifraud
-    newTag: 37c288b53609
+    newTag: a605bfa4650a
     newName: ghcr.io/zr-roman/antifraud
   - name: webhook-service
     newTag: 35701eaa62b8
