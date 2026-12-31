@@ -37,6 +37,22 @@ alertmanager:
           - bot_token_file: /etc/alertmanager/secrets/alertmanager-telegram/bot-token
             chat_id: 153087793
             send_resolved: true
+            # A line for each alert, and the description once if it is the same for all. The default message repeats all
+            # the labels, the description and a long link for each: Telegram takes 4096 characters, so of an alert on 16
+            # partitions only the first three or four would be seen. The labels that matter have to be in the summary.
+            message: |-
+              {{ .GroupLabels.alertname }}{{ with .GroupLabels.namespace }}, {{ . }}{{ end }}
+              {{- range .Alerts.Firing }}
+              FIRING ({{ .Labels.severity }}): {{ .Annotations.summary }}
+              {{- if not $.CommonAnnotations.description }}{{ with .Annotations.description }}
+              {{ . }}{{ end }}{{ end }}
+              {{- end }}
+              {{- range .Alerts.Resolved }}
+              RESOLVED: {{ .Annotations.summary }}
+              {{- end }}
+              {{- if .Alerts.Firing }}{{ with .CommonAnnotations.description }}
+
+              {{ . }}{{ end }}{{ end }}
   alertmanagerSpec:
     secrets: [alertmanager-telegram]
     # On the server node, like Prometheus: an alert about a dead node must not die with it.
