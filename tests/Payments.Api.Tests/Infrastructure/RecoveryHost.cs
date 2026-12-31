@@ -84,6 +84,7 @@ public sealed class RecoveryHost : IAsyncDisposable
     /// RecordObservableInstruments, then take the last measurement of each status.
     /// </summary>
     public MetricCollector<double> OldestInProgress { get; }
+    public long LastSuccessfulPass => services.GetRequiredService<PaymentsMetrics>().Recovery.LastSuccess.Value;
 
     /// <summary>
     /// Finished "payment recovery" spans, one per non-empty pass of any queue. The span ends after the whole pass,

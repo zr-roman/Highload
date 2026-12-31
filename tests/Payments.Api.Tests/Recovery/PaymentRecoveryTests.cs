@@ -179,6 +179,31 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
         Assert.IsType<InvalidOperationException>(error.Exception);
     }
 
+    [Theory]
+    [InlineData("created", "Bank")]
+    [InlineData("authorized", "Antifraud")]
+    public async Task Open_Circuit_Preserves_Last_Success_Until_Recovery_Resumes(string status, string dependency)
+    {
+        await using var host = await RecoveryHost.StartAsync(db, bank, time, antifraud: antifraud, cancellationToken: Ct);
+        // All three queues have completed an empty pass at the same instant.
+        await Eventually.WaitUntilAsync(() => host.LastSuccessfulPass > 0);
+        var before = host.LastSuccessfulPass;
+
+        var id = await db.InsertPaymentAsync(Stale, status, Ct);
+        if (status == "created")
+            bank.Script(id, _ => Task.FromResult<AcquirerDecision?>(AcquirerDecision.Unavailable));
+        antifraud.Script(id, () => Task.FromResult(AntifraudDecision.Unavailable));
+
+        await host.AdvanceUntilAsync(() => Task.FromResult(host.Logs.GetSnapshot().Count(
+            r => r.Message.StartsWith($"{dependency} unavailable", StringComparison.Ordinal)) >= 2));
+        Assert.Equal(before, host.LastSuccessfulPass);
+
+        antifraud.Answer(id, AntifraudOutcome.Allow);
+        if (status == "created")
+            bank.Answer(id, AcquirerOutcome.Approved);
+        await host.AdvanceUntilAsync(async () => host.LastSuccessfulPass > before && await db.GetStatusAsync(id, Ct) == "captured");
+    }
+
     [Fact]
     public async Task Open_Circuit_Of_The_Bank_Stops_The_Pass_And_Recovery_Retries_After_Interval()
     {

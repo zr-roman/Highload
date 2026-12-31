@@ -45,7 +45,10 @@ tests:
               worker: recovery
               severity: warning
             exp_annotations:
-              summary: "No recent completed pass on the leader for recovery"
+              summary: "No recent successful pass reported by the recovery leader"
+              description: >-
+                Check telemetry, database errors and worker logs. For Recovery, check the bank and antifraud
+                circuit breakers. For Outbox, check Kafka connectivity. See docs/observability.md.
 
   - interval: 30s
     input_series:
@@ -61,7 +64,10 @@ tests:
               worker: outbox
               severity: warning
             exp_annotations:
-              summary: "No recent completed pass on the leader for outbox"
+              summary: "No recent successful pass reported by the outbox leader"
+              description: >-
+                Check telemetry, database errors and worker logs. For Recovery, check the bank and antifraud
+                circuit breakers. For Outbox, check Kafka connectivity. See docs/observability.md.
 
   - interval: 30s
     input_series:
@@ -120,7 +126,10 @@ tests:
               worker: recovery
               severity: warning
             exp_annotations:
-              summary: "No recent completed pass on the leader for recovery"
+              summary: "No recent successful pass reported by the recovery leader"
+              description: >-
+                Check telemetry, database errors and worker logs. For Recovery, check the bank and antifraud
+                circuit breakers. For Outbox, check Kafka connectivity. See docs/observability.md.
       - eval_time: 2m
         alertname: PaymentsBackgroundLeaderUnstable
         exp_alerts:

@@ -79,7 +79,10 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: "No recent completed pass on the leader for {{ $labels.worker }}"
+            summary: "No recent successful pass reported by the {{ $labels.worker }} leader"
+            description: >-
+              Check telemetry, database errors and worker logs. For Recovery, check the bank and antifraud
+              circuit breakers. For Outbox, check Kafka connectivity. See docs/observability.md.
 
         - alert: PaymentsBackgroundLeaderUnstable
           expr: |
