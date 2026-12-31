@@ -31,6 +31,7 @@ spec:
       labels:
         app.kubernetes.io/name: webhook-sink
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 20
       securityContext:
         runAsNonRoot: true

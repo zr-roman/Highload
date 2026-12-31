@@ -27,6 +27,7 @@ spec:
       labels:
         app.kubernetes.io/name: history-service
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 35
       securityContext:
         runAsNonRoot: true

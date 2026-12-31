@@ -31,6 +31,7 @@ spec:
       labels:
         app.kubernetes.io/name: antifraud
     spec:
+      automountServiceAccountToken: false
       # The replicas on different nodes, as in payments-api.yaml: a node going down takes one of them.
       topologySpreadConstraints:
         - maxSkew: 1

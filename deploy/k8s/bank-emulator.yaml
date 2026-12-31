@@ -31,6 +31,7 @@ spec:
       labels:
         app.kubernetes.io/name: bank-emulator
     spec:
+      automountServiceAccountToken: false
       # Restricted, as the Pod Security Standard of the namespace demands (namespace.yaml, docs/security.md).
       securityContext:
         runAsNonRoot: true

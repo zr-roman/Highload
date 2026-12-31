@@ -32,6 +32,7 @@ spec:
       labels:
         app.kubernetes.io/name: dashboard
     spec:
+      automountServiceAccountToken: false
       # Restricted, as the Pod Security Standard of the namespace demands (namespace.yaml, docs/security.md).
       # The image names its user (app, uid 1654 in .NET images), Kubernetes needs the number.
       securityContext:

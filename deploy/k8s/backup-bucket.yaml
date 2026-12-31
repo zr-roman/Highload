@@ -19,6 +19,7 @@ spec:
       labels:
         app.kubernetes.io/name: backup-bucket
     spec:
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true

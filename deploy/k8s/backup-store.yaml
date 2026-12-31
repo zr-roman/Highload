@@ -51,6 +51,7 @@ spec:
       labels:
         app.kubernetes.io/name: backup-store
     spec:
+      automountServiceAccountToken: false
       # Restricted (namespace.yaml, docs/security.md). 10001 is the user of the image. The volume of local-path is
       # created world-writable, so no root init container is needed to hand it over.
       securityContext:

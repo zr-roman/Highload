@@ -110,6 +110,7 @@ spec:
         # Raise it with every change of redis-config: configure.sh runs only when a pod starts.
         config-version: "1"
     spec:
+      automountServiceAccountToken: false
       # One copy per node: the loss of a node takes one copy at most, and the Sentinels left are two, a majority.
       affinity:
         podAntiAffinity:

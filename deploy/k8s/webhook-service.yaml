@@ -30,6 +30,7 @@ spec:
       labels:
         app.kubernetes.io/name: webhook-service
     spec:
+      automountServiceAccountToken: false
       # Shutdown allows active HTTP requests up to 10 seconds; Kubernetes gives the process extra time to exit.
       terminationGracePeriodSeconds: 20
       securityContext:

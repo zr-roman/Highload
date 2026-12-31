@@ -35,6 +35,7 @@ spec:
       labels:
         app.kubernetes.io/name: payments-api
     spec:
+      automountServiceAccountToken: false
       # Counted from the start of preStop: 5 s of the pause, then up to 30 s for the app to stop (HostOptions.ShutdownTimeout
       # is 25 s in Platform, a margin before SIGKILL).
       terminationGracePeriodSeconds: 35
