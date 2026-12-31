@@ -6,7 +6,7 @@
 
 A microservices-based payment platform designed for high throughput and fault tolerance: idempotent payment intake, authorization at an emulated bank, antifraud checks, double-entry accounting, payment history and merchant webhooks.
 
-The architecture is derived from by [five PostgreSQL performance experiments](docs/postgres-experiments.md). The platform was tested with [load tests](docs/load-testing.md) and failure drills on a single laptop, both locally and in Kubernetes (k3d).
+The architecture is derived from [five PostgreSQL performance experiments](docs/postgres-experiments.md). The platform was tested with [load tests](docs/load-testing.md) and failure drills on a single laptop, both locally and in Kubernetes (k3d).
 
 ## Architecture
 
