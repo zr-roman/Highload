@@ -85,7 +85,9 @@ During a series do not use the laptop, and close the browser, chats and Task Man
 A run is invalid if:
 
 - the `pending_payments` queue did not empty within 5 minutes after the load;
-- in a run of a single outcome (`--outcomes captured`, `declined` or `voided`) less than 99% of the payments **created** ended with the required outcome, or at least one was left without a final status;
+- no payment was created, for example the limiter answered 429 to every request: k6 does not count that as an error;
+- the queue is empty, but at least one payment was left without a final status: recovery does not know about it and will not finish it;
+- in a run of a single outcome (`--outcomes captured`, `declined` or `voided`) less than 99% of the payments **created** ended with the required outcome;
 - unrelated processes (everything that does not belong to the test setup: the browser, the antivirus, Windows itself) took on average more than the threshold over the load window: 0.7 of a logical processor or the value of `--max-foreign-cores`. The threshold was chosen on a laptop with 8 logical processors, where they took 0.2–0.6 in calm series; for another machine it has to be chosen again. The threshold of the series is written in the report, and the reason names the three processes with the highest CPU usage;
 - `/invariants` returned `ok: false` or did not answer after the run: the numbers of a platform whose journal is not known to be right are not a result;
 - a captured payment has no postings in the journal although the outbox and the Ledger lag are empty: `/invariants` does not see such a loss. The first 20 identifiers are in `run-<label>-missing.txt`;
@@ -112,11 +114,13 @@ An overload is a result, not a measurement error, so it is marked separately fro
 | Column | Condition | If it does not hold |
 |---|---|---|
 | "(недействителен)" next to the name | the measurement is reliable and the journal is right (see above) | the run is not in the medians |
-| "Нагрузка подана" (load delivered) | k6 dropped no more than 1% of the planned payments (`dropped_iterations`) | the run stays in the medians, and its p99 has the sign "≥" |
+| "Нагрузка подана" (load delivered) | no more than 1% of the planned payments were dropped by k6 (`dropped_iterations`) or got a 429 at a regular, not hot, merchant | the run stays in the medians, and its p99 has the sign "≥" |
 | "Пороги" (thresholds) | the latency and error thresholds of `load/payments.js` hold | the run stays in the medians |
 | "Засчитан" (passed) | all of the above, in every run of the scenario, and the verification of a series with `--fresh` found no differences | the platform is not shown to sustain this rate |
 
 Runs with dropped payments are kept in the medians on purpose. k6 usually drops iterations because the platform answers slowly and all virtual users are waiting; without such runs only the lucky ones would be left. The p99 of such a run is a lower bound: the payments that were not sent have no response time.
+
+The 429 responses of regular merchants are counted together with the dropped payments, because such payments never reached processing. In the Matrix scenarios a regular merchant gets no more than 31 requests/s with a limit of 200, so a 429 there means that the limiter is faulty. The 429 responses of the hot merchant are expected and are not counted.
 
 "Засчитан" does not check the number of runs: the rule of at least three is up to you (`--repeats 3`).
 

@@ -36,13 +36,13 @@ internal static class Samples
     public static RunResult Repeat(MatrixRun run, int repeat, PaymentOutcomes outcomes, PaymentCost cost, QueueWait? queue = null, bool? invariants = true,
         double maxForeignCores = RepeatFlaw.DefaultMaxForeignCores,
         StatementSizes? inserts = null, StatementSizes? captures = null, LedgerDelay? delay = null,
-        double p99 = 10, long dropped = 0, LedgerLosses? losses = null, params string[] crossed) => new(
+        double p99 = 10, long dropped = 0, LedgerLosses? losses = null, long otherRateLimited = 0, params string[] crossed) => new(
         run,
         run.Label(repeat),
         DurationSeconds: 100,
         new K6Result(
             Started: LoadFinished.AddSeconds(-100), Finished: LoadFinished, P50Other: 5, P99Other: p99, P99Hot: 0, P99Hot201: 0, HotRequests: 0, HotRateLimited: 0,
-            HotFailed: 0, Hot202: 0, OtherRequests: outcomes.Made, Other202: 0, Dropped: dropped, CrossedThresholds: crossed),
+            HotFailed: 0, Hot202: 0, OtherRequests: outcomes.Made + otherRateLimited, Other202: 0, OtherRateLimited: otherRateLimited, Dropped: dropped, CrossedThresholds: crossed),
         new BacklogSummary(OutboxMaxAgeSeconds: 0, LagMax: new long[8], Messages: new long[8], CaughtUpSeconds: 1, LongestGapSeconds: 1, PeakWrite: new double[8], PeakWriteTotal: 0),
         LimiterOutages: 0,
         invariants is { } ok ? new LedgerCheck(ok, Payments: outcomes.Captured, Took: TimeSpan.FromSeconds(1)) : null,

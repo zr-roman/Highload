@@ -40,16 +40,21 @@ public class RepeatFlawTests
     }
 
     [Fact]
-    public void One_Payment_In_Progress_Makes_A_Pure_Run_Invalid()
+    public void Run_Without_Payments_Is_Invalid_And_Says_It_Once()
     {
-        var flaw = Assert.Single(FlawsOf(RunOutcome.Captured, Samples.Outcomes(captured: 9999, inProgress: 1), Samples.EmptyQueue, Quiet));
+        foreach (var wanted in Enum.GetValues<RunOutcome>())
+            Assert.Equal("не создано ни одного платежа", Assert.Single(FlawsOf(wanted, Samples.Outcomes(), Samples.EmptyQueue, Quiet)).Report);
+    }
+
+    [Theory]
+    [InlineData(RunOutcome.Mix)]
+    [InlineData(RunOutcome.Captured)]
+    public void One_Payment_In_Progress_With_An_Empty_Queue_Makes_Any_Run_Invalid(RunOutcome wanted)
+    {
+        var flaw = Assert.Single(FlawsOf(wanted, Samples.Outcomes(captured: 9999, inProgress: 1), Samples.EmptyQueue, Quiet));
 
         Assert.Contains("1 payments are still in progress", flaw.Log, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void Pure_Run_Without_Payments_Is_Invalid() =>
-        Assert.Single(FlawsOf(RunOutcome.Voided, Samples.Outcomes(), Samples.EmptyQueue, Quiet));
 
     [Theory]
     [InlineData(RunOutcome.Mix)]
@@ -114,6 +119,19 @@ public class RepeatFlawTests
     public void Repeat_Without_The_Whole_Load_Is_Valid_But_Does_Not_Pass(long dropped, bool delivered)
     {
         var result = Repeat(dropped: dropped);
+
+        Assert.True(result.Valid);
+        Assert.Equal((delivered, delivered), (result.LoadDelivered, result.Passed));
+    }
+
+    [Theory]
+    [InlineData(1000, 0, true)]     // 1 % of the 100 000 planned, together
+    [InlineData(1001, 0, false)]
+    [InlineData(600, 401, false)]
+    [InlineData(99_999, 0, false)]  // one payment got through the limiter
+    public void Payments_The_Limiter_Refused_To_The_Others_Are_Load_Not_Delivered(long rateLimited, long dropped, bool delivered)
+    {
+        var result = Samples.Repeat(MatrixRun.Step(1000), 0, Samples.Outcomes(captured: 1), Quiet, dropped: dropped, otherRateLimited: rateLimited);
 
         Assert.True(result.Valid);
         Assert.Equal((delivered, delivered), (result.LoadDelivered, result.Passed));

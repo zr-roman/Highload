@@ -78,7 +78,17 @@ public sealed record RepeatFlaw(string Log, string Report)
                 string.Create(Numbers, $"посторонние процессы заняли {foreign:0.00} логического процессора, больше {maxForeignCores}: {string.Join(", ", top.Select(process => string.Create(Numbers, $"`{process.Name}` {process.Cores:0.00}")))}")));
         }
 
-        if (wanted == RunOutcome.Mix)
+        if (outcomes.Made == 0)
+            flaws.Add(new RepeatFlaw("no payment was made", "не создано ни одного платежа"));
+
+        // With the queue not empty they are what is left in it, and that flaw is there already. With an empty one recovery
+        // does not know of them and never finishes them.
+        if (outcomes.InProgress > 0 && queue.EmptyAt is not null)
+            flaws.Add(new RepeatFlaw(
+                $"{outcomes.InProgress} payments are still in progress though the queue of recovery is empty",
+                string.Create(Numbers, $"без итогового статуса осталось платежей: {outcomes.InProgress:#,0}, хотя очередь восстановления пуста")));
+
+        if (wanted == RunOutcome.Mix || outcomes.Made == 0)
             return flaws;
 
         // Of all the payments made, not of the final ones: those in progress are not of the wanted outcome either.
@@ -90,17 +100,10 @@ public sealed record RepeatFlaw(string Log, string Report)
         };
         var name = wanted.ToString().ToLowerInvariant();
 
-        if (outcomes.Made == 0)
-            flaws.Add(new RepeatFlaw("no payment was made", "не создано ни одного платежа"));
-        else if (reached * 100 < outcomes.Made * PurePercent)
+        if (reached * 100 < outcomes.Made * PurePercent)
             flaws.Add(new RepeatFlaw(
                 $"{reached} of {outcomes.Made} payments are {name}, a pure run needs {PurePercent}%",
                 string.Create(Numbers, $"`{name}` — {reached:#,0} из {outcomes.Made:#,0} созданных платежей, нужно не меньше {PurePercent} %")));
-
-        if (outcomes.InProgress > 0)
-            flaws.Add(new RepeatFlaw(
-                $"{outcomes.InProgress} payments are still in progress, a pure run needs none",
-                string.Create(Numbers, $"без итогового статуса осталось платежей: {outcomes.InProgress:#,0}, в чистом прогоне их быть не должно")));
 
         return flaws;
     }

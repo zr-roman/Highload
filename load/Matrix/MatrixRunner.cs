@@ -294,7 +294,7 @@ public static class MatrixRunner
                 var summary = new
                 {
                     run.Rate, options.Grpc, options.GrpcChannels, result.AntifraudCores,
-                    result.K6.P99Other, result.K6.Dropped, result.K6.CrossedThresholds,
+                    result.K6.P99Other, result.K6.Dropped, result.K6.OtherRateLimited, result.K6.CrossedThresholds,
                     result.Valid, result.LoadDelivered, result.PerformancePassed, result.Passed, Invariants = result.Ledger?.Ok, result.Outcomes.Made, af.FailOpen,
                     OverLimit = result.OverLimit(settings), result.LimiterOutages,
                 };
@@ -354,7 +354,7 @@ public static class MatrixRunner
                 $", {(result.AntifraudCores is { } cores ? $"{cores:0.00} cores" : "cpu unknown")}";
 
         return line +
-            $"; dropped {result.K6.Dropped}{(result.LoadDelivered ? "" : $" ({result.DroppedShare:0.#%}, LOAD NOT DELIVERED)")}; outbox max {result.Backlog.OutboxMaxAgeSeconds:0.0} s; lag max {result.Backlog.LagMax.Max()}" +
+            $"; dropped {result.K6.Dropped} ({result.DroppedShare:0.##%}), 429 other {result.K6.OtherRateLimited}{(result.LoadDelivered ? "" : ", LOAD NOT DELIVERED")}; outbox max {result.Backlog.OutboxMaxAgeSeconds:0.0} s; lag max {result.Backlog.LagMax.Max()}" +
             $"; caught up in {result.Backlog.CaughtUpSeconds:0} s; in the ledger after {(result.Delay is { } delay ? $"{delay.P50:0} ms, p99 {delay.P99:0} ms" : "unknown")}; samples at most {result.Backlog.LongestGapSeconds:0} s apart" +
             $"; thresholds {(result.PerformancePassed ? "ok" : "CROSSED")}" +
             (result.Ledger is { } check ? $"; invariants {(check.Ok ? "ok" : "BROKEN")} in {check.Took.TotalSeconds:0} s" : "; invariants not checked") +

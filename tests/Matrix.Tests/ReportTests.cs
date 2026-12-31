@@ -210,6 +210,17 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void Share_Of_429_Of_The_Others_Is_In_The_Tables()
+    {
+        // 10 000 payments made and 2500 refused: 2.5 % of the 100 000 planned.
+        var limited = Samples.Repeat(Mix, 0, Samples.Outcomes(captured: 10_000), Samples.Cost(40, 10_000), otherRateLimited: 2500);
+
+        var row = Row(Write(limited), Medians, "1000");
+
+        Assert.Equal(("20 %", "в 0 из 1", "нет"), (row["429 у other"], row["Нагрузка подана"], row["Засчитан"]));
+    }
+
+    [Fact]
     public void Run_Passes_Only_If_Every_Repeat_Does()
     {
         Assert.Equal("да", Row(Write(MixRepeat(0, postgres: 40), MixRepeat(1, postgres: 40)), Medians, "1000")["Засчитан"]);

@@ -84,8 +84,8 @@ public sealed record RunResult(
     PaymentCost Cost,
     double MaxForeignCores)
 {
-    /// <summary>The most planned payments k6 may fail to send, in percent: the threshold of dropped_iterations in payments.js.</summary>
-    public const int MaxDroppedPercent = 1;
+    /// <summary>The most planned payments that may not reach the stand, in percent: the threshold of dropped_iterations in payments.js.</summary>
+    public const int MaxLostLoadPercent = 1;
 
     /// <summary>Why the repeat is out of the medians; empty if it is in them.</summary>
     public IReadOnlyList<RepeatFlaw> Flaws { get; } =
@@ -104,8 +104,11 @@ public sealed record RunResult(
     /// <summary>
     /// The stand got the load of the run. If not, the repeat stays in the medians as a result of an overload, but the rate
     /// is not sustained, and the percentiles are too low: the answers to the payments not sent are missing from them.
+    /// A 429 to another merchant than the hot one counts as a payment not sent: the limiter refused it before any work, and
+    /// these merchants are far below the limit, so k6, for which a 429 is no failure, would not notice. The 429 of the hot
+    /// merchant are what the limiter is for.
     /// </summary>
-    public bool LoadDelivered => K6.Dropped * 100 <= (long)Run.Rate * DurationSeconds * MaxDroppedPercent;
+    public bool LoadDelivered => (K6.Dropped + K6.OtherRateLimited) * 100 <= (long)Run.Rate * DurationSeconds * MaxLostLoadPercent;
 
     /// <summary>The thresholds of latency and errors held.</summary>
     public bool PerformancePassed => K6.CrossedPerformance.Count == 0;

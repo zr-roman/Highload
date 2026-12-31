@@ -82,6 +82,7 @@ public sealed record K6Result(
     long Hot202,
     long OtherRequests,
     long Other202,
+    long OtherRateLimited,
     long Dropped,
     IReadOnlyList<string> CrossedThresholds)
 {
@@ -130,6 +131,7 @@ public sealed record K6Result(
             Hot202: (long)Get("http_reqs{merchant:hot,status:202}", "count"),
             OtherRequests: (long)Get("http_reqs{merchant:other}", "count"),
             Other202: (long)Get("http_reqs{merchant:other,status:202}", "count"),
+            OtherRateLimited: (long)Get("rate_limited{merchant:other}", "count"),
             Dropped: (long)Get(DroppedMetric, "count"),
             CrossedThresholds: crossed);
     }
