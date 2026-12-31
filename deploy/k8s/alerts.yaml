@@ -40,6 +40,56 @@ spec:
           annotations:
             summary: "{{ $value | humanizePercentage }} of the answers to clients are 5xx"
 
+    - name: highload.background
+      rules:
+        # A dead pod stops pushing OTLP without sending a final zero. Keep only the
+        # latest sample within three export intervals, retaining the pod's identity.
+        - record: instance:payments_background_leader:active
+          expr: last_over_time(payments_background_leader[45s]) == 1
+
+        - alert: PaymentsBackgroundLeaderMissing
+          expr: |
+            absent(instance:payments_background_leader:active{worker="recovery"})
+            or absent(instance:payments_background_leader:active{worker="outbox"})
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No active leader or missing leadership telemetry for {{ $labels.worker }}"
+
+        - alert: PaymentsBackgroundLeaderMultiple
+          expr: |
+            count by (worker) (instance:payments_background_leader:active) > 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Multiple active leaders for {{ $labels.worker }}"
+
+        - alert: PaymentsBackgroundLeaderStalled
+          expr: |
+            count by (worker) (
+              instance:payments_background_leader:active
+              unless (
+                last_over_time(payments_background_last_success_timestamp_seconds[45s]) > 0
+                and payments_background_last_success_timestamp_seconds > time() - 120
+              )
+            ) > 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No recent completed pass on the leader for {{ $labels.worker }}"
+
+        - alert: PaymentsBackgroundLeaderUnstable
+          expr: |
+            sum by (worker) (increase(payments_background_leadership_losses_total[10m])) >= 3
+          for: 30s
+          labels:
+            severity: warning
+          annotations:
+            summary: "Repeated leadership losses in ten minutes for {{ $labels.worker }}"
+
     - name: highload.async
       rules:
         # Approximate committed-offset lag, independently of the consumer process. Threshold is provisional for the

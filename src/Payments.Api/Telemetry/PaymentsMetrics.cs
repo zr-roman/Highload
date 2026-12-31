@@ -8,6 +8,8 @@ namespace Payments.Api.Telemetry;
 public sealed class PaymentsMetrics
 {
     public const string MeterName = "Payments.Api";
+    internal BackgroundWorkerMetrics Recovery { get; }
+    internal BackgroundWorkerMetrics Outbox { get; }
     private readonly Counter<long> _captured;
     private readonly Counter<long> _capturedAmount;
     private readonly Counter<long> _declined;
@@ -40,6 +42,12 @@ public sealed class PaymentsMetrics
     {
         _timeProvider = timeProvider;
         var meter = meterFactory.Create(MeterName);
+        Recovery = new("recovery", timeProvider, Enum.GetValues<RecoveryDependency>().Length);
+        Outbox = new("outbox", timeProvider);
+        meter.CreateObservableGauge<int>("payments.background.leader", () => [Recovery.Leader, Outbox.Leader]);
+        meter.CreateObservableGauge<long>("payments.background.last_success_timestamp",
+            () => [Recovery.LastSuccess, Outbox.LastSuccess], unit: "s");
+        meter.CreateObservableCounter<long>("payments.background.leadership_losses", () => [Recovery.Losses, Outbox.Losses]);
 
         _captured = meter.CreateCounter<long>("payments.captured", description: "Payments approved by the bank");
 

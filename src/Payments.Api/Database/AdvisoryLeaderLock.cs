@@ -1,5 +1,6 @@
 ﻿using Npgsql;
 using System.Diagnostics;
+using Payments.Api.Telemetry;
 
 namespace Payments.Api.Database;
 
@@ -47,7 +48,7 @@ internal sealed class AdvisoryLeaderLock : IAsyncDisposable
     /// </summary>
     internal static async Task RunAsLeaderAsync(
         NpgsqlDataSource dataSource, long lockKey, string jobName, ILogger logger,
-        Func<CancellationToken, Task> job, CancellationToken stoppingToken)
+        Func<CancellationToken, Task> job, CancellationToken stoppingToken, BackgroundWorkerMetrics? metrics = null)
     {
         while (true)
         {
@@ -67,9 +68,18 @@ internal sealed class AdvisoryLeaderLock : IAsyncDisposable
             {
                 using var leadership = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 var lost = leader.WaitUntilLostAsync(leadership.Token);
-                var work = job(leadership.Token);
-
-                await Task.WhenAny(lost, work);
+                metrics?.Acquired();
+                Task work;
+                try
+                {
+                    work = job(leadership.Token);
+                    await Task.WhenAny(lost, work);
+                }
+                finally
+                {
+                    // Report loss before waiting for a potentially stuck job to drain.
+                    metrics?.Released(lost.IsCompletedSuccessfully && !stoppingToken.IsCancellationRequested);
+                }
                 await leadership.CancelAsync();
 
                 // Both end before the lock is let go: the watch uses its connection, and the next leader may be this very

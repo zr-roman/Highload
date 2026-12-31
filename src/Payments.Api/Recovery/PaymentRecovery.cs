@@ -41,7 +41,7 @@ public sealed class PaymentRecovery(
     internal Func<RecoveryDependency, IReadOnlyList<Payment>, Task>? AfterQuery { get; set; }
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) => AdvisoryLeaderLock.RunAsLeaderAsync(
-        leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.PaymentRecovery, "Payment Recovery", logger, RecoverAsLeaderAsync, stoppingToken);
+        leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.PaymentRecovery, "Payment Recovery", logger, RecoverAsLeaderAsync, stoppingToken, metrics.Recovery);
 
     // The token is cancelled when the service stops and when it is no longer the leader. A payment whose saga is cut short
     // stays in the queue as it was, for the next leader.
@@ -78,8 +78,11 @@ public sealed class PaymentRecovery(
                 {
                     PaymentRecoveryLog.Paused(logger, queue, settings.Interval);
                     await Task.Delay(settings.Interval, timeProvider, stoppingToken);
+                    continue;
                 }
-                else if (!isFull || !pass.MadeProgress)
+
+                metrics.Recovery.Completed((int)queue);
+                if (!isFull || !pass.MadeProgress)
                 {
                     // Take the next batch at once only if this one was full and moved something:
                     // a full batch of payments that fail every time would otherwise spin with no pause.

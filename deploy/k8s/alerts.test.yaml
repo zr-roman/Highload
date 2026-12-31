@@ -12,6 +12,124 @@ rule_files:
 evaluation_interval: 30s
 
 tests:
+  # The old pod stops exporting at 15 s without releasing either lock.
+  # Only Recovery elects a replacement. A stale success must not cover it.
+  - interval: 15s
+    input_series:
+      - series: 'payments_background_leader{worker="recovery",instance="old"}'
+        values: '1 1 _x15'
+      - series: 'payments_background_last_success_timestamp_seconds{worker="recovery",instance="old"}'
+        values: '0 15 _x15'
+      - series: 'payments_background_leader{worker="recovery",instance="new"}'
+        values: '0 0 1x15'
+      - series: 'payments_background_leader{worker="outbox",instance="old"}'
+        values: '1 1 _x15'
+      - series: 'payments_background_leader{worker="outbox",instance="new"}'
+        values: '0x17'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PaymentsBackgroundLeaderMultiple
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PaymentsBackgroundLeaderMissing
+        exp_alerts:
+          - exp_labels:
+              worker: outbox
+              severity: critical
+            exp_annotations:
+              summary: "No active leader or missing leadership telemetry for outbox"
+      - eval_time: 2m30s
+        alertname: PaymentsBackgroundLeaderStalled
+        exp_alerts:
+          - exp_labels:
+              worker: recovery
+              severity: warning
+            exp_annotations:
+              summary: "No recent completed pass on the leader for recovery"
+
+  - interval: 30s
+    input_series:
+      - series: 'payments_background_leader{worker="outbox"}'
+        values: '1x5'
+      - series: 'payments_background_last_success_timestamp_seconds{worker="outbox"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PaymentsBackgroundLeaderStalled
+        exp_alerts:
+          - exp_labels:
+              worker: outbox
+              severity: warning
+            exp_annotations:
+              summary: "No recent completed pass on the leader for outbox"
+
+  - interval: 30s
+    input_series:
+      - series: 'payments_background_leader{worker="recovery"}'
+        values: '0x2 1x9'
+      - series: 'payments_background_last_success_timestamp_seconds{worker="recovery"}'
+        values: '0x2 90+0x9'
+      - series: 'payments_background_leader{worker="outbox",instance="a"}'
+        values: '_ _ _ 1x9'
+      - series: 'payments_background_leader{worker="outbox",instance="b"}'
+        values: '_ _ _ 1x9'
+      - series: 'payments_background_last_success_timestamp_seconds{worker="outbox",instance="a"}'
+        values: '_ _ _ 90+30x9'
+      - series: 'payments_background_last_success_timestamp_seconds{worker="outbox",instance="b"}'
+        values: '_ _ _ 90+30x9'
+      - series: 'payments_background_leadership_losses_total{worker="recovery"}'
+        values: '0 1 2 3+0x9'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: PaymentsBackgroundLeaderMissing
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: PaymentsBackgroundLeaderMissing
+        exp_alerts:
+          - exp_labels:
+              worker: recovery
+              severity: critical
+            exp_annotations:
+              summary: "No active leader or missing leadership telemetry for recovery"
+          - exp_labels:
+              worker: outbox
+              severity: critical
+            exp_annotations:
+              summary: "No active leader or missing leadership telemetry for outbox"
+      - eval_time: 2m
+        alertname: PaymentsBackgroundLeaderMissing
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PaymentsBackgroundLeaderMultiple
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: PaymentsBackgroundLeaderMultiple
+        exp_alerts:
+          - exp_labels:
+              worker: outbox
+              severity: critical
+            exp_annotations:
+              summary: "Multiple active leaders for outbox"
+      - eval_time: 5m
+        alertname: PaymentsBackgroundLeaderStalled
+        exp_alerts: []
+      - eval_time: 5m30s
+        alertname: PaymentsBackgroundLeaderStalled
+        exp_alerts:
+          - exp_labels:
+              worker: recovery
+              severity: warning
+            exp_annotations:
+              summary: "No recent completed pass on the leader for recovery"
+      - eval_time: 2m
+        alertname: PaymentsBackgroundLeaderUnstable
+        exp_alerts:
+          - exp_labels:
+              worker: recovery
+              severity: warning
+            exp_annotations:
+              summary: "Repeated leadership losses in ten minutes for recovery"
+
   - interval: 30s
     input_series:
       - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="0"}'

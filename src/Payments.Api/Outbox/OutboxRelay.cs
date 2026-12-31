@@ -36,7 +36,7 @@ public sealed class OutboxRelay(
     private bool _topicReady;
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) => AdvisoryLeaderLock.RunAsLeaderAsync(
-        leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.OutboxRelay, "Outbox Relay", logger, RelayAsLeaderAsync, stoppingToken);
+        leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.OutboxRelay, "Outbox Relay", logger, RelayAsLeaderAsync, stoppingToken, metrics.Outbox);
 
     // The token is cancelled when the service stops and when it is no longer the leader. A batch cut short between Kafka
     // and the DELETE is published again by the next leader, and the Ledger skips the duplicates.
@@ -63,7 +63,9 @@ public sealed class OutboxRelay(
         {
             try
             {
-                if (await PublishBatchAsync(cancellationToken) > 0)
+                var published = await PublishBatchAsync(cancellationToken);
+                metrics.Outbox.Completed();
+                if (published > 0)
                 {
                     idleDelay = TimeSpan.Zero; // under load the outbox is never empty and the relay never sleeps
 
