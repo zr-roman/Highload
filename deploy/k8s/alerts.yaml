@@ -132,6 +132,25 @@ spec:
             summary: "The history of payments is behind"
             description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
 
+        # What HistoryConsumerBacklog cannot see: without a committed offset there is no lag, or it is -1. Not a count of
+        # eight as for the Ledger and the webhooks: the history commits only where it has read something, so on a new stand
+        # that would fire until every partition has had an event. Here a partition counts only while it holds events. A
+        # topic that has grown is told by WebhookKafkaOffsetsIncomplete.
+        - alert: HistoryOffsetsMissing
+          expr: |
+            count(
+              (kafka_topic_partition_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+                > kafka_topic_partition_oldest_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"})
+              unless on (topic, partition)
+              (kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"} >= 0)
+            ) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The history has no offset in partitions that hold events"
+            description: "HistoryConsumerBacklog does not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+
         # Fires with nothing waiting too. The readiness probe checks MongoDB, so this tells of a MongoDB that is away as well.
         # That kube-state-metrics itself is gone is told by LedgerAvailabilityMetricsMissing.
         - alert: HistoryUnavailable
