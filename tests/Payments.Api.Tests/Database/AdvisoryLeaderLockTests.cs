@@ -55,14 +55,81 @@ public sealed class AdvisoryLeaderLockTests(PostgresFixture db)
     {
         await using var owner = OwnerPool(noResetOnClose: true);
         var leader = await AcquireAsync(owner, NullLogger.Instance);
-        await using (var kill = db.DataSource.CreateCommand(
-            $"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE application_name = '{Owner}'"))
-            await kill.ExecuteNonQueryAsync(Ct);
+        await KillOwnerSessionsAsync();
 
         await leader.DisposeAsync();
 
         await using var next = await TakeOverAsync(FirstTry);
         Assert.Equal(0, await CountOwnerSessionsAsync());
+    }
+
+    [Fact]
+    public async Task Job_Ends_When_The_Session_Is_Lost_And_Only_Then_Starts_Again()
+    {
+        await using var owner = OwnerPool(noResetOnClose: true);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        int started = 0, running = 0, together = 0;
+        var leading = AdvisoryLeaderLock.RunAsLeaderAsync(owner, Key, "Test job", NullLogger.Instance, async lost =>
+        {
+            Interlocked.Increment(ref started);
+            together = Math.Max(together, Interlocked.Increment(ref running));
+            try
+            {
+                await Task.Delay(Timeout.Infinite, lost);
+            }
+            finally
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(200), CancellationToken.None);   // a job slow to stop
+                Interlocked.Decrement(ref running);
+            }
+        }, stop.Token);
+        await Eventually.WaitUntilAsync(() => Volatile.Read(ref started) == 1);
+
+        await KillOwnerSessionsAsync();
+
+        await Eventually.WaitUntilAsync(() => Volatile.Read(ref started) == 2);
+        Assert.Equal(1, together);
+
+        // Stopping frees the lock at once, as before.
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => leading);
+        await using var next = await TakeOverAsync(FirstTry);
+    }
+
+    [Fact]
+    public async Task Waiting_Instance_Survives_The_Loss_Of_Its_Connection()
+    {
+        await using var owner = OwnerPool(noResetOnClose: true);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task waiting;
+        await using (await AdvisoryLeaderLock.AcquireAsync(db.DataSource, Key, "Leader", NullLogger.Instance, Ct))
+        {
+            waiting = AdvisoryLeaderLock.RunAsLeaderAsync(owner, Key, "Test job", NullLogger.Instance, lost =>
+            {
+                started.SetResult();
+                return Task.Delay(Timeout.Infinite, lost);
+            }, stop.Token);
+            await Eventually.WaitUntilAsync(async () => await CountOwnerSessionsAsync() == 1);
+            await KillOwnerSessionsAsync();
+        }
+
+        // Its next try fails 5 s after the first one, and the one 5 s later takes the lock.
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+    }
+
+    [Fact]
+    public async Task Failure_Of_The_Job_Itself_Is_Not_Hidden()
+    {
+        await using var owner = OwnerPool(noResetOnClose: true);
+
+        await Assert.ThrowsAsync<GrantedException>(() => AdvisoryLeaderLock.RunAsLeaderAsync(
+            owner, Key, "Test job", NullLogger.Instance, _ => Task.FromException(new GrantedException()), Ct));
+
+        await using var next = await TakeOverAsync(FirstTry);
     }
 
     [Fact]
@@ -116,6 +183,9 @@ public sealed class AdvisoryLeaderLockTests(PostgresFixture db)
             throw new TimeoutException($"The lock was still held after {timeout}");
         }
     }
+
+    private Task KillOwnerSessionsAsync() =>
+        ExecuteAsync($"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE application_name = '{Owner}'");
 
     private async Task ExecuteAsync(string sql)
     {

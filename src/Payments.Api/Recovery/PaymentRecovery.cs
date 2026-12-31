@@ -33,15 +33,28 @@ public sealed class PaymentRecovery(
     // only one win, but a void would be sent twice, and both failures counted as attempts.
     private readonly ConcurrentDictionary<RecoveryDependency, IReadOnlySet<Guid>> lastBatches = new();
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        await using var _ = await AdvisoryLeaderLock
-            .AcquireAsync(leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.PaymentRecovery, "Payment Recovery", logger, stoppingToken);
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) => AdvisoryLeaderLock.RunAsLeaderAsync(
+        leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.PaymentRecovery, "Payment Recovery", logger, RecoverAsLeaderAsync, stoppingToken);
 
-        await Task.WhenAll(
-            RecoverQueueAsync(RecoveryDependency.Bank, stoppingToken),
-            RecoverQueueAsync(RecoveryDependency.BankVoid, stoppingToken),
-            RecoverQueueAsync(RecoveryDependency.Antifraud, stoppingToken));
+    // The token is cancelled when the service stops and when it is no longer the leader. A payment whose saga is cut short
+    // stays in the queue as it was, for the next leader.
+    private async Task RecoverAsLeaderAsync(CancellationToken cancellationToken)
+    {
+        lastBatches.Clear();
+        try
+        {
+            await Task.WhenAll(
+                RecoverQueueAsync(RecoveryDependency.Bank, cancellationToken),
+                RecoverQueueAsync(RecoveryDependency.BankVoid, cancellationToken),
+                RecoverQueueAsync(RecoveryDependency.Antifraud, cancellationToken));
+        }
+        finally
+        {
+            // Only the leader reports. The last values of a former one would keep growing next to those of the new one,
+            // and the alerts take the maximum.
+            metrics.InProgressOldest(null, null, null);
+            metrics.RecoveryManualReview(0);
+        }
     }
 
     private async Task RecoverQueueAsync(RecoveryDependency queue, CancellationToken stoppingToken)

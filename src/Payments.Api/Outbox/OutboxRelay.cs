@@ -35,27 +35,41 @@ public sealed class OutboxRelay(
 
     private bool _topicReady;
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        await using var _ = await AdvisoryLeaderLock.AcquireAsync(
-            leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.OutboxRelay, "Outbox Relay", logger, stoppingToken);
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) => AdvisoryLeaderLock.RunAsLeaderAsync(
+        leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.OutboxRelay, "Outbox Relay", logger, RelayAsLeaderAsync, stoppingToken);
 
+    // The token is cancelled when the service stops and when it is no longer the leader. A batch cut short between Kafka
+    // and the DELETE is published again by the next leader, and the Ledger skips the duplicates.
+    private async Task RelayAsLeaderAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await RelayAsync(cancellationToken);
+        }
+        finally
+        {
+            metrics.OutboxOldest(null);     // only the leader reports: the last value of a former one would keep growing
+        }
+    }
+
+    private async Task RelayAsync(CancellationToken cancellationToken)
+    {
         var minIdleDelay = TimeSpan.FromMilliseconds(options.Value.IdleDelayMs);
         var maxIdleDelay = TimeSpan.FromMilliseconds(options.Value.MaxIdleDelayMs);
         var busyDelay = TimeSpan.FromMilliseconds(options.Value.BusyDelayMs);
         var idleDelay = TimeSpan.Zero;
 
-        while (!stoppingToken.IsCancellationRequested)
+        while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
-                if (await PublishBatchAsync(stoppingToken) > 0)
+                if (await PublishBatchAsync(cancellationToken) > 0)
                 {
                     idleDelay = TimeSpan.Zero; // under load the outbox is never empty and the relay never sleeps
 
                     // Unless it is told to: BusyDelayMs slows the catch-up down (OutboxOptions).
                     if (busyDelay > TimeSpan.Zero)
-                        await Task.Delay(busyDelay, stoppingToken);
+                        await Task.Delay(busyDelay, cancellationToken);
 
                     continue;
                 }
@@ -67,12 +81,12 @@ public sealed class OutboxRelay(
                     ? minIdleDelay
                     : TimeSpan.FromTicks(Math.Min(idleDelay.Ticks * 2, maxIdleDelay.Ticks));
 
-                await Task.Delay(idleDelay, stoppingToken);
+                await Task.Delay(idleDelay, cancellationToken);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 OutboxRelayLog.RelayFailed(logger, e);
-                await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
             }
         }
     }

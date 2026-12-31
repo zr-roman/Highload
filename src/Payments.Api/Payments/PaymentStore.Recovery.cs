@@ -43,7 +43,11 @@ public sealed partial class PaymentStore
         return res;
     }
 
-    /// <summary>Defer a payment-specific failure; leave its payment status and bank hold unchanged.</summary>
+    /// <summary>
+    /// Defer a payment-specific failure; leave its payment status and bank hold unchanged. A payment that is already put
+    /// off is left alone: for a moment there can be two leaders of recovery (AdvisoryLeaderLock), and when both fail on the
+    /// same payment, that is one attempt, not two. True if the payment now waits for manual review.
+    /// </summary>
     public async Task<bool> DeferRecoveryAsync(Guid id, CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand("""
@@ -51,7 +55,7 @@ public sealed partial class PaymentStore
             SET recovery_attempts = recovery_attempts + 1,
                 manual_review = recovery_attempts + 1 >= 5,
                 retry_after = now() + make_interval(secs => LEAST(30 * power(2, LEAST(recovery_attempts, 7)), 3600)::double precision)
-            WHERE id = $1 AND NOT manual_review
+            WHERE id = $1 AND NOT manual_review AND (retry_after IS NULL OR retry_after <= now())
             RETURNING manual_review
             """);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
