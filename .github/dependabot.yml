@@ -39,17 +39,34 @@ updates:
       python:
         patterns: ["*"]
 
-  # The frontend (package-lock.json) and its lint tools, which have a package.json of their own without a lock file.
+  # The frontend: package.json and package-lock.json.
   - package-ecosystem: npm
-    directories:
-      - /frontend
-      - /frontend/tools/lint
+    directory: /frontend
+    # CI runs on Node 24: the types must not run ahead of it.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
     groups:
       npm:
+        patterns: ["*"]
+
+  # The lint tools of the frontend, apart from it: @typescript-eslint/parser does not support TypeScript 7 yet, while
+  # the frontend is already on it.
+  - package-ecosystem: npm
+    directory: /frontend/tools/lint
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      lint:
         patterns: ["*"]
 
   # The webhook service: go.mod and go.sum. The bank emulator uses only the standard library, nothing to update there.

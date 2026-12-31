@@ -82,7 +82,14 @@ func TestInvalidKafkaEventsDoNotBlockValidEvent(t *testing.T) {
 			}
 		})
 	}()
-	defer func() { stop(); <-done; worker.Close() }()
+	defer func() {
+		stop()
+		// A stop is not an error: Run returns one only if reading or storing really failed.
+		if err := <-done; err != nil {
+			t.Errorf("inbox worker: %v", err)
+		}
+		worker.Close()
+	}()
 	select {
 	case <-assigned:
 	case <-ctx.Done():
@@ -285,7 +292,14 @@ func TestKafkaPostgresRedelivery(t *testing.T) {
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	workerDone := make(chan error, 1)
 	go func() { workerDone <- Run(workerCtx, worker, db) }()
-	defer func() { stopWorker(); <-workerDone; worker.Close() }()
+	defer func() {
+		stopWorker()
+		// A stop is not an error: Run returns one only if reading or storing really failed.
+		if err := <-workerDone; err != nil {
+			t.Errorf("inbox worker: %v", err)
+		}
+		worker.Close()
+	}()
 	for {
 		if err := conn.QueryRow(ctx, "SELECT count(*) FROM deliveries WHERE merchant_id=$1 AND type='payment.voided'", merchant).Scan(&count); err != nil {
 			t.Fatal(err)

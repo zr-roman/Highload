@@ -146,7 +146,15 @@ func Test_Subscription_Receives_Signed_Final_Events(t *testing.T) {
 	runner := &delivery.Runner{DatabaseURL: db, Workers: 2, Clock: clock.System{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), AddressPolicy: policy, Client: delivery.NewSecureClient(policy)}
 	deliveryDone := make(chan struct{})
 	go func() { runner.Run(work); close(deliveryDone) }()
-	defer func() { stop(); <-deliveryDone; <-inboxDone; consumer.Close() }()
+	defer func() {
+		stop()
+		<-deliveryDone
+		// A stop is not an error: Run returns one only if reading or storing really failed.
+		if err := <-inboxDone; err != nil {
+			t.Errorf("inbox: %v", err)
+		}
+		consumer.Close()
+	}()
 	select {
 	case <-assigned:
 	case <-ctx.Done():

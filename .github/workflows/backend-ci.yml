@@ -105,7 +105,7 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.5.0
+          version: v2.16.0
           working-directory: src/bank-emulator
       # -race needs a C compiler: there is none on the laptop, here there is.
       - name: Test go with coverage
@@ -167,7 +167,7 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.5.0
+          version: v2.16.0
           working-directory: src/webhook-service
       - run: go vet ./...
       - name: Vet the tests behind the drill and load build tags
