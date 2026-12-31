@@ -20,6 +20,7 @@ spec:
       labels:
         app.kubernetes.io/name: ledger-verify
     spec:
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true

@@ -25,6 +25,7 @@ spec:
       labels:
         app.kubernetes.io/name: webhook-pilot-hot
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
