@@ -125,6 +125,35 @@ In the previous run on 9 December the payment also completed, but the script did
 
 The rules are checked by the `promtool` job in [manifests.yml](../.github/workflows/manifests.yml). Kubeconform checks the fields of a PrometheusRule, but to it PromQL is just strings. `promtool check rules` parses every expression and annotation template, and `promtool test rules` runs the saga rules on made-up series ([deploy/k8s/alerts.test.yaml](../deploy/k8s/alerts.test.yaml)): thresholds, windows, `for` and the text of the annotations. The promtool version is the same as that of Prometheus in the cluster. What the tests do not catch is a metric renamed in the code: the series in the tests are named by hand, so with a renamed metric the tests stay green while the alert stays silent. This is visible only in the cluster. One case of this kind is checked by the same job: every consumer group named in the alerts and dashboards must match `groupRegex` of Kafka Exporter ([kafka.yaml](../deploy/k8s/kafka.yaml)), otherwise it has no series.
 
+### The metrics of the exporters are there
+
+An alert on a metric nobody exports is silent, and with a missing offset of a group it may fire for nothing. Two alerts watch for it. `KafkaExporterMetricsMissing` fires when Kafka Exporter answers but for 5 minutes has not given the offsets of the topics, or the offsets of a group that has a lag. `RedisMetricsUnavailable` counts a copy of Redis only when it gives both `redis_up` and `redis_evicted_keys_total`.
+
+After an update of Strimzi or `redis_exporter`, and after a change of `groupRegex`, `topicRegex` or `metricRelabelings`, check the series themselves. No port-forward is needed:
+
+```powershell
+$k='job="kafka-exporter",topic=~"payments[.](captured|finalized)"'; $r='job="redis",namespace="highload"'
+$checks=[ordered]@{
+  "count(kafka_topic_partition_current_offset{$k})"=16
+  "count(kafka_topic_partition_oldest_offset{$k})"=16
+  "count(kafka_consumergroup_lag{$k,consumergroup=`"ledger`"})"=8
+  "count(kafka_consumergroup_current_offset{$k,consumergroup=`"ledger`"})"=8
+  "count(kafka_consumergroup_lag{$k,consumergroup=`"history`"})"=16
+  "count(kafka_consumergroup_current_offset{$k,consumergroup=`"history`"})"=16
+  "count(kafka_consumergroup_lag{$k,consumergroup=`"webhooks`"})"=16
+  "count(redis_up{$r} == 1)"=3
+  "count(redis_evicted_keys_total{$r})"=3
+}
+$checks.GetEnumerator() | ForEach-Object {
+  $u='/api/v1/namespaces/monitoring/services/monitoring-prometheus:9090/proxy/api/v1/query?query='+[uri]::EscapeDataString($_.Key)
+  $a=kubectl get --raw $u | ConvertFrom-Json
+  $n=if($a.status -ne 'success'){'ERROR'}elseif($a.data.result){[int]$a.data.result[0].value[1]}else{0}
+  [pscustomobject]@{OK=($n -eq $_.Value);Found=$n;Expected=$_.Value;Query=$_.Key}
+} | Format-Table -AutoSize -Wrap
+```
+
+Every row should say `True`. `ERROR` means that the query did not get through, not that the metric is missing. On a new cluster a group has fewer rows until it has committed an offset in every partition. On 31 December 2026 all nine rows were `True`.
+
 ## Decisions and why
 
 ### Ledger lag and availability

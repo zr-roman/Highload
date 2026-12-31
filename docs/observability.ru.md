@@ -125,6 +125,35 @@ History.Service экспортирует метрики чтения через 
 
 Правила проверяет job `promtool` в [manifests.yml](../.github/workflows/manifests.yml). Kubeconform проверяет поля PrometheusRule, а PromQL для него — просто строки. `promtool check rules` разбирает каждое выражение и шаблон аннотаций, `promtool test rules` прогоняет правила саги на придуманных сериях ([deploy/k8s/alerts.test.yaml](../deploy/k8s/alerts.test.yaml)): пороги, окна, `for` и текст аннотаций. Версия promtool — та же, что у Prometheus на стенде. Чего тесты не ловят — переименования метрики в коде: серии в тестах названы вручную, и с переименованной метрикой тесты останутся зелёными, а алерт будет молчать. Это видно только на стенде. Один такой случай проверяет тот же job: каждая группа потребителей из алертов и дашбордов должна подходить под `groupRegex` Kafka Exporter ([kafka.yaml](../deploy/k8s/kafka.yaml)), иначе рядов у неё нет.
 
+### Метрики экспортёров на месте
+
+Алерт на метрику, которую никто не отдаёт, молчит, а без смещений группы может сработать ложно. За этим следят два алерта. `KafkaExporterMetricsMissing` срабатывает, когда Kafka Exporter отвечает, но 5 минут не отдаёт смещения топиков или смещения группы, у которой есть отставание. `RedisMetricsUnavailable` считает копию Redis, только если она отдаёт и `redis_up`, и `redis_evicted_keys_total`.
+
+После обновления Strimzi или `redis_exporter` и после правки `groupRegex`, `topicRegex` или `metricRelabelings` проверь сами ряды. Port-forward не нужен:
+
+```powershell
+$k='job="kafka-exporter",topic=~"payments[.](captured|finalized)"'; $r='job="redis",namespace="highload"'
+$checks=[ordered]@{
+  "count(kafka_topic_partition_current_offset{$k})"=16
+  "count(kafka_topic_partition_oldest_offset{$k})"=16
+  "count(kafka_consumergroup_lag{$k,consumergroup=`"ledger`"})"=8
+  "count(kafka_consumergroup_current_offset{$k,consumergroup=`"ledger`"})"=8
+  "count(kafka_consumergroup_lag{$k,consumergroup=`"history`"})"=16
+  "count(kafka_consumergroup_current_offset{$k,consumergroup=`"history`"})"=16
+  "count(kafka_consumergroup_lag{$k,consumergroup=`"webhooks`"})"=16
+  "count(redis_up{$r} == 1)"=3
+  "count(redis_evicted_keys_total{$r})"=3
+}
+$checks.GetEnumerator() | ForEach-Object {
+  $u='/api/v1/namespaces/monitoring/services/monitoring-prometheus:9090/proxy/api/v1/query?query='+[uri]::EscapeDataString($_.Key)
+  $a=kubectl get --raw $u | ConvertFrom-Json
+  $n=if($a.status -ne 'success'){'ERROR'}elseif($a.data.result){[int]$a.data.result[0].value[1]}else{0}
+  [pscustomobject]@{OK=($n -eq $_.Value);Found=$n;Expected=$_.Value;Query=$_.Key}
+} | Format-Table -AutoSize -Wrap
+```
+
+В каждой строке должно быть `True`. `ERROR` значит, что запрос не прошёл, а не что метрики нет. На новом стенде у группы рядов меньше, пока она не закоммитила смещение в каждой партиции. 31 декабря 2026 года все девять строк были `True`.
+
 ## Решения и почему
 
 ### Отставание и доступность Ledger
