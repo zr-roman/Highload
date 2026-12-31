@@ -46,7 +46,7 @@ If the MongoDB data is lost, the history can be restored from PostgreSQL by a se
 dotnet run --project src/History.Service -- --backfill
 ```
 
-`History__Database` sets the MongoDB database, `history` by default. The command reads finalized payments in batches of 500 from a consistent PostgreSQL snapshot and writes the documents by ID with an upsert. Running it again after an error is safe and starts reading from the beginning. The existing Kafka consumer can work at the same time: for a finalized payment, the event and the PostgreSQL row contain the same data.
+`History__Database` sets the MongoDB database, `history` by default; an empty value is an error, here and in `--verify`. The command reads finalized payments in batches of 500 from a consistent PostgreSQL snapshot and writes the documents by ID with an upsert. Running it again after an error is safe and starts reading from the beginning. The existing Kafka consumer can work at the same time: for a finalized payment, the event and the PostgreSQL row contain the same data.
 
 The snapshot includes payments that have a final status at the moment it is taken. Payments that finish later are handled by the Kafka consumer. If the consumer was down for longer than the event retention, start it, wait until recovery has finished the stuck payments, and run the backfill again. PostgreSQL holds the transaction snapshot for the duration of the backfill, so its length and the load on the database have to be considered for a large volume.
 
