@@ -68,7 +68,7 @@ The pods of `highload` have these settings:
 - `seccompProfile: RuntimeDefault`: the standard system call filter of the container runtime;
 - `allowPrivilegeEscalation: false`: a process will not get more rights than it started with (setuid files will not help);
 - `capabilities: drop: [ALL]`: not a single kernel privilege; services on ports above 1024 do not need them;
-- `automountServiceAccountToken: false`: the pod gets no token for the Kubernetes API, since none of these services calls it. PostgreSQL and Kafka are the exception: their operators' pods do need the API;
+- `automountServiceAccountToken: false`: the pod gets no token for the Kubernetes API, since none of these services calls it. The ServiceAccount `default` of the namespace ([namespace.yaml](../deploy/k8s/namespace.yaml)) says the same, so a new pod gets no token even without this line. PostgreSQL and Kafka are the exception: the PostgreSQL instances and the Kafka components call the API under ServiceAccounts of their own, made by their operators;
 - `readOnlyRootFilesystem: true`: everywhere except Kafka, whose image writes the broker config to `/opt/kafka/config` at startup. Those that need to write somewhere (the .NET services, antifraud) are given an in-memory `/tmp` of up to 64 MiB. The dashboard keeps its telemetry database in `/tmp`, so it has an ordinary `emptyDir` on disk of up to 1 GiB.
 
 The user is specified as a numeric ID where the image gives a name or starts as root: from a name Kubernetes cannot check that it is not root, and refuses to start the pod.
@@ -162,8 +162,8 @@ dotnet list payments-platform.slnx package --vulnerable --include-transitive
 kubectl -n highload get networkpolicy
 kubectl -n highload get pods
 
-# The pods have no API token: the command prints only the pods of the PostgreSQL and Kafka operators
-kubectl -n highload get pods -o json | ConvertFrom-Json | ForEach-Object items | Where-Object { $_.spec.volumes.name -like 'kube-api-access-*' } | ForEach-Object { $_.metadata.name }
+# No API token: the command must print nothing. It looks at running pods other than PostgreSQL and Kafka, which need the API; any name is a pod with an extra token
+kubectl -n highload get pods -l '!cnpg.io/cluster,!strimzi.io/cluster' --field-selector status.phase=Running -o json | ConvertFrom-Json | ForEach-Object items | Where-Object { $_.spec.volumes.projected.sources.serviceAccountToken } | ForEach-Object { $_.metadata.name }
 
 # Network: without the label Redis does not let you in, with the antifraud label it does. The pod itself meets restricted, otherwise admission would not let it in.
 $sc = '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"np-test","image":"busybox:1.37","command":["nc","-zv","-w","3","redis-0.redis","6379"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
