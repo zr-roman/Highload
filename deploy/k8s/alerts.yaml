@@ -116,19 +116,43 @@ spec:
             summary: "The history skips payment events it must not write"
             description: "The payments behind them are missing from the history, not from PostgreSQL. kubectl -n highload logs -l app.kubernetes.io/name=history-service --tail=-1 | grep 'Skipping malformed message' gives the partition, the offset and the reason; the backfill brings the payments in (docs/observability.md)."
 
-        # Two ways to fall behind: many events wait, or a few wait and nothing is written for 10 minutes. The second one
-        # sees a history that stands still while there is little traffic; the threshold alone would not.
+        # Two ways to fall behind: many events wait, or a few wait and no offset is committed for 10 minutes. The second one
+        # sees a history that stands still while there is little traffic; the threshold alone would not. Both read the
+        # offsets in Kafka and not the metrics of History.Service: those vanish with a dead pod, and a consume loop that
+        # hangs leaves its lag at the last value.
         - alert: HistoryConsumerBacklog
           expr: |
             sum(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"} >= 0) > 1000
-            or (sum(history_consumer_lag{job="history-service"}) > 0
-              and sum(increase(history_payments_written_total{job="history-service"}[10m])) == 0)
+            or (sum(kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"} >= 0) > 0
+              and sum(increase(kafka_consumergroup_current_offset{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"}[10m])) == 0)
           for: 2m
           labels:
             severity: warning
           annotations:
             summary: "The history of payments is behind"
             description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+
+        # Fires with nothing waiting too. The readiness probe checks MongoDB, so this tells of a MongoDB that is away as well.
+        # That kube-state-metrics itself is gone is told by LedgerAvailabilityMetricsMissing.
+        - alert: HistoryUnavailable
+          expr: kube_deployment_status_replicas_available{namespace="highload", deployment="history-service"} == 0
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No History.Service replicas are available"
+            description: "New payments do not get into the list of the merchant, and the list is not served. Check the History.Service pods and MongoDB: a pod is not ready without it. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+
+        # The metrics come over OTLP, so there is no "up" of a scrape to look at. The counter is there from the start of the
+        # service, at zero; after a pod dies Prometheus keeps it for 5 more minutes.
+        - alert: HistoryMetricsMissing
+          expr: absent(history_messages_malformed_total{job="history-service"})
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The metrics of History.Service are missing"
+            description: "HistoryEventsSkipped cannot fire without them. Check History.Service first, then the OpenTelemetry Collector; absence is not proof that no event was skipped."
 
         # Payments are taken but do not reach the Ledger: Kafka is down or the relay is stuck. Normally the oldest
         # message waits well under a second. The gauge comes over OTLP and has no staleness marker: after the relay's

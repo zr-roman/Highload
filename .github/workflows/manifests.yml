@@ -111,6 +111,21 @@ jobs:
           echo "${PROMETHEUS_SHA256}  prometheus.tar.gz" | sha256sum --check
           tar xzf prometheus.tar.gz --strip-components=1 "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
           echo "$HOME/bin" >> "$GITHUB_PATH"
+      # Kafka Exporter collects only the groups of groupRegex: an alert or a panel on another one has no data and is
+      # silent, and the tests below do not notice, for their series are made up. So it was with the group history.
+      - name: Consumer groups are collected
+        run: |
+          regex=$(yq 'select(.kind == "Kafka") | .spec.kafkaExporter.groupRegex' deploy/k8s/kafka.yaml)
+          groups=$(grep -rhoE 'consumergroup=\\?"[^"\]+' deploy/k8s/alerts.yaml deploy/k8s/dashboards | sed -E 's/.*"//' | sort -u)
+          test -n "$groups"  # nothing found: the pattern above is out of date
+          failed=0
+          for group in $groups; do
+            if ! grep -qE -- "$regex" <<< "$group"; then
+              echo "::error file=deploy/k8s/kafka.yaml::Consumer group '$group' is used in alerts or dashboards but does not match groupRegex $regex"
+              failed=1
+            fi
+          done
+          exit "$failed"
       # promtool reads plain rule files, and the spec of a PrometheusRule is one; yq comes with the runner image. The
       # tests name their rule file relative to themselves, so both go to one directory.
       - name: Check and test

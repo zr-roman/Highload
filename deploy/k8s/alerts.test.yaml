@@ -1,7 +1,8 @@
 # Unit tests of the alerting rules in alerts.yaml, run by promtool in CI (.github/workflows/manifests.yml, job
 # promtool) on made-up series: the thresholds, the windows and "for", and what the annotations say. What they cannot
 # catch: a metric the code no longer exports under the name an alert uses. The series here are named by hand, so a
-# renamed metric leaves the tests green and the alert silent; only the stand shows that.
+# renamed metric leaves the tests green and the alert silent; only the stand shows that. For the consumer groups of
+# Kafka Exporter the same job checks that the exporter is told to collect them (groupRegex in kafka.yaml).
 #
 # promtool compares the annotations whole: a changed summary or description is a change here too.
 # Not a resource of the stand: kustomization.yaml does not list it.
@@ -267,12 +268,12 @@ tests:
         alertname: HistoryConsumerBacklog
         exp_alerts: []
 
-  # A few events wait. While the history writes that is ordinary work; once it has written nothing for 10 minutes it stands.
+  # A few events wait. While the history commits that is ordinary work; after 10 minutes without a commit it stands.
   - interval: 30s
     input_series:
-      - series: 'history_consumer_lag{job="history-service",instance="pod1",topic="payments.captured",partition="0"}'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
         values: '3x80'
-      - series: 'history_payments_written_total{job="history-service",instance="pod1",status="captured"}'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
         values: '0+5x20 100x60'
     alert_rule_test:
       - eval_time: 15m
@@ -287,16 +288,93 @@ tests:
               summary: "The history of payments is behind"
               description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
 
-  # Nothing written and nothing waiting: no payments, no alert.
+  # Nothing committed and nothing waiting: no payments, no alert.
   - interval: 30s
     input_series:
-      - series: 'history_consumer_lag{job="history-service",instance="pod1",topic="payments.captured",partition="0"}'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
         values: '0x80'
-      - series: 'history_payments_written_total{job="history-service",instance="pod1",status="captured"}'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
         values: '100x80'
     alert_rule_test:
       - eval_time: 25m
         alertname: HistoryConsumerBacklog
+        exp_alerts: []
+
+  # The service dies when it has caught up: its own metrics end, the last lag at zero. Three events come 5 minutes later.
+  - interval: 30s
+    input_series:
+      - series: 'history_consumer_lag{job="history-service",instance="pod1",topic="payments.captured",partition="0"}'
+        values: '0x10 _x70'
+      - series: 'history_messages_malformed_total{job="history-service",instance="pod1"}'
+        values: '0x10 _x70'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '0x19 3x60'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '100x80'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: HistoryConsumerBacklog
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: HistoryConsumerBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The history of payments is behind"
+              description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+      - eval_time: 12m
+        alertname: HistoryMetricsMissing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HistoryMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: history-service
+            exp_annotations:
+              summary: "The metrics of History.Service are missing"
+              description: "HistoryEventsSkipped cannot fire without them. Check History.Service first, then the OpenTelemetry Collector; absence is not proof that no event was skipped."
+
+  # The consume loop hangs: the service is alive, and its lag stays at the zero it had.
+  - interval: 30s
+    input_series:
+      - series: 'history_consumer_lag{job="history-service",instance="pod1",topic="payments.captured",partition="0"}'
+        values: '0x80'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '0x19 3x60'
+      - series: 'kafka_consumergroup_current_offset{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '100x80'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: HistoryConsumerBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The history of payments is behind"
+              description: "New payments do not get into the list of the merchant. Check History.Service, MongoDB and Kafka. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+
+  - interval: 30s
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="highload",deployment="history-service"}'
+        values: '1 0 0 0 1 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HistoryUnavailable
+        exp_alerts: []
+      - eval_time: 1m30s
+        alertname: HistoryUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: highload
+              deployment: history-service
+            exp_annotations:
+              summary: "No History.Service replicas are available"
+              description: "New payments do not get into the list of the merchant, and the list is not served. Check the History.Service pods and MongoDB: a pod is not ready without it. Kafka keeps events for an hour: after a longer stop run the backfill (docs/observability.md)."
+      - eval_time: 2m
+        alertname: HistoryUnavailable
         exp_alerts: []
 
   # A missing group (including a group without committed offsets) must not look like zero lag.

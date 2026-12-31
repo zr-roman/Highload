@@ -95,9 +95,10 @@ spec:
       log.retention.bytes: 67108864
       log.segment.bytes: 16777216
       log.retention.hours: 1
-  # Scrape committed group offsets even when the Ledger group has no active members.
+  # Scrape committed group offsets even when a group has no active members. A group that is not in groupRegex has no
+  # series at all, and an alert on it is silent: CI checks that every group of the alerts and dashboards is here.
   kafkaExporter:
-    groupRegex: '^(ledger|webhooks)$'
+    groupRegex: '^(ledger|webhooks|history)$'
     topicRegex: '^payments[.](captured|finalized)$'
     showAllOffsets: true
     resources:
