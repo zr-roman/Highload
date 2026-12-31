@@ -125,6 +125,31 @@ In the previous run on 9 December the payment also completed, but the script did
 
 The rules are checked by the `promtool` job in [manifests.yml](../.github/workflows/manifests.yml). Kubeconform checks the fields of a PrometheusRule, but to it PromQL is just strings. `promtool check rules` parses every expression and annotation template, and `promtool test rules` runs the saga rules on made-up series ([deploy/k8s/alerts.test.yaml](../deploy/k8s/alerts.test.yaml)): thresholds, windows, `for` and the text of the annotations. The promtool version is the same as that of Prometheus in the cluster. What the tests do not catch is a metric renamed in the code: the series in the tests are named by hand, so with a renamed metric the tests stay green while the alert stays silent. This is visible only in the cluster. One case of this kind is checked by the same job: every consumer group named in the alerts and dashboards must match `groupRegex` of Kafka Exporter ([kafka.yaml](../deploy/k8s/kafka.yaml)), otherwise it has no series.
 
+### Recovery and Outbox leadership
+
+An empty queue and a worker without a leader can both report zero queue age. Check the `highload.background` group in [alerts.yaml](../deploy/k8s/alerts.yaml) alongside the backlog alerts. Each Payments.Api instance exports [three metrics](../src/Payments.Api/Telemetry/PaymentsMetrics.cs) for each worker (`worker="recovery"` or `worker="outbox"`).
+
+| Prometheus metric | Meaning |
+|---|---|
+| `payments_background_leader` | Gauge. The instance reports 1 while it holds the worker's advisory lock and 0 otherwise. |
+| `payments_background_last_success_timestamp_seconds` | Gauge. Unix time of the last successful pass, in seconds. Zero on followers and until the first success under the current leader. |
+| `payments_background_leadership_losses_total` | Counter. Losses of the lock session detected by this instance. Normal shutdown and failed attempts to acquire the lock do not count. A pod that dies abruptly may never report a loss. |
+
+**What counts as a pass.** [Outbox](../src/Payments.Api/Outbox/OutboxRelay.cs) records success after a batch has been published and deleted or a poll finds no rows. [Recovery](../src/Payments.Api/Recovery/PaymentRecovery.cs) records a completed pass even when the queue is empty or an individual payment was deferred. A failed pass leaves the timestamp unchanged.
+
+When the bank lookup or antifraud circuit opens, `pass.Unavailable` pauses that queue for `settings.Interval` without recording success. The other queues continue. Bank voids use a circuit per merchant, so one open circuit cannot pause the whole void queue. [Recovery reports the earliest](../src/Payments.Api/Telemetry/BackgroundWorkerMetrics.cs) of the latest successes for `Bank`, `BankVoid` and `Antifraud`. Until all three have succeeded it reports zero. One stalled queue is enough to trigger the alert. Use the logs to identify it.
+
+**Freshness.** A dead pod stops pushing OTLP and may leave a final 1 in Prometheus. The recording rule `instance:payments_background_leader:active` accepts only a latest value of 1 within 45 s (three 15 s export intervals). This limits how long a former leader can hide a vacancy or appear alongside its successor.
+
+| Alert | Condition and duration | Severity | First checks |
+|---|---|---|---|
+| `PaymentsBackgroundLeaderMissing` | No active leader for 1 min, including missing telemetry | critical | Check Payments.Api pods and OTLP delivery, then PostgreSQL connectivity through `ConnectionStrings:PaymentsLeader` if configured. |
+| `PaymentsBackgroundLeaderMultiple` | More than one active leader for the same worker for 1 min | critical | Compare the reporting instances with PostgreSQL advisory locks and recent failovers. |
+| `PaymentsBackgroundLeaderStalled` | For 2 min an active leader has no timestamp sample in the last 45 s, reports zero or reports a success at least 120 s old | warning | Check telemetry and queue ages. For Outbox check Kafka and database errors. For Recovery look for `recovery paused` and `Recovery pass failed`, then check the bank and antifraud. |
+| `PaymentsBackgroundLeaderUnstable` | The sum of per-instance counter increases for one worker over 10 min stays at or above 3 for 30 s | warning | Check PostgreSQL failovers, network errors and lost lock sessions. |
+
+With continuous exports, a stall after a successful pass usually fires **4–4½ min after that success** (120 s of age, 2 min pending, up to 30 s to the next evaluation). A new leader reporting zero starts the 2 min pending period on the first evaluation. A dependency outage can trigger the same warning as a hung worker.
+
 ### The metrics of the exporters are there
 
 An alert on a metric nobody exports is silent, and with a missing offset of a group it may fire for nothing. Two alerts watch for it. `KafkaExporterMetricsMissing` fires when Kafka Exporter answers but for 5 minutes has not given the offsets of the topics, or the offsets of a group that has a lag. `RedisMetricsUnavailable` counts a copy of Redis only when it gives both `redis_up` and `redis_evicted_keys_total`.
