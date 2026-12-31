@@ -2,7 +2,9 @@
  * The Idempotency-Keys of payments whose outcome is not known yet, kept in sessionStorage: a lost response followed
  * by F5 and the same payment entered again must reuse the key, or Payments API takes it for a new payment.
  * One key per payment, not one in all: paying B while the outcome of A is unknown must not lose the key of A.
- * sessionStorage, not localStorage: one tab, gone with it, and two tabs do not share an attempt.
+ * sessionStorage, not localStorage: one tab, gone with it, and tabs opened separately do not share an attempt.
+ * A duplicated tab starts with a copy of the keys, and they are kept on purpose: a retry from it returns the same
+ * payment, while a new key there could pay twice. The copies do not sync, so one may offer to retry a settled payment.
  * Storage can be missing or throw (private mode, blocked site data); then the keys live in memory only.
  *
  * The name and the format outlive a release: a tab opened before it still holds the old ones after F5. Changing either
