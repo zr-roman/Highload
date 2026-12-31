@@ -744,12 +744,17 @@ tests:
               summary: "The Ledger stands still in partition 1 of payments.captured"
               description: "Payments are captured and have no postings: events wait, and no offset has been committed for 10 minutes. The Ledger log says what its writer of the partition repeats (Failed to write a batch). Kafka keeps events for an hour: after a longer stop check with --verify (docs/observability.md)."
 
-  # The history has never committed, and events come after 2 minutes. When Kafka has deleted them, the alert clears.
+  # The history has never committed, and events come after 2 minutes: every partition that holds them is
+  # named. When Kafka has deleted the events, the alert clears.
   - interval: 30s
     input_series:
       - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
         values: '0x4 5x60'
       - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x40 5x24'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.finalized",partition="1"}'
+        values: '0x4 5x60'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.finalized",partition="1"}'
         values: '0x40 5x24'
     alert_rule_test:
       - eval_time: 7m
@@ -760,9 +765,18 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              topic: payments.captured
+              partition: "0"
             exp_annotations:
-              summary: "The history has no offset in partitions that hold events"
-              description: "The alerts on the lag do not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+              summary: "The history has no offset in payments.captured, partition 0, which holds events"
+              description: "The alerts on the lag do not see such a partition. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+          - exp_labels:
+              severity: warning
+              topic: payments.finalized
+              partition: "1"
+            exp_annotations:
+              summary: "The history has no offset in payments.finalized, partition 1, which holds events"
+              description: "The alerts on the lag do not see such a partition. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
       - eval_time: 21m
         alertname: HistoryOffsetsMissing
         exp_alerts: []
@@ -791,9 +805,31 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              topic: payments.finalized
+              partition: "1"
             exp_annotations:
-              summary: "The history has no offset in partitions that hold events"
-              description: "The alerts on the lag do not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+              summary: "The history has no offset in payments.finalized, partition 1, which holds events"
+              description: "The alerts on the lag do not see such a partition. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+
+  # Two partitions lack an offset one after the other, each for less than 5 minutes: every partition has its own time.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '5x30'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.captured",partition="0"}'
+        values: '-1x5 0x24'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.finalized",partition="1"}'
+        values: '5x30'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.finalized",partition="1"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.finalized",partition="1"}'
+        values: '0x4 -1x8 0x16'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HistoryOffsetsMissing
+        exp_alerts: []
 
   # Nothing to read, in a new topic or after the retention: a missing offset is no trouble.
   - interval: 30s

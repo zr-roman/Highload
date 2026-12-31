@@ -183,18 +183,18 @@ spec:
         # topic that has grown is told by WebhookKafkaOffsetsIncomplete.
         - alert: HistoryOffsetsMissing
           expr: |
-            count(
-              (kafka_topic_partition_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
-                > kafka_topic_partition_oldest_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"})
-              unless on (topic, partition)
-              (kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"} >= 0)
-            ) > 0
+            max by (topic, partition) (
+              kafka_topic_partition_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+                > kafka_topic_partition_oldest_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+            )
+            unless on (topic, partition)
+            (kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"} >= 0)
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "The history has no offset in partitions that hold events"
-            description: "The alerts on the lag do not see these partitions. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+            summary: "The history has no offset in {{ $labels.topic }}, partition {{ $labels.partition }}, which holds events"
+            description: "The alerts on the lag do not see such a partition. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
 
         # Fires with nothing waiting too. The readiness probe checks MongoDB, so this tells of a MongoDB that is away as well.
         # That kube-state-metrics itself is gone is told by LedgerAvailabilityMetricsMissing.
