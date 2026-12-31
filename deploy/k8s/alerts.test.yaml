@@ -23,8 +23,139 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: "Webhook Kafka offsets are incomplete"
-              description: "Check both topics and eight partitions each; new groups may not have committed every offset yet."
+              summary: "Webhook Kafka offsets are not those of eight partitions"
+              description: "Check exporter connectivity, Kafka group offsets and that both topics have exactly eight partitions each; new groups may not have committed every offset yet."
+  # Eight partitions with an offset in each topic: nothing to report.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="0"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="1"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="2"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="3"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="4"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="5"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="6"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="7"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="0"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="1"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="2"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="3"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="4"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="5"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="6"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="7"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: WebhookKafkaOffsetsIncomplete
+        exp_alerts: []
+  # A ninth partition of payments.captured: the topic has grown, and the code has not been told.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="0"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="1"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="2"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="3"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="4"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="5"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="6"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="7"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="8"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="0"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="1"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="2"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="3"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="4"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="5"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="6"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="7"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: WebhookKafkaOffsetsIncomplete
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook Kafka offsets are not those of eight partitions"
+              description: "Check exporter connectivity, Kafka group offsets and that both topics have exactly eight partitions each; new groups may not have committed every offset yet."
+  # The same for payments.finalized, which no other alert watches.
+  - interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="0"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="1"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="2"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="3"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="4"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="5"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="6"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured",partition="7"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="0"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="1"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="2"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="3"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="4"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="5"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="6"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="7"}'
+        values: '0x30'
+      - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized",partition="8"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: WebhookKafkaOffsetsIncomplete
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Webhook Kafka offsets are not those of eight partitions"
+              description: "Check exporter connectivity, Kafka group offsets and that both topics have exactly eight partitions each; new groups may not have committed every offset yet."
   - interval: 30s
     input_series:
       - series: 'up{job="webhook-service",namespace="highload",instance="pod1"}'

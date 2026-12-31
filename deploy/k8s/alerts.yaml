@@ -333,18 +333,21 @@ spec:
           annotations:
             summary: "Webhook-service skips payment events it cannot read"
             description: "Merchants with a subscription get no webhook for them. kubectl -n highload logs -l app.kubernetes.io/name=webhook-service --tail=-1 | grep 'skipping invalid payment event' gives the partition and the offset; Kafka keeps the event for an hour (docs/observability.md)."
+        # Not only fewer than 8, as in LedgerOffsetsMissing: with more, a topic has grown and Contracts/Topics.cs does not
+        # know. The webhooks read any number of partitions, but nothing else tells of a grown payments.finalized: the
+        # Ledger does not read it.
         - alert: WebhookKafkaOffsetsIncomplete
           expr: |
-            (count(kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured"} >= 0) < 8)
+            (count(kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured"} >= 0) != 8)
             or sum(absent(kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.captured"} >= 0))
-            or (count(kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized"} >= 0) < 8)
+            or (count(kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized"} >= 0) != 8)
             or sum(absent(kafka_consumergroup_lag{job="kafka-exporter",consumergroup="webhooks",topic="payments.finalized"} >= 0))
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Webhook Kafka offsets are incomplete"
-            description: "Check both topics and eight partitions each; new groups may not have committed every offset yet."
+            summary: "Webhook Kafka offsets are not those of eight partitions"
+            description: "Check exporter connectivity, Kafka group offsets and that both topics have exactly eight partitions each; new groups may not have committed every offset yet."
         - alert: WebhookMetricsUnavailable
           expr: absent(up{job="webhook-service",namespace="highload"}) or max(up{job="webhook-service",namespace="highload"}) == 0
           for: 2m
