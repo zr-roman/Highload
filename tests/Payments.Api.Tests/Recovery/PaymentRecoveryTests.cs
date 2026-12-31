@@ -560,6 +560,52 @@ public sealed class PaymentRecoveryTests(PostgresFixture db) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Payment_Put_Off_While_Another_Queue_Has_Just_Read_It_Is_Not_Taken_From_That_Stale_Result()
+    {
+        // One payment per batch: the queue of the antifraud takes the second one at once after the first.
+        var denied = await db.InsertPaymentAsync(TimeSpan.FromMinutes(3), "authorized", Ct);
+        var next = await db.InsertPaymentAsync(TimeSpan.FromMinutes(2), "authorized", Ct);
+        var voidSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readByVoids = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nextChecked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        antifraud.Answer(denied, AntifraudOutcome.Deny);
+        antifraud.Script(next, () =>
+        {
+            nextChecked.TrySetResult();
+            return Task.FromResult(ScriptedAntifraud.Decision(AntifraudOutcome.Allow));
+        });
+        bank.ScriptVoid(denied, async () =>
+        {
+            // No answer, but only once the queue of the voids has read this payment as due.
+            voidSent.TrySetResult();
+            await readByVoids.Task.WaitAsync(Eventually.DefaultTimeout, Ct);
+            return VoidOutcome.Unknown;
+        });
+
+        // The queue of the voids stands still with that result for as long as the other one needs to put the payment off
+        // and to go on to the next batch. It must not be able to: the wait ends with the timeout.
+        var wentOn = false;
+        async Task HoldTheVoids(RecoveryDependency queue, IReadOnlyList<Payment> found)
+        {
+            if (queue != RecoveryDependency.BankVoid || readByVoids.Task.IsCompleted || found.All(payment => payment.Id != denied))
+                return;
+
+            readByVoids.SetResult();
+            wentOn = await Task.WhenAny(nextChecked.Task, Task.Delay(TimeSpan.FromSeconds(1), Ct)) == nextChecked.Task;
+        }
+
+        await using var host = await RecoveryHost.StartAsync(
+            db, bank, time, batchSize: 1, antifraud: antifraud, afterQuery: HoldTheVoids, cancellationToken: Ct);
+        await voidSent.Task.WaitAsync(Eventually.DefaultTimeout, Ct);
+        await host.AdvanceUntilAsync(async () => await db.GetStatusAsync(next, Ct) == "captured");
+
+        // Time for a pass of the queue of the voids, if it had taken the payment.
+        await Task.Delay(TimeSpan.FromMilliseconds(300), Ct);
+        Assert.False(wentOn);
+        Assert.Equal(1, bank.VoidsFor(denied));
+    }
+
+    [Fact]
     public async Task Age_Of_The_Oldest_Authorized_Payment_Grows_Until_It_Is_Finished()
     {
         // The gauge counts the age by the clock of the service, here the fake one: it starts at the real time.

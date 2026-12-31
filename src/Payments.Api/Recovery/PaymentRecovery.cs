@@ -4,7 +4,6 @@ using OpenTelemetry;
 using Payments.Api.Database;
 using Payments.Api.Payments;
 using Payments.Api.Telemetry;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace Payments.Api.Recovery;
@@ -31,7 +30,15 @@ public sealed class PaymentRecovery(
     // approved one is 'authorized' during the check, a denied or a reversed one owes its void while the void is on its
     // way. Without this another queue could take it at that moment and ask the same again. The database would still let
     // only one win, but a void would be sent twice, and both failures counted as attempts.
-    private readonly ConcurrentDictionary<RecoveryDependency, IReadOnlySet<Guid>> lastBatches = new();
+    private readonly Dictionary<RecoveryDependency, IReadOnlySet<Guid>> lastBatches = [];
+
+    // One queue at a time takes its batch: the query, the look at the batches of the others and the note of its own are
+    // one step. Otherwise another queue could finish its batch and take the next one between the query and the look: the
+    // payment it has just put off would be in the result of the query still, and no longer in lastBatches.
+    private readonly SemaphoreSlim selection = new(1, 1);
+
+    /// <summary>For tests: runs between the query for a batch and the look at the batches of the other queues.</summary>
+    internal Func<RecoveryDependency, IReadOnlyList<Payment>, Task>? AfterQuery { get; set; }
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) => AdvisoryLeaderLock.RunAsLeaderAsync(
         leaderDataSource?.Value ?? dataSource, AdvisoryLockKeys.PaymentRecovery, "Payment Recovery", logger, RecoverAsLeaderAsync, stoppingToken);
@@ -89,11 +96,28 @@ public sealed class PaymentRecovery(
 
     private async Task<(IReadOnlyList<Payment> Batch, bool IsFull)> FindStaleBatchAsync(RecoveryDependency queue, CancellationToken stoppingToken)
     {
+        await selection.WaitAsync(stoppingToken);
+        try
+        {
+            return await SelectBatchAsync(queue, stoppingToken);
+        }
+        finally
+        {
+            selection.Release();
+        }
+    }
+
+    // Under the semaphore: the only place that touches lastBatches while the queues run.
+    private async Task<(IReadOnlyList<Payment> Batch, bool IsFull)> SelectBatchAsync(RecoveryDependency queue, CancellationToken stoppingToken)
+    {
         IReadOnlyList<Payment> found;
 
         // The poll runs every Interval and is usually empty: without this, every poll is a separate one-span trace.
         using (SuppressInstrumentationScope.Begin())
             found = await store.FindStaleInProgressAsync(queue, settings.StaleAfter, settings.BatchSize, stoppingToken);
+
+        if (AfterQuery is { } afterQuery)
+            await afterQuery(queue, found);
 
         var others = lastBatches.Where(last => last.Key != queue).Select(last => last.Value).ToArray();
         List<Payment> batch = [.. found.Where(payment => !others.Any(other => other.Contains(payment.Id)))];

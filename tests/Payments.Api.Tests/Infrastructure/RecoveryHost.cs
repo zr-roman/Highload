@@ -93,10 +93,12 @@ public sealed class RecoveryHost : IAsyncDisposable
     public IReadOnlyCollection<Activity> Passes => passes;
 
     /// <param name="parallelism">Of each queue. By default 1: the bank is asked in batch order, so tests can check the order.</param>
+    /// <param name="afterQuery">Holds a queue between its query and its look at the batches of the others.</param>
     /// <param name="antifraud">By default one that allows every payment: for tests about the bank.</param>
     public static async Task<RecoveryHost> StartAsync(
         PostgresFixture db, IAcquirer bank, FakeTimeProvider time, int batchSize = 100,
-        ScriptedAntifraud? antifraud = null, Guid? drillPaymentId = null, int parallelism = 1, CancellationToken cancellationToken = default)
+        ScriptedAntifraud? antifraud = null, Guid? drillPaymentId = null, int parallelism = 1,
+        Func<RecoveryDependency, IReadOnlyList<Payment>, Task>? afterQuery = null, CancellationToken cancellationToken = default)
     {
         // A pool of its own: closing it releases the advisory lock at once. A connection returned to a shared
         // pool keeps the lock until Npgsql reuses it and sends DISCARD ALL, and the next test would wait for it.
@@ -150,6 +152,7 @@ public sealed class RecoveryHost : IAsyncDisposable
         var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
         var host = new RecoveryHost(dataSource, provider, time, listener, passes);
 
+        host.recovery.AfterQuery = afterQuery;
         await host.recovery.StartAsync(cancellationToken);
         return host;
     }
