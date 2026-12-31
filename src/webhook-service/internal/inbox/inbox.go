@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,6 +25,31 @@ var ErrInvalidEvent = errors.New("invalid payment event")
 
 const maxBatchRecords = 100
 
+// eventTimeForm is the pattern of EventTimeConverter in src/Contracts, which the ledger and the history read with: change
+// both, and tests/contracts/invalid-events.json with them.
+var eventTimeForm = regexp.MustCompile(`\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-](0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)\z`)
+
+// eventTime is a time of an event in the one form all the consumers accept. time.Time alone reads more than RFC 3339 has:
+// the offsets +05:60 and +24:00, a comma before the fraction, an hour of one digit. The merchant would get a webhook for an
+// event that the ledger and the history refused.
+type eventTime struct{ time.Time }
+
+func (t *eventTime) UnmarshalJSON(raw []byte) error {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return err
+	}
+	if !eventTimeForm.MatchString(text) {
+		return errors.New("not a time of an event")
+	}
+	parsed, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return err
+	}
+	t.Time = parsed
+	return nil
+}
+
 // Fee is a pointer to tell a missing one from zero, which is a valid fee. It is only checked: a merchant does not get it.
 type payment struct {
 	PaymentID   string    `json:"paymentId"`
@@ -32,9 +58,9 @@ type payment struct {
 	Fee         *int64    `json:"fee"`
 	Currency    string    `json:"currency"`
 	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"createdAt"`
-	CapturedAt  time.Time `json:"capturedAt"`
-	FinalizedAt time.Time `json:"finalizedAt"`
+	CreatedAt   eventTime `json:"createdAt"`
+	CapturedAt  eventTime `json:"capturedAt"`
+	FinalizedAt eventTime `json:"finalizedAt"`
 }
 
 type data struct {
@@ -74,9 +100,9 @@ func decode(topic string, raw []byte) (payment, envelope, error) {
 	var final time.Time
 	switch topic {
 	case "payments.captured":
-		status, final = "captured", p.CapturedAt
+		status, final = "captured", p.CapturedAt.Time
 	case "payments.finalized":
-		status, final = p.Status, p.FinalizedAt
+		status, final = p.Status, p.FinalizedAt.Time
 		if status != "declined" && status != "voided" {
 			return p, envelope{}, fmt.Errorf("%w: invalid final status", ErrInvalidEvent)
 		}
@@ -91,7 +117,7 @@ func decode(topic string, raw []byte) (payment, envelope, error) {
 	if topic == "payments.captured" && (p.Fee == nil || *p.Fee < 0 || *p.Fee > p.Amount) {
 		return p, envelope{}, fmt.Errorf("%w: fee is missing or not between 0 and amount", ErrInvalidEvent)
 	}
-	if !representable(p.CreatedAt) || !representable(final) {
+	if !representable(p.CreatedAt.Time) || !representable(final) {
 		return p, envelope{}, fmt.Errorf("%w: time out of range", ErrInvalidEvent)
 	}
 	var uuid pgtype.UUID
@@ -100,7 +126,7 @@ func decode(topic string, raw []byte) (payment, envelope, error) {
 	}
 	p.PaymentID = strings.ToLower(p.PaymentID)
 	id := "evt_" + strings.ToLower(p.PaymentID)
-	return p, envelope{id, "payment." + status, timestamp(final), data{p.PaymentID, p.MerchantID, p.Amount, p.Currency, status, timestamp(p.CreatedAt)}}, nil
+	return p, envelope{id, "payment." + status, timestamp(final), data{p.PaymentID, p.MerchantID, p.Amount, p.Currency, status, timestamp(p.CreatedAt.Time)}}, nil
 }
 
 type entry struct {

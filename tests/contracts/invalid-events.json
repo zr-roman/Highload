@@ -93,5 +93,35 @@
     "name": "created-at-without-offset", "topic": "payments.captured", "field": "createdAt",
     "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
     "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.123456+00:00", "createdAt": "2026-12-30T10:15:29.987654"}
+  },
+  {
+    "name": "offset-minutes-over-59", "topic": "payments.captured", "field": "capturedAt",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31+05:60", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "offset-over-14-hours", "topic": "payments.captured", "field": "capturedAt",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31+15:00", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "comma-before-the-fraction", "topic": "payments.captured", "field": "capturedAt",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31,5Z", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "hour-of-one-digit", "topic": "payments.captured", "field": "capturedAt",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T1:15:31Z", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "fraction-of-17-digits", "topic": "payments.captured", "field": "capturedAt",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.12345678901234567Z", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
+  },
+  {
+    "name": "dot-without-a-fraction", "topic": "payments.captured", "field": "capturedAt",
+    "ledger": "rejects", "history": "rejects", "webhooks": "rejects",
+    "event": {"paymentId": "0198d3a4-7b2e-7c11-9a55-3f0e6d1b8c42", "merchantId": 42, "amount": 150000, "fee": 3000, "currency": "RUB", "capturedAt": "2026-12-30T10:15:31.Z", "createdAt": "2026-12-30T10:15:29.987654+00:00"}
   }
 ]
