@@ -68,6 +68,11 @@ jobs:
       - run: npm run lint
       - name: Install isolated lint tools
         run: npm run lint:setup
+      # As NuGet Audit does for .NET: high and critical vulnerabilities stop the build, moderate ones do not.
+      - name: Audit npm packages
+        run: |
+          npm audit --audit-level=high
+          npm audit --audit-level=high --prefix tools/lint
       - run: npm run lint:eslint
       - run: npm run format:check
       - name: Test frontend with coverage
