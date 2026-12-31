@@ -811,7 +811,8 @@ tests:
               summary: "The history has no offset in payments.finalized, partition 1, which holds events"
               description: "The alerts on the lag do not see such a partition. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
 
-  # Two partitions lack an offset one after the other, each for less than 5 minutes: every partition has its own time.
+  # Two partitions lack an offset one after the other: the first until 2:30, the second from 2:30 to 8:30. Every partition
+  # has its own time: one time for both would fire at 5:00, and here only the second fires, at 7:30.
   - interval: 30s
     input_series:
       - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
@@ -825,9 +826,22 @@ tests:
       - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.finalized",partition="1"}'
         values: '0x30'
       - series: 'kafka_consumergroup_lag{job="kafka-exporter",consumergroup="history",topic="payments.finalized",partition="1"}'
-        values: '0x4 -1x8 0x16'
+        values: '0x4 -1x12 0x12'
     alert_rule_test:
       - eval_time: 6m
+        alertname: HistoryOffsetsMissing
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: HistoryOffsetsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              topic: payments.finalized
+              partition: "1"
+            exp_annotations:
+              summary: "The history has no offset in payments.finalized, partition 1, which holds events"
+              description: "The alerts on the lag do not see such a partition. Check that History.Service reads (its log says Assigned partitions) and that groupRegex in kafka.yaml has the group. Kafka keeps events for an hour, and then this alert clears although they are lost: run the backfill in any case (docs/observability.md)."
+      - eval_time: 10m
         alertname: HistoryOffsetsMissing
         exp_alerts: []
 
