@@ -6,7 +6,7 @@ A React and TypeScript UI for testing the payment scenarios by hand. The scenari
 
 ## Requirements
 
-- Node.js and npm.
+- Node.js 26 with its npm. The version is set in `engines` of `package.json`, CI reads it from there; on another major version `npm ci` stops with `EBADENGINE` (`engine-strict` in `.npmrc`). To move to the next one, change `engines`, `@types/node` and the image in `Dockerfile` together.
 
 ## Running locally (PowerShell)
 

@@ -6,7 +6,7 @@
 
 ## Требования
 
-- Node.js и npm.
+- Node.js 26 и npm из его поставки. Версия задана в `engines` файла `package.json`, CI берёт её оттуда; на другой мажорной версии `npm ci` останавливается с `EBADENGINE` (`engine-strict` в `.npmrc`). При переходе на следующую меняйте вместе `engines`, `@types/node` и образ в `Dockerfile`.
 
 ## Локальный запуск (PowerShell)
 
