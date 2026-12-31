@@ -346,11 +346,15 @@ public sealed class HttpAcquirerTests : IDisposable
     [Fact]
     public async Task Failing_Voids_Of_A_Large_Merchant_Leave_The_Others_Calling_The_Bank()
     {
-        // The bank fails the voids of the large merchant until its circuit opens.
+        // The bank fails the voids of the large merchant. While the circuit is closed, their outcome is Unknown.
         bank.Status(HttpStatusCode.InternalServerError);
-        var calls = host.CircuitMinimumThroughput / host.Attempts + 1;
-        for (var i = 0; i < calls; i++)
-            Assert.NotEqual(VoidOutcome.Voided, await host.Acquirer.VoidAsync(NewPayment(AcquirerHost.LargeMerchant), Ct));
+        var callsBeforeItOpens = host.CircuitMinimumThroughput / host.Attempts;
+        for (var i = 0; i < callsBeforeItOpens; i++)
+            Assert.Equal(VoidOutcome.Unknown, await host.Acquirer.VoidAsync(NewPayment(AcquirerHost.LargeMerchant), Ct));
+
+        // The next void meets the open circuit. With these settings its own attempts open it: the bank fails the first
+        // ones, and the breaker refuses the last.
+        Assert.Equal(VoidOutcome.Unavailable, await host.Acquirer.VoidAsync(NewPayment(AcquirerHost.LargeMerchant), Ct));
 
         // The bank answers again, but the large merchant's circuit is open: its void does not reach the bank, and
         // that is told apart from a bank without an answer.
