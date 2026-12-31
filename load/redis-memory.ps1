@@ -54,18 +54,25 @@ try {
                 $reply = docker exec $name redis-cli --eval /tmp/fill.lua ',' $first $due $ttl
                 if ("$reply".Trim() -ne "$due") { throw "Rate ${rate}: the write failed after $first payments: $reply" }
                 $first += $due
+                $reached = $first / $clock.Elapsed.TotalSeconds / $squeeze
                 $peak = [Math]::Max($peak, (Get-Info memory used_memory))
                 $peakProcess = [Math]::Max($peakProcess, (Get-Info memory used_memory_rss))
                 $peakKeys = [Math]::Max($peakKeys, [long]("$(docker exec $name redis-cli dbsize)".Trim() -replace '\D'))
             }
+            # The limit of the project for dropped iterations: with a slower load there are fewer keys than assumed, and
+            # the memory comes out too small.
+            if ($reached -lt 0.99 * $rate) { Write-Warning "Rate ${rate}: only $([Math]::Round($reached, 1)) reached" }
+            $evicted = Get-Info stats evicted_keys
             [pscustomobject]@{
-                ChecksPerSecond = $rate
-                LivePayments    = $payments
-                PeakUsedMB      = [Math]::Round($peak / 1MB, 1)
-                PeakProcessMB   = [Math]::Round($peakProcess / 1MB, 1)
-                # Keys above the live ones: expired, but not removed yet.
-                PeakExpiredPct  = [Math]::Round(100 * ($peakKeys / 3 / $payments - 1))
-                EvictedKeys     = Get-Info stats evicted_keys
+                ChecksPerSecond  = $rate
+                ReachedPerSecond = [Math]::Round($reached, 1)
+                LivePayments     = $payments
+                PeakUsedMB       = [Math]::Round($peak / 1MB, 1)
+                PeakProcessMB    = [Math]::Round($peakProcess / 1MB, 1)
+                # Keys above the live ones: expired, but not removed yet. Once Redis drops keys at the limit, the live
+                # ones are fewer than calculated, and the difference says nothing about the expired ones.
+                PeakExpiredPct   = if ($evicted -gt 0) { "N/A" } else { [Math]::Round(100 * ($peakKeys / 3 / $payments - 1)) }
+                EvictedKeys      = $evicted
             }
             continue
         }
