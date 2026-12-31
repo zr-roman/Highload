@@ -150,8 +150,8 @@ spec:
             summary: "Kafka Exporter is unavailable"
             description: "Check the exporter pod, its PodMonitor and network policies. Ledger lag cannot be monitored."
 
-        # The exporter answers, but a metric is gone: an alert on it is then silent or false, and promtool does not notice. The
-        # offsets of a group are asked for only where it has a lag: on a new stand no group has committed anything yet.
+        # Match series in both directions, including zero lag. Before a group's first
+        # commit both series may be absent, so neither alone is required to exist.
         - alert: KafkaExporterMetricsMissing
           expr: |
             (
@@ -172,14 +172,19 @@ spec:
                 unless on (consumergroup, topic, partition)
                 kafka_consumergroup_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
               ) > 0
+              or count(
+                kafka_consumergroup_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+                unless on (consumergroup, topic, partition)
+                kafka_consumergroup_lag{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+              ) > 0
             )
             and max(up{job="kafka-exporter", namespace="highload"}) == 1
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Kafka Exporter works but does not give every metric the alerts read"
-            description: "Without the offsets of the topics HistoryOffsetsMissing is silent; without the offsets of a group LedgerPartitionStalled and HistoryPartitionStalled may fire for nothing. Usually an update of Strimzi or a change of topicRegex in kafka.yaml. The command that shows which metric is gone is in docs/observability.md."
+            summary: "Kafka Exporter is missing metrics required by the alerts"
+            description: "Kafka Exporter is reachable, but topic offsets or consumer group lag and offsets are incomplete. Lag and stalled partition alerts may be missing or misleading. Check exporter logs, groupRegex, topicRegex and recent Strimzi updates. See docs/observability.md."
 
         # Not only fewer than 8: with more, the topic has grown and Contracts/Topics.cs does not know. The Ledger books and
         # sums these partitions correctly, but its limits and the spread of a large merchant are still set for 8.

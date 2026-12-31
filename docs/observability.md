@@ -152,7 +152,11 @@ With continuous exports, a stall after a successful pass usually fires **4–4½
 
 ### The metrics of the exporters are there
 
-An alert on a metric nobody exports is silent, and with a missing offset of a group it may fire for nothing. Two alerts watch for it. `KafkaExporterMetricsMissing` fires when Kafka Exporter answers but for 5 minutes has not given the offsets of the topics, or the offsets of a group that has a lag. `RedisMetricsUnavailable` counts a copy of Redis only when it gives both `redis_up` and `redis_evicted_keys_total`.
+`KafkaExporterMetricsMissing` warns when Kafka Exporter responds but either topic offset metric is entirely absent or the sets of series differ for 5 minutes. It matches topic `current_offset` and `oldest_offset` by `topic, partition` and group `lag` and `current_offset` by `consumergroup, topic, partition`. Both comparisons run in both directions. Zero lag counts as a present series even on an empty partition.
+
+Pairwise checks cannot detect both series disappearing together for one partition. A new group may have neither series before its first commit. `LedgerOffsetsMissing` and `WebhookKafkaOffsetsIncomplete` separately check for eight nonnegative lag series per expected topic. `HistoryOffsetsMissing` checks only partitions holding events. Remove the outer `count` from an `unless` query below to see the labels of each unmatched series.
+
+`RedisMetricsUnavailable` counts a copy of Redis only when it gives both `redis_up` and `redis_evicted_keys_total`.
 
 After an update of Strimzi or `redis_exporter`, and after a change of `groupRegex`, `topicRegex` or `metricRelabelings`, check the series themselves. No port-forward is needed:
 
@@ -166,6 +170,9 @@ $checks=[ordered]@{
   "count(kafka_consumergroup_lag{$k,consumergroup=`"history`"})"=16
   "count(kafka_consumergroup_current_offset{$k,consumergroup=`"history`"})"=16
   "count(kafka_consumergroup_lag{$k,consumergroup=`"webhooks`"})"=16
+  "count(kafka_consumergroup_current_offset{$k,consumergroup=`"webhooks`"})"=16
+  "count(kafka_consumergroup_lag{$k} unless on (consumergroup, topic, partition) kafka_consumergroup_current_offset{$k})"=0
+  "count(kafka_consumergroup_current_offset{$k} unless on (consumergroup, topic, partition) kafka_consumergroup_lag{$k})"=0
   "count(redis_up{$r} == 1)"=3
   "count(redis_evicted_keys_total{$r})"=3
 }
@@ -177,7 +184,7 @@ $checks.GetEnumerator() | ForEach-Object {
 } | Format-Table -AutoSize -Wrap
 ```
 
-Every row should say `True`. `ERROR` means that the query did not get through, not that the metric is missing. On a new cluster a group has fewer rows until it has committed an offset in every partition. On 31 December 2026 all nine rows were `True`.
+Every row should say `True`. `ERROR` means that the query did not get through, not that the metric is missing. On a new cluster a group has fewer rows until it has committed an offset in every partition. On 31 December 2026 all nine original checks returned `True`.
 
 ## Decisions and why
 

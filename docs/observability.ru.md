@@ -152,7 +152,11 @@ History.Service экспортирует метрики чтения через 
 
 ### Метрики экспортёров на месте
 
-Алерт на метрику, которую никто не отдаёт, молчит, а без смещений группы может сработать ложно. За этим следят два алерта. `KafkaExporterMetricsMissing` срабатывает, когда Kafka Exporter отвечает, но 5 минут не отдаёт смещения топиков или смещения группы, у которой есть отставание. `RedisMetricsUnavailable` считает копию Redis, только если она отдаёт и `redis_up`, и `redis_evicted_keys_total`.
+`KafkaExporterMetricsMissing` выдаёт предупреждение, если Kafka Exporter отвечает, но 5 минут подряд отсутствует один из видов смещений топиков или расходятся наборы рядов. Для каждой пары `topic, partition` проверяются `current_offset` и `oldest_offset` топика. Для каждой тройки `consumergroup, topic, partition` проверяются `lag` и `current_offset` группы. Обе проверки идут в двух направлениях. Даже при пустой партиции нулевой `lag` считается присутствующим рядом.
+
+Сравнение не обнаружит исчезновение обоих рядов отдельной пары. У новой группы до первого коммита оба ряда могут отсутствовать. `LedgerOffsetsMissing` и `WebhookKafkaOffsetsIncomplete` отдельно проверяют наличие неотрицательного lag у восьми партиций каждого ожидаемого топика, а `HistoryOffsetsMissing` проверяет только партиции с событиями. В запросах ниже убери внешнюю функцию `count` у сравнения с `unless`, чтобы увидеть метки ряда без пары.
+
+`RedisMetricsUnavailable` считает копию Redis, только если она отдаёт и `redis_up`, и `redis_evicted_keys_total`.
 
 После обновления Strimzi или `redis_exporter` и после правки `groupRegex`, `topicRegex` или `metricRelabelings` проверь сами ряды. Port-forward не нужен:
 
@@ -166,6 +170,9 @@ $checks=[ordered]@{
   "count(kafka_consumergroup_lag{$k,consumergroup=`"history`"})"=16
   "count(kafka_consumergroup_current_offset{$k,consumergroup=`"history`"})"=16
   "count(kafka_consumergroup_lag{$k,consumergroup=`"webhooks`"})"=16
+  "count(kafka_consumergroup_current_offset{$k,consumergroup=`"webhooks`"})"=16
+  "count(kafka_consumergroup_lag{$k} unless on (consumergroup, topic, partition) kafka_consumergroup_current_offset{$k})"=0
+  "count(kafka_consumergroup_current_offset{$k} unless on (consumergroup, topic, partition) kafka_consumergroup_lag{$k})"=0
   "count(redis_up{$r} == 1)"=3
   "count(redis_evicted_keys_total{$r})"=3
 }
@@ -177,7 +184,7 @@ $checks.GetEnumerator() | ForEach-Object {
 } | Format-Table -AutoSize -Wrap
 ```
 
-В каждой строке должно быть `True`. `ERROR` значит, что запрос не прошёл, а не что метрики нет. На новом стенде у группы рядов меньше, пока она не закоммитила смещение в каждой партиции. 31 декабря 2026 года все девять строк были `True`.
+В каждой строке должно быть `True`. `ERROR` значит, что запрос не прошёл, а не что метрики нет. На новом стенде у группы рядов меньше, пока она не закоммитила смещение в каждой партиции. 31 декабря 2026 года все девять исходных проверок показали `True`.
 
 ## Решения и почему
 
