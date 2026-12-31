@@ -103,6 +103,8 @@ spec:
             summary: "Ledger has {{ $value | humanize }} uncommitted messages"
             description: "Check Ledger, its database and Kafka; consumer offsets can trail committed database writes."
 
+        # Offsets are gauges. A rewind (including to zero) starts a new observation
+        # window for both Ledger and History, just like a forward commit.
         # A partition with events in which no offset is committed for 10 minutes. By partition and not in sum: each one has a
         # writer of its own, which repeats a failed batch without end, while the others go on, their offsets move, and the
         # threshold above is far away. Critical: the payments of the partition are captured and have no postings.
@@ -110,7 +112,7 @@ spec:
           expr: |
             max by (topic, partition) (kafka_consumergroup_lag{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"}) > 0
             unless on (topic, partition)
-            max by (topic, partition) (increase(kafka_consumergroup_current_offset{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"}[10m])) > 0
+            max by (topic, partition) (changes(kafka_consumergroup_current_offset{job="kafka-exporter", consumergroup="ledger", topic="payments.captured"}[10m])) > 0
           for: 2m
           labels:
             severity: critical
@@ -229,7 +231,7 @@ spec:
           expr: |
             max by (topic, partition) (kafka_consumergroup_lag{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"}) > 0
             unless on (topic, partition)
-            max by (topic, partition) (increase(kafka_consumergroup_current_offset{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"}[10m])) > 0
+            max by (topic, partition) (changes(kafka_consumergroup_current_offset{job="kafka-exporter", consumergroup="history", topic=~"payments[.](captured|finalized)"}[10m])) > 0
           for: 2m
           labels:
             severity: warning
