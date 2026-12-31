@@ -33,7 +33,10 @@ public sealed class GrpcAntifraud(
 
         var quota = quotas.Of(payment.MerchantId);
         if (quota.IsOverride)
+        {
             request.QuotaPerSecond = quota.TokensPerSecond;
+            request.QuotaBurst = quota.Burst;
+        }
 
         try
         {

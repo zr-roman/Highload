@@ -64,9 +64,10 @@ public sealed class HttpAntifraudTests : IDisposable
         Assert.Matches(@"(Z|[+-]\d\d:\d\d)$", root.GetProperty("createdAt").GetString());
         Assert.Equal(payment.CreatedAt, root.GetProperty("createdAt").GetDateTimeOffset());
 
-        // Antifraud rejects a quota without the large class: the standard merchant sends neither field.
+        // Antifraud rejects a quota without the large class: the standard merchant sends none of the fields.
         Assert.False(root.TryGetProperty("merchantClass", out _));
         Assert.False(root.TryGetProperty("quotaPerSecond", out _));
+        Assert.False(root.TryGetProperty("quotaBurst", out _));
     }
 
     [Fact]
@@ -79,6 +80,7 @@ public sealed class HttpAntifraudTests : IDisposable
         using var body = JsonDocument.Parse(Assert.Single(antifraud.Requests).Body!);
         Assert.Equal("large", body.RootElement.GetProperty("merchantClass").GetString());
         Assert.Equal(AntifraudHost.LargeMerchantQuota, body.RootElement.GetProperty("quotaPerSecond").GetDouble());
+        Assert.Equal(AntifraudHost.LargeMerchantBurst, body.RootElement.GetProperty("quotaBurst").GetInt32());
     }
 
     [Fact]

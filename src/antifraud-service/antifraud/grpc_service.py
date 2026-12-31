@@ -75,6 +75,7 @@ class AntifraudService(services.AntifraudServicer):
                     created_at=request.created_at.ToDatetime(tzinfo=UTC),
                     merchant_class=MerchantClass.LARGE if large else MerchantClass.STANDARD,
                     quota_per_second=request.quota_per_second if large else None,
+                    quota_burst=request.quota_burst if request.HasField("quota_burst") else None,
                 )
             except (ValueError, OverflowError) as error:
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))

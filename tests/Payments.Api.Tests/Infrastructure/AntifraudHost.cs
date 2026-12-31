@@ -22,6 +22,7 @@ public sealed class AntifraudHost : IDisposable
     public const long LargeMerchant = 7;
 
     public const double LargeMerchantQuota = 1000;
+    public const int LargeMerchantBurst = 2000;
 
     private readonly ServiceProvider services;
 
@@ -35,7 +36,7 @@ public sealed class AntifraudHost : IDisposable
             {
                 ["Antifraud:Resilience:Retry:Delay"] = "00:00:00",
                 [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:TokensPerSecond"] = LargeMerchantQuota.ToString(CultureInfo.InvariantCulture),
-                [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:Burst"] = "2000",
+                [$"RateLimiting:Merchant:Overrides:{LargeMerchant}:Burst"] = LargeMerchantBurst.ToString(CultureInfo.InvariantCulture),
             })
             .Build();
 

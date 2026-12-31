@@ -26,6 +26,7 @@ def payment(
     created_at: datetime = NOON,
     merchant_class: MerchantClass = MerchantClass.STANDARD,
     quota_per_second: float | None = None,
+    quota_burst: int | None = None,
 ) -> CheckRequest:
     return CheckRequest(
         payment_id=payment_id or uuid4(),
@@ -35,6 +36,7 @@ def payment(
         created_at=created_at,
         merchant_class=merchant_class,
         quota_per_second=quota_per_second,
+        quota_burst=quota_burst,
     )
 
 
@@ -69,11 +71,29 @@ async def test_large_merchant_passes_its_own_pace(redis: FakeAsyncRedis, setting
     assert over.decision is Decision.DENY
 
 
-@pytest.mark.parametrize(("quota", "limit"), [(2.0, 120), (2.5, 150), (0.5, 30), (1000.0, 60000)])
-def test_limit_of_a_large_merchant_is_its_quota_over_the_window(settings: Settings, quota: float, limit: int) -> None:
-    request = payment(merchant_class=MerchantClass.LARGE, quota_per_second=quota)
+@pytest.mark.parametrize(
+    ("quota", "burst", "limit"),
+    [
+        (1000.0, 2000, 62000),
+        (0.5, 1, 31),
+        (0.99, 1, 60),  # 59.4 payments of the rate: the window has no part of a payment
+        (1000.0, None, 60000),  # a Payments.Api from before the field
+    ],
+)
+def test_limit_of_a_large_merchant_is_its_quota_over_the_window_plus_the_burst(
+    settings: Settings, quota: float, burst: int | None, limit: int
+) -> None:
+    request = payment(merchant_class=MerchantClass.LARGE, quota_per_second=quota, quota_burst=burst)
 
     assert velocity_limit(request, settings) == limit
+
+
+async def test_large_merchant_passes_its_burst_on_top_of_the_pace(redis: FakeAsyncRedis, settings: Settings) -> None:
+    allowed = await check_many(124, redis, settings, **LARGE, quota_burst=4)
+    over = await check_payment(payment(**LARGE, quota_burst=4), redis, settings)
+
+    assert allowed == [Decision.ALLOW] * 124
+    assert over.decision is Decision.DENY
 
 
 async def test_repeat_is_counted_once(redis: FakeAsyncRedis, settings: Settings) -> None:

@@ -151,6 +151,7 @@ public sealed class GrpcAntifraudTests
         Assert.Equal(Payment.Id.ToString(), request.PaymentId);
         Assert.Equal(Payment.CreatedAt, request.CreatedAt.ToDateTimeOffset());
         Assert.Equal(1000d, request.QuotaPerSecond);
+        Assert.Equal(2000, request.QuotaBurst);
     }
 
     [Theory]
@@ -165,6 +166,7 @@ public sealed class GrpcAntifraudTests
         Assert.Equal(AntifraudDecision.Unknown, result);
         Assert.Equal(2, stub.Requests.Count);
         Assert.False(stub.Requests[0].HasQuotaPerSecond);
+        Assert.False(stub.Requests[0].HasQuotaBurst);
     }
 
     [Fact]

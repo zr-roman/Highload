@@ -43,6 +43,28 @@ async def test_http_decision_can_be_replayed_over_grpc(redis: FakeAsyncRedis, se
             assert (await client.CheckPayment(req, timeout=3)).decision == messages.DECISION_ALLOW
 
 
+async def test_burst_over_grpc_raises_the_limit_of_a_large_merchant_only(
+    redis: FakeAsyncRedis, settings: Settings
+) -> None:
+    settings = replace(settings, velocity_window_seconds=1)
+    async with grpc_listener("127.0.0.1:0", redis, settings, CheckCapacity()) as port:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            client = services.AntifraudStub(channel)
+            req = grpc_request()
+            req.quota_per_second = 1
+            req.quota_burst = 1
+            decisions = []
+            for _ in range(3):
+                req.payment_id = str(uuid4())
+                decisions.append((await client.CheckPayment(req, timeout=3)).decision)
+            assert decisions == [messages.DECISION_ALLOW, messages.DECISION_ALLOW, messages.DECISION_DENY]
+
+            req.ClearField("quota_per_second")  # a burst without a quota: no such merchant
+            with pytest.raises(grpc.aio.AioRpcError) as invalid:
+                await client.CheckPayment(req, timeout=3)
+            assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+
+
 async def test_invalid_overloaded_and_unavailable_have_distinct_statuses(settings: Settings) -> None:
     capacity = CheckCapacity()
     settings = replace(settings, max_in_flight=1)

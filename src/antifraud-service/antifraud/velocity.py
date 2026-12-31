@@ -47,9 +47,11 @@ def window_of(request: CheckRequest, window_seconds: int) -> int:
 def velocity_limit(request: CheckRequest, settings: Settings) -> int:
     """How many payments of the merchant one window lets through."""
     if request.merchant_class is MerchantClass.LARGE:
-        # A large merchant is held to its own quota: the rule must not deny the pace that the rate limiter
-        # of Payments.Api lets through. The request model guarantees a quota for a large merchant.
-        return math.floor(request.quota_per_second * settings.velocity_window_seconds)
+        # A large merchant is held to its own quota: the rule must not deny what the rate limiter of Payments.Api lets
+        # through. That is a token bucket: after a pause it starts the window full and gives the burst on top of the
+        # rate. The request model guarantees a quota for a large merchant, but not a burst (an older Payments.Api).
+        # Not an exact bound: the limiter counts requests, this rule counts created_at (docs/limitations.md).
+        return math.floor(request.quota_per_second * settings.velocity_window_seconds) + (request.quota_burst or 0)
 
     return settings.velocity_limit
 

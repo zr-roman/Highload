@@ -17,6 +17,8 @@ message CheckPaymentRequest {
   google.protobuf.Timestamp created_at = 5;
   // Only merchants with a custom quota have this field; its presence means "large".
   optional double quota_per_second = 6;
+  // The capacity of the same token bucket, only next to quota_per_second. A caller from before this field sends none.
+  optional int32 quota_burst = 7;
 }
 
 enum Decision {

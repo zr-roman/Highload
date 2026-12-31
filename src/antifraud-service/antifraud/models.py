@@ -31,6 +31,9 @@ class CheckRequest(ApiModel):
     # validate_default: the check below runs when the field is left out too, so a large merchant without a quota
     # is rejected instead of being judged by the standard limit.
     quota_per_second: float | None = Field(default=None, gt=0, validate_default=True)
+    # The capacity of the merchant's token bucket. Optional for a large merchant too: during a rollout a Payments.Api
+    # from before this field sends the quota alone, and a 400 would stop its payments.
+    quota_burst: int | None = Field(default=None, gt=0)
 
     @field_validator("quota_per_second")
     @classmethod
@@ -43,6 +46,14 @@ class CheckRequest(ApiModel):
             raise PydanticCustomError("quota_not_allowed", "only a large merchant has a quota")
 
         return quota
+
+    @field_validator("quota_burst")
+    @classmethod
+    def burst_goes_with_large_class(cls, burst: int | None, info: ValidationInfo) -> int | None:
+        if info.data.get("merchant_class") is MerchantClass.STANDARD and burst is not None:
+            raise PydanticCustomError("quota_not_allowed", "only a large merchant has a quota")
+
+        return burst
 
 
 class Decision(StrEnum):

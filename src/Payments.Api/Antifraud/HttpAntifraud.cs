@@ -66,16 +66,17 @@ public sealed class HttpAntifraud(HttpClient http, MerchantQuotas quotas, ILogge
         }
     }
 
-    // A large merchant, one with a quota of its own, comes with its class and quota: the velocity rule takes its limit
-    // from the quota, which lives here only. The standard one sends neither: antifraud rejects a quota without the
-    // large class (400).
+    // A large merchant, one with a quota of its own, comes with its class and quota, the burst included: the velocity
+    // rule takes its limit from the quota, which lives here only, and must not deny what the limiter let through. The
+    // standard one sends none of them: antifraud rejects a quota without the large class (400).
     private CheckRequest CheckRequestOf(Payment payment)
     {
         var quota = quotas.Of(payment.MerchantId);
         return new CheckRequest(
             payment.Id, payment.MerchantId, payment.Amount, payment.Currency, payment.CreatedAt,
             quota.IsOverride ? LargeMerchantClass : null,
-            quota.IsOverride ? quota.TokensPerSecond : null);
+            quota.IsOverride ? quota.TokensPerSecond : null,
+            quota.IsOverride ? quota.Burst : null);
     }
 }
 
@@ -88,7 +89,8 @@ internal sealed record CheckRequest(
     string Currency,
     DateTimeOffset CreatedAt,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? MerchantClass,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? QuotaPerSecond);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? QuotaPerSecond,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? QuotaBurst);
 
 internal sealed record CheckResponse(Guid PaymentId, string Decision, double Score, string[]? Reasons, string? ModelVersion);
 

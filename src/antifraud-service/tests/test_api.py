@@ -54,6 +54,8 @@ def test_repeated_check_gets_the_same_answer(client: TestClient) -> None:
         ({**REQUEST, "merchantClass": "large"}, "quotaPerSecond"),  # a large merchant needs its quota
         ({**REQUEST, "merchantClass": "large", "quotaPerSecond": 0}, "quotaPerSecond"),
         ({**REQUEST, "quotaPerSecond": 1000}, "quotaPerSecond"),  # a standard merchant has none
+        ({**REQUEST, "quotaBurst": 2000}, "quotaBurst"),
+        ({**REQUEST, "merchantClass": "large", "quotaPerSecond": 1000, "quotaBurst": 0}, "quotaBurst"),
     ],
 )
 def test_invalid_field_is_rejected_with_400(client: TestClient, body: dict, field: str) -> None:
@@ -70,8 +72,9 @@ def test_malformed_json_is_rejected_with_400(client: TestClient) -> None:
     assert response.json()["error"].startswith("invalid JSON")
 
 
-def test_large_merchant_with_its_quota_is_checked(client: TestClient) -> None:
-    response = client.post("/v1/checks", json={**REQUEST, "merchantClass": "large", "quotaPerSecond": 1000})
+@pytest.mark.parametrize("burst", [{"quotaBurst": 2000}, {}])  # {}: a Payments.Api from before the field
+def test_large_merchant_with_its_quota_is_checked(client: TestClient, burst: dict) -> None:
+    response = client.post("/v1/checks", json={**REQUEST, "merchantClass": "large", "quotaPerSecond": 1000, **burst})
 
     assert response.status_code == 200
     assert response.json()["decision"] == "allow"
