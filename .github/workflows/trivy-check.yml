@@ -1,0 +1,33 @@
+name: Trivy image
+
+on:
+  pull_request:
+    paths:
+      - "ci/trivy/Dockerfile"
+      - ".github/workflows/trivy-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Pull and run pinned Trivy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Use the PR's pin, shared by both release pipelines and the weekly scan.
+      - name: Validate the image reference and run Trivy
+        shell: bash
+        run: |
+          image=$(awk '/^FROM /{print $2}' ci/trivy/Dockerfile)
+          if [[ ! "$image" =~ ^aquasec/trivy:[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error file=ci/trivy/Dockerfile::Expected one aquasec/trivy version pinned by SHA-256"
+            exit 1
+          fi
+          docker pull "$image"
+          docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges "$image" --version
