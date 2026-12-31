@@ -114,13 +114,22 @@ An overload is a result, not a measurement error, so it is marked separately fro
 | Column | Condition | If it does not hold |
 |---|---|---|
 | "(недействителен)" next to the name | the measurement is reliable and the journal is right (see above) | the run is not in the medians |
-| "Нагрузка подана" (load delivered) | no more than 1% of the planned payments were dropped by k6 (`dropped_iterations`) or got a 429 at a regular, not hot, merchant | the run stays in the medians, and its p99 has the sign "≥" |
+| "Нагрузка подана" (load delivered) | losses do not exceed 1% of planned payments. Losses include dropped k6 iterations (`dropped_iterations`) and HTTP 429 responses, except those for the hot merchant when the limiter is enabled | the run stays in the medians, and its p99 has the sign "≥" |
 | "Пороги" (thresholds) | the latency and error thresholds of `load/payments.js` hold | the run stays in the medians |
 | "Засчитан" (passed) | all of the above, in every run of the scenario, and the verification of a series with `--fresh` found no differences | the platform is not shown to sustain this rate |
 
 Runs with dropped payments are kept in the medians on purpose. k6 usually drops iterations because the platform answers slowly and all virtual users are waiting; without such runs only the lucky ones would be left. The p99 of such a run is a lower bound: the payments that were not sent have no response time.
 
-The 429 responses of regular merchants are counted together with the dropped payments, because such payments never reached processing. In the Matrix scenarios a regular merchant gets no more than 31 requests/s with a limit of 200, so a 429 there means that the limiter is faulty. The 429 responses of the hot merchant are expected and are not counted.
+HTTP 429 responses for regular merchants always count as losses because those payments never reach processing. In the Matrix scenarios a regular merchant sends at most 31 requests/s against a limit of 200 requests/s. With the limiter enabled (as in scenario 5), 429 responses for the hot merchant are expected and excluded from losses. Scenario 6 disables the limiter, so `LostRequests` includes every 429 response, including those for the hot merchant.
+
+[MatrixRun.cs](MatrixRun.cs) sets `MaxLostLoadPercent = 1`. Exactly 1% loss satisfies `LoadDelivered`.
+
+```text
+LostRequests = K6.Dropped + K6.OtherRateLimited + (Run.Limiter ? 0 : K6.HotRateLimited)
+LoadDelivered = LostRequests × 100 ≤ Run.Rate × DurationSeconds × MaxLostLoadPercent
+```
+
+In [payments.js](../payments.js), k6 treats HTTP 429 as an expected response. Losses can therefore exceed 1% even when the latency and error thresholds hold. In that case Matrix sets `LoadDelivered = false` and `Passed = false`.
 
 "Засчитан" does not check the number of runs: the rule of at least three is up to you (`--repeats 3`).
 
