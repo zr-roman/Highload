@@ -153,6 +153,16 @@ spec:
               sum(absent(kafka_topic_partition_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}))
               or sum(absent(kafka_topic_partition_oldest_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}))
               or count(
+                kafka_topic_partition_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+                unless on (topic, partition)
+                kafka_topic_partition_oldest_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+              ) > 0
+              or count(
+                kafka_topic_partition_oldest_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+                unless on (topic, partition)
+                kafka_topic_partition_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
+              ) > 0
+              or count(
                 kafka_consumergroup_lag{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}
                 unless on (consumergroup, topic, partition)
                 kafka_consumergroup_current_offset{job="kafka-exporter", topic=~"payments[.](captured|finalized)"}

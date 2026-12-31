@@ -509,6 +509,64 @@ tests:
               summary: "Kafka Exporter works but does not give every metric the alerts read"
               description: "Without the offsets of the topics HistoryOffsetsMissing is silent; without the offsets of a group LedgerPartitionStalled and HistoryPartitionStalled may fire for nothing. Usually an update of Strimzi or a change of topicRegex in kafka.yaml. The command that shows which metric is gone is in docs/observability.md."
 
+  # Only partition 1 loses its oldest offset. Partition 0 still exports both.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="kafka-exporter",namespace="highload"}'
+        values: '1x14'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x14'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.captured",partition="0"}'
+        values: '0x14'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.captured",partition="1"}'
+        values: '0x14'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.captured",partition="1"}'
+        values: '0 stale _x10 0x2'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+      - eval_time: 5m30s
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Kafka Exporter works but does not give every metric the alerts read"
+              description: "Without the offsets of the topics HistoryOffsetsMissing is silent; without the offsets of a group LedgerPartitionStalled and HistoryPartitionStalled may fire for nothing. Usually an update of Strimzi or a change of topicRegex in kafka.yaml. The command that shows which metric is gone is in docs/observability.md."
+      - eval_time: 6m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+
+  # Only partition 1 loses its current offset. Partition 0 still exports both.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="kafka-exporter",namespace="highload"}'
+        values: '1x14'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.finalized",partition="0"}'
+        values: '0x14'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.finalized",partition="0"}'
+        values: '0x14'
+      - series: 'kafka_topic_partition_current_offset{job="kafka-exporter",topic="payments.finalized",partition="1"}'
+        values: '0 stale _x10 0x2'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka-exporter",topic="payments.finalized",partition="1"}'
+        values: '0x14'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+      - eval_time: 5m30s
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Kafka Exporter works but does not give every metric the alerts read"
+              description: "Without the offsets of the topics HistoryOffsetsMissing is silent; without the offsets of a group LedgerPartitionStalled and HistoryPartitionStalled may fire for nothing. Usually an update of Strimzi or a change of topicRegex in kafka.yaml. The command that shows which metric is gone is in docs/observability.md."
+      - eval_time: 6m
+        alertname: KafkaExporterMetricsMissing
+        exp_alerts: []
+
   # All there, and a new stand where no group has committed anything: no alert.
   - interval: 30s
     input_series:
