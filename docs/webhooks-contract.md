@@ -124,7 +124,11 @@ The first attempt is made right after the event is received. After each failure 
 - By default there are 8 attempts in total: one more than the pauses in the schedule. The pauses between them add up to about 7 hours 13 minutes; this is the nominal length of the schedule, not a deadline. The actual time also depends on the jitter, on `Retry-After`, on the duration of the requests and on breaker pauses. Each pause is randomly changed by ±20% (jitter) so that the retries of many deliveries do not all arrive at once.
 - `Retry-After` (seconds or an HTTP date) is taken into account for `429` and `503` and is capped, at 1 hour by default. The service waits for the longer of the two: this capped delay or the scheduled pause with its jitter. So the later pauses may still be longer than an hour. The schedule, the jitter and the cap are in the settings and are checked at startup.
 - After the last failure (the eighth by default) the delivery gets the status `dead` and goes to the DLQ. The API lists the 100 most recent `dead` deliveries of a merchant. The delivery can be returned to the queue with the `replay` command if the subscription is enabled; otherwise the API returns a 409. The `Webhook-Id` stays the same, the timestamp and signature are new, and the attempt counter starts again. The receiver will see it as an ordinary retry.
-- While an address is "paused" because of a series of failures (the breaker, task 7), its deliveries are postponed; this does not use up attempts, but the event arrives later.
+- After a series of failures the address is paused (the breaker): by default 3 failures in a row pause it for 1 minute. Its deliveries are postponed; this does not use up attempts, but the event arrives later. After the pause requests resume, and until the first success every new failure pauses the address again.
+  - **Counted as a failure:** `429` (with or without `Retry-After`), `4xx` except `410`, `5xx`, `3xx` and any other code that is not `2xx`, a timeout, a dropped or refused connection, a DNS error.
+  - **Not counted:** `410` and address errors (`blocked_address`, `invalid_address`).
+  - **Any `2xx` resets the series.**
+  - The series is counted per URL, not per merchant: merchants with the same URL share it. `Retry-After` postpones only the delivery that received it; the rest of the queue to the address is held back only by this pause.
 
 ## Guarantees
 

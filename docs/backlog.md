@@ -82,6 +82,10 @@ For failures in the cluster, the following remain separate: a controlled interru
 
 Delivered records are deleted in bounded batches, while the deduplication keys are kept forever. Define the retention period for the keys and for `dead`, and the requirements for archiving and for reprocessing Kafka; measure table growth and the cost of cleanup and metric collection on a large data set and several replicas. Deleting deduplication keys may allow old events to be delivered again; their retention period cannot be chosen independently of the Kafka replay policy.
 
+## Webhooks: Retry-After for the whole address
+
+On a `429` or `503` with `Retry-After`, pause the whole URL for the given time (up to the `WEBHOOK_RETRY_AFTER_MAX` cap), not only the delivery that received the response. Now the rest of the queue is held back by the breaker for one minute, so with `Retry-After: 600` the service still tries the address about once a minute with other deliveries, and each try uses up an attempt. Decide what to do when the limit belongs to one merchant and the URL is shared. Not urgent: the breaker already limits the number of requests ([decisions](decisions.md)).
+
 ## 14. The webhook queue lock and a hot receiver
 
 The global advisory lock was kept for an atomic check of the per-URL limit and for the consistency of the queue. Its cost was measured in an isolated environment with one and two replicas, but the pure lock wait was not separated out. [Results](webhook-lock-profile-results.md). For a repeated check use this profile: accumulate at least 100,000 `pending` deliveries for a hot merchant with a busy URL while feeding an even flow to ordinary merchants. Keep the commands, the code version, the load profile and the resources of the environment; collect a comparable baseline series for the profile without a hot merchant.
