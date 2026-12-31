@@ -4,7 +4,7 @@
 
 Проверка платежа после авторизации в банке: пропустить или отклонить. Payments.Api вызывает его на синхронном пути платежа, поэтому главное здесь — бюджет задержки и поведение при сбоях. Отказ антифрода отменяет авторизацию в банке — это сага этапа 4.
 
-Python 3.12, FastAPI + uvicorn, Pydantic, `redis.asyncio`; тесты — pytest, линтер — ruff, зависимости — uv.
+Python 3.15, FastAPI + uvicorn, Pydantic, `redis.asyncio`; тесты — pytest, линтер — ruff, зависимости — uv.
 
 ## API
 
@@ -66,11 +66,13 @@ Python 3.12, FastAPI + uvicorn, Pydantic, `redis.asyncio`; тесты — pytest
 
 ## Запуск
 
-Один раз — uv (он же поставит Python 3.12):
+Один раз — uv (он же поставит Python 3.15):
 
 ```powershell
 winget install --id=astral-sh.uv -e
 ```
+
+На Windows для первого запуска `uv sync` может понадобиться Visual Studio Build Tools с компонентами C++. Для Python 3.15 uv собирает Lupa из исходников, если нет готового пакета. Lupa нужна только тестам.
 
 Redis поднимается вместе с Kafka: `docker compose up -d` в корне репозитория.
 

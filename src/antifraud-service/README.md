@@ -4,7 +4,7 @@
 
 After the bank authorizes a payment, Payments.Api calls this service for a decision: `allow` or `deny`. The call is on the synchronous payment path, so what matters most here is the latency budget and the behavior under failures. A denial cancels the authorization at the bank: this is the stage 4 saga.
 
-Python 3.12, FastAPI + uvicorn, Pydantic, `redis.asyncio`; tests with pytest, linting with ruff, dependencies with uv.
+Python 3.15, FastAPI + uvicorn, Pydantic, `redis.asyncio`; tests with pytest, linting with ruff, dependencies with uv.
 
 ## API
 
@@ -66,11 +66,13 @@ On Windows a Redis timeout of 20 ms gives false 503s even without load: `asyncio
 
 ## Running
 
-Once, install uv (it will also install Python 3.12):
+Once, install uv (it will also install Python 3.15):
 
 ```powershell
 winget install --id=astral-sh.uv -e
 ```
+
+On Windows, the first `uv sync` may require Visual Studio Build Tools with the C++ workload. For Python 3.15, uv builds Lupa from source when no wheel is available. Only the tests use Lupa.
 
 Redis comes up together with Kafka: `docker compose up -d` in the repository root.
 

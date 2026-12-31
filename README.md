@@ -57,7 +57,7 @@ The headline result on a laptop (i5-8250U, 24 GB): payment intake sustains 2000 
 
 ## Quick start
 
-You need Docker Desktop, the .NET 10 SDK, Go 1.25 for the webhook service (Go 1.24 is enough for the bank emulator), Python 3.12 with [uv](https://docs.astral.sh/uv/), and PostgreSQL on port 5433. The services take the Postgres password from `pgpass.conf`; step 2 in [docs/running.md](docs/running.md#running-the-platform-locally-windows-powershell) shows how to create it. Start the containers before each session (`docker compose up -d` does nothing if they are already running). Create the databases once. Run each application in its own PowerShell window.
+You need Docker Desktop, the .NET 10 SDK, Go 1.25 for the webhook service (Go 1.24 is enough for the bank emulator), Python 3.15 with [uv](https://docs.astral.sh/uv/), and PostgreSQL on port 5433. The services take the Postgres password from `pgpass.conf`; step 2 in [docs/running.md](docs/running.md#running-the-platform-locally-windows-powershell) shows how to create it. Start the containers before each session (`docker compose up -d` does nothing if they are already running). Create the databases once. Run each application in its own PowerShell window.
 
 ```powershell
 docker compose up -d                                    # Kafka, Redis, MongoDB, telemetry dashboard
