@@ -42,7 +42,7 @@ updates:
   # The frontend: package.json and package-lock.json.
   - package-ecosystem: npm
     directory: /frontend
-    # CI runs on Node 24: the types must not run ahead of it.
+    # The major version of Node changes by hand, everywhere at once: engines, these types and the image in Dockerfile.
     ignore:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
@@ -95,6 +95,10 @@ updates:
       - /src/webhook-service/cmd/webhook-sink
       - /frontend
       - /deploy/k8s
+    # Only the frontend builds on Node, and its major version is set in engines of package.json.
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
     schedule:
       interval: weekly
     cooldown:

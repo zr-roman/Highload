@@ -1,8 +1,9 @@
 # The build context is the repository root so CI, the local release script and Docker use the same image definition.
+# The same major version of Node as in engines of package.json: npm ci stops on another one (.npmrc).
 FROM node:26-alpine AS build
 WORKDIR /app
 
-COPY frontend/package.json frontend/package-lock.json ./
+COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
 RUN npm ci
 
 COPY frontend/ ./
