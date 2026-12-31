@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# sh does not run a script with CRLF, and Git for Windows may check files out with it
+.githooks/* text eol=lf

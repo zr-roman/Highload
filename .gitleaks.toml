@@ -1,0 +1,19 @@
+# Gitleaks: the search for secrets in git (docs/security.md, "Secrets in git"). The hook .githooks/pre-commit and the
+# workflow .github/workflows/secrets.yml both read this file. The rules are the default ones; below are only the known
+# false positives, each as narrow as possible: a real secret in the same file is still found.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Values encrypted by kubeseal: only the controller in the cluster can decrypt them"
+# Both must match: a plain value in a *-sealed.yaml, or an encrypted-looking one elsewhere, is still reported.
+condition = "AND"
+regexTarget = "line"
+paths = ['''-sealed\.yaml$''']
+regexes = ['''^\s*[\w.-]+:\s+Ag[A-Za-z0-9+/]{300,}={0,2}\s*$''']
+
+[[allowlists]]
+description = "The test secret of the webhook signature's golden vector, never used anywhere"
+condition = "AND"
+paths = ['''^src/webhook-service/testdata/signature-golden\.json$''']
+regexes = ['''^whsec_dGVzdC1zZWNyZXQtZG8tbm90LXVzZS1pbi1wcm9k$''']

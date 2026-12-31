@@ -39,6 +39,30 @@ updates:
       python:
         patterns: ["*"]
 
+  # The frontend (package-lock.json) and its lint tools, which have a package.json of their own without a lock file.
+  - package-ecosystem: npm
+    directories:
+      - /frontend
+      - /frontend/tools/lint
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        patterns: ["*"]
+
+  # The webhook service: go.mod and go.sum. The bank emulator uses only the standard library, nothing to update there.
+  - package-ecosystem: gomod
+    directory: /src/webhook-service
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      go:
+        patterns: ["*"]
+
   # Base images of the Dockerfiles (sdk, aspnet, golang, python, distroless) and the images of the manifests
   # (Redis, Kafka, the Collector, the dashboard). The base image is where most of the vulnerabilities Trivy finds come
   # from. The services' own images (payments-api:dev and so on) are not in any registry under those names:
@@ -47,8 +71,11 @@ updates:
     directories:
       - /src/Payments.Api
       - /src/Ledger.Service
+      - /src/History.Service
       - /src/bank-emulator
       - /src/antifraud-service
+      - /src/webhook-service
+      - /src/webhook-service/cmd/webhook-sink
       - /frontend
       - /deploy/k8s
     schedule:

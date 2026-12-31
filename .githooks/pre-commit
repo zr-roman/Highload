@@ -1,0 +1,15 @@
+#!/bin/sh
+# Looks for secrets in what is about to be committed. The repository is public: once pushed, a secret has leaked, and
+# the same check in CI (.github/workflows/secrets.yml) can only report it. Git does not run hooks of a repository by
+# itself; turn them on once per clone: git config core.hooksPath .githooks
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+    echo "pre-commit: gitleaks is not installed, the commit is stopped: winget install Gitleaks.Gitleaks" >&2
+    exit 1
+fi
+
+# --redact: the secret itself is not printed to the terminal.
+if ! gitleaks git --pre-commit --staged --redact --no-banner --verbose; then
+    echo "pre-commit: the check for secrets did not pass. A false positive goes to .gitleaks.toml." >&2
+    exit 1
+fi
