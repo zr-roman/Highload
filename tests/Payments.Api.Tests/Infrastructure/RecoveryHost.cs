@@ -86,6 +86,10 @@ public sealed class RecoveryHost : IAsyncDisposable
     public MetricCollector<double> OldestInProgress { get; }
     public long LastSuccessfulPass => services.GetRequiredService<PaymentsMetrics>().Recovery.LastSuccess.Value;
 
+    internal BackgroundMetricsProbe ObserveBackgroundMetrics() => new(services.GetRequiredService<IMeterFactory>());
+
+    internal Task StopAsync() => recovery.StopAsync(CancellationToken.None);
+
     /// <summary>
     /// Finished "payment recovery" spans, one per non-empty pass of any queue. The span ends after the whole pass,
     /// so once it is here, the pass's database writes, metrics and logs are done too.

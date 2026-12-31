@@ -31,6 +31,7 @@ public sealed class OutboxRelayLeadershipTests(PostgresFixture db) : IAsyncLifet
         var producer = DispatchProxy.Create<IProducer<string, string>, RecordingProducer>();
         var published = ((RecordingProducer)(object)producer).Keys;
         var logs = services.GetFakeLogCollector();
+        using var metrics = new BackgroundMetricsProbe(services.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>());
         using var relay = new OutboxRelay(dataSource, producer, Options.Create(new OutboxOptions()),
             services.GetRequiredService<PaymentsMetrics>(),
             services.GetRequiredService<Microsoft.Extensions.Logging.ILogger<OutboxRelay>>());
@@ -41,24 +42,32 @@ public sealed class OutboxRelayLeadershipTests(PostgresFixture db) : IAsyncLifet
             // The first batch may fail on the check of the topics, which the fake has no broker for: the relay tries again.
             await AddMessageAsync("before");
             await Eventually.WaitUntilAsync(() => published.Contains("before"));
+            await Eventually.WaitUntilAsync(() => metrics.Read("outbox") is (1, 0, > 0));
+            var before = metrics.Read("outbox").LastSuccess;
 
             await using (await RivalLeader.OustAsync(db, AdvisoryLockKeys.OutboxRelay, Ct))
             {
                 await Eventually.WaitUntilAsync(() => logs.GetSnapshot().Any(r =>
                     r.Message.StartsWith("Outbox Relay lost its leadership", StringComparison.Ordinal)));
                 await AddMessageAsync("meanwhile");
+                await Eventually.WaitUntilAsync(() => metrics.Read("outbox") == (0, 1L, 0L));
 
                 // Longer than the longest pause of an idle relay, 1 s.
                 await Task.Delay(TimeSpan.FromSeconds(1.5), Ct);
                 Assert.DoesNotContain("meanwhile", published);
+                Assert.Equal((0, 1L, 0L), metrics.Read("outbox"));
+                Assert.Equal((0, 0L, 0L), metrics.Read("recovery"));
             }
 
             await Eventually.WaitUntilAsync(() => published.Contains("meanwhile"), TimeSpan.FromSeconds(20));
+            await Eventually.WaitUntilAsync(() => metrics.Read("outbox") is (1, 1, var last) && last > before);
         }
         finally
         {
             await relay.StopAsync(CancellationToken.None);
         }
+        Assert.Equal((0, 1L, 0L), metrics.Read("outbox"));
+        Assert.Equal((0, 0L, 0L), metrics.Read("recovery"));
     }
 
     private async Task AddMessageAsync(string key)

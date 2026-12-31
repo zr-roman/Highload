@@ -69,12 +69,19 @@ public sealed class LostLeadershipTests(PostgresFixture db) : IAsyncLifetime
         var owed = await OwedVoidAsync();
         bank.AnswerVoid(owed, VoidOutcome.Unknown);
         await using var host = await RecoveryHost.StartAsync(db, bank, time, cancellationToken: Ct);
+        using var metrics = host.ObserveBackgroundMetrics();
         await Eventually.WaitUntilAsync(() => OldestVoidOwed(host) > 0);
+        await Eventually.WaitUntilAsync(() => metrics.Read("recovery") is (1, 0, > 0));
+        var before = metrics.Read("recovery").LastSuccess;
 
         await using (await RivalLeader.OustAsync(db, AdvisoryLockKeys.PaymentRecovery, Ct))
         {
             // The new leader reports the payment: a value left behind here would keep growing after it is finished.
             await Eventually.WaitUntilAsync(() => OldestVoidOwed(host) == 0);
+            await Eventually.WaitUntilAsync(() => metrics.Read("recovery") == (0, 1L, 0L));
+            time.Advance(RecoveryHost.Interval);
+            Assert.Equal((0, 1L, 0L), metrics.Read("recovery"));
+            Assert.Equal((0, 0L, 0L), metrics.Read("outbox"));
         }
 
         bank.AnswerVoid(owed, VoidOutcome.Voided);
@@ -84,6 +91,11 @@ public sealed class LostLeadershipTests(PostgresFixture db) : IAsyncLifetime
             time.Advance(RecoveryHost.Interval);
             return await db.CountPendingAsync(Ct) == 0;
         }, TakeOver);
+        await Eventually.WaitUntilAsync(() => metrics.Read("recovery") is (1, 1, var last) && last > before);
+
+        await host.StopAsync();
+        Assert.Equal((0, 1L, 0L), metrics.Read("recovery"));
+        Assert.Equal((0, 0L, 0L), metrics.Read("outbox"));
     }
 
     [Fact]
