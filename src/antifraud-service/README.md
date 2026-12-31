@@ -20,13 +20,13 @@ Python 3.12, FastAPI + uvicorn, Pydantic, `redis.asyncio`; tests with pytest, li
 
 `decision` is `allow` or `deny`; `score` is the risk from 0 to 1; `reasons` are the codes of the rules that fired; `modelVersion` says which rules or model made the decision. The amount is in kopecks, and `createdAt` must have an offset.
 
-A large merchant, one that has its own rate limit quota in Payments.Api, comes with its class and quota:
+A large merchant, one that has its own rate limit quota in Payments.Api, comes with its class and quota, the rate and the burst:
 
 ```json
-{"paymentId": "...", "merchantId": 1, "amount": 150000, "currency": "RUB", "createdAt": "2026-10-28T12:00:00Z", "merchantClass": "large", "quotaPerSecond": 1000}
+{"paymentId": "...", "merchantId": 1, "amount": 150000, "currency": "RUB", "createdAt": "2026-10-28T12:00:00Z", "merchantClass": "large", "quotaPerSecond": 1000, "quotaBurst": 2000}
 ```
 
-`merchantClass` is `standard` (default) or `large`; `quotaPerSecond` is required for `large` and forbidden for `standard`. Quotas are stored only in Payments.Api and are not duplicated here.
+`merchantClass` is `standard` (default) or `large`; `quotaPerSecond` is required for `large` and forbidden for `standard`. `quotaBurst` is forbidden for `standard` too, but optional for `large`: a Payments.Api from before this field does not send it during a rollout. Quotas are stored only in Payments.Api and are not duplicated here.
 
 The check is idempotent by `paymentId`: the decision is stored in Redis, and a repeated request gets it as is, even if the rules would now answer differently. So Payments.Api can safely retry a request after a timeout. This holds while Redis keeps the decision: after a data loss or the TTL the rules run again and may answer differently. Payments.Api does not rely on it for a denial: it writes the denial to its own database before the void.
 
@@ -42,7 +42,7 @@ Errors have the body `{"error": "..."}`, like those of the bank emulator:
 
 At most N payments of one merchant per window, otherwise `deny` with the reason `velocity`.
 
-- **The limit.** An ordinary merchant gets `ANTIFRAUD_VELOCITY_LIMIT` per `ANTIFRAUD_VELOCITY_WINDOW_SECONDS`. A large one gets quota × window length: the rule does not cut a rate that the Payments.Api limiter lets through. A zero limit denies every payment of ordinary merchants, which is how canceling an authorization is tested. Large merchants are not affected: their limit is calculated from the quota.
+- **The limit.** An ordinary merchant gets `ANTIFRAUD_VELOCITY_LIMIT` per `ANTIFRAUD_VELOCITY_WINDOW_SECONDS`. A large one gets floor(quota × window length) + burst: that is how much the token bucket of Payments.Api lets through in one window if it starts full. With 1000 per second, a burst of 2000 and a window of 60 s it is 62,000. Without `quotaBurst` in the request it is quota × window length. The bound is not exact ([limitations](../../docs/limitations.md)). A zero limit denies every payment of ordinary merchants, which is how canceling an authorization is tested. Large merchants are not affected: their limit is calculated from the quota.
 - **The window** is fixed and based on the payment's `createdAt`, not on the time of the check. Payments that waited for a repeated check while the antifraud service was down are counted in their own windows and do not pile up in the current one. This works while the window's counter is alive: with the defaults, for any payment younger than 59 minutes (the counter's lifetime minus one window). An older payment may find no counter, and then the merchant gets up to one more limit for that window ([limitations](../../docs/limitations.md)). At the boundary of two windows up to two limits can pass, which is acceptable for a first rule.
 - **One payment is one increment of the counter.** In one step a Lua script marks the payment with its number in the window and increments the counter. A duplicate that did not find a stored decision gets the same number and adds nothing. So the decision on a payment does not depend on how many times it was checked.
 - **Keys:** `af:velocity:{merchantId}:{window number}` is the counter and `af:counted:{paymentId}` is the mark; both live for `ANTIFRAUD_VELOCITY_TTL_SECONDS`. The mark must not expire before the counter, otherwise a repeated check would count the payment twice. The decision is `af:decision:{paymentId}` and lives for `ANTIFRAUD_DECISION_TTL_SECONDS`.
