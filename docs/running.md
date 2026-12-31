@@ -4,7 +4,7 @@
 
 The full local startup procedure. The short version is in the [README](../README.md#quick-start).
 
-You need Docker Desktop, the .NET 10 SDK, Go 1.25 for the webhook service (Go 1.24 is enough for the bank emulator), Python 3.15 with [uv](https://docs.astral.sh/uv/), and PostgreSQL on port 5433. For load runs you need k6: `winget install k6 --source winget`.
+You need Docker Desktop, the .NET 10 SDK, Go 1.26 for the webhook service (Go 1.24 is enough for the bank emulator), Python 3.15 with [uv](https://docs.astral.sh/uv/), and PostgreSQL on port 5433. For load runs you need k6: `winget install k6 --source winget`.
 
 1. **Kafka, Redis, MongoDB and the dashboard:**
    ```powershell
