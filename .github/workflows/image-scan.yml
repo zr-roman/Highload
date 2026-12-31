@@ -11,10 +11,6 @@ on:
 permissions:
   contents: read # the images are public: no login to ghcr.io is needed
 
-env:
-  # The version of backend-ci.yml and frontend-ci.yml, for the same reasons: change all three together.
-  TRIVY_VERSION: "0.76.2"
-
 jobs:
   scan:
     name: Trivy
@@ -25,6 +21,9 @@ jobs:
         with:
           ref: main # also when started by hand from another branch
           persist-credentials: false
+      # The only place with the version and the digest of Trivy.
+      - name: Read the Trivy image
+        run: awk '/^FROM /{print "TRIVY_IMAGE=" $2; found=1} END{exit !found}' .github/trivy/Dockerfile >> "$GITHUB_ENV"
       # The threshold of the release: HIGH and CRITICAL with a fix are shown, only CRITICAL fails the run. Every image is
       # checked before that, not only up to the first bad one. Exit code 10 tells a vulnerability from an error of Trivy
       # itself (1): an image that could not be checked fails the run too.
@@ -33,7 +32,7 @@ jobs:
           images=$(yq '.images[] | .newName + ":" + .newTag' deploy/k8s/kustomization.yaml)
           test -n "$images"  # nothing found: the file has changed its form
           trivy() {
-            docker run --rm -v trivy-cache:/root/.cache/trivy "aquasec/trivy:${TRIVY_VERSION}" image --ignore-unfixed "$@"
+            docker run --rm -v trivy-cache:/root/.cache/trivy "$TRIVY_IMAGE" image --ignore-unfixed "$@"
           }
           failed=0
           printf '| Image | Critical with a fix |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"

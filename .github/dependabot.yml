@@ -95,6 +95,8 @@ updates:
       - /src/webhook-service/cmd/webhook-sink
       - /frontend
       - /deploy/k8s
+      # The version of Trivy for the workflows.
+      - /.github/trivy
     # Only the frontend builds on Node, and its major version is set in engines of package.json.
     ignore:
       - dependency-name: node

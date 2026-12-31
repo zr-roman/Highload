@@ -10,10 +10,11 @@ COPY frontend/ ./
 RUN npm run build
 
 # Official unprivileged NGINX image: listens on 8080 and runs without root.
-FROM nginx/nginx-unprivileged:1.31.10-alpine3.24
+FROM nginx/nginx-unprivileged:1.31.10-alpine3.24 AS runtime
 COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist/ /usr/share/nginx/html/
-# Pull security fixes published after the pinned base-image tag was built.
+# Pull security fixes published after the pinned base-image tag was built. Frontend CI never takes this stage from the
+# cache (no-cache-filters: runtime): with an unchanged UI the step would be reused, without the fixes released since.
 USER root
 RUN apk upgrade --no-cache && nginx -t
 USER 101
