@@ -8,7 +8,7 @@ namespace Matrix;
 /// The antifraud service of --antifraud: its image from src/antifraud-service/Dockerfile, a container on the network of
 /// docker compose next to its Redis, published on 127.0.0.1:5400 for Payments.Api, which runs on the host. A Linux
 /// container and not uvicorn on Windows: there the clock coarsens the timeout of Redis, and several processes start
-/// unreliably (docs/load-testing.md, «Этап 4: антифрод, первый замер»).
+/// unreliably (docs/load-testing.md, "Stage 4: antifraud, first measurement").
 /// </summary>
 public sealed partial class AntifraudContainer(string repository, string reports, int workers, int velocityLimit, bool grpcTrace) : IDisposable
 {
@@ -112,7 +112,7 @@ public sealed partial class AntifraudContainer(string repository, string reports
 
     /// <summary>
     /// Every repeat starts with no keys of the antifraud: the decisions of the repeats before would otherwise pile up
-    /// in Redis, about 650 bytes a check, a gigabyte over a matrix (docs/load-testing.md, «Этап 4: антифрод, первый замер»).
+    /// in Redis, about 650 bytes a check, a gigabyte over a matrix (docs/load-testing.md, "Stage 4: antifraud, first measurement").
     /// </summary>
     public static async Task FlushAsync()
     {

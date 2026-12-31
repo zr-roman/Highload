@@ -5,8 +5,8 @@ using Npgsql;
 namespace Matrix;
 
 /// <summary>
-/// The table payments for the measurements of the search for stale payments (docs/load-testing.md, «Индекс для
-/// поиска зависших»): --prefill fills it with captured payments, as on a stand that has worked for days, and
+/// The table payments for the measurements of the search for stale payments (docs/load-testing.md, "Index for
+/// finding stuck payments"): --prefill fills it with captured payments, as on a stand that has worked for days, and
 /// --stale-index puts the partial index of the first measurement there or takes it away. After each repeat it tells
 /// what the search of PaymentRecovery cost and how many status changes stayed HOT updates.
 /// </summary>

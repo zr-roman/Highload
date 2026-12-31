@@ -43,7 +43,7 @@ spec:
         # Since 13.6 the dashboard keeps its telemetry in SQLite, not in memory. Run standalone, it is in persistence
         # mode None: a temporary database in the temp directory, here, deleted when the dashboard stops. 64Mi, enough
         # for the runtime's own files, had the pod evicted every few hours, and the telemetry went with it
-        # (docs/observability.md, «Чему научил мониторинг»). Measured on 22.11.2026: idle, the database grew about
+        # (docs/observability.md, "What the monitoring taught us"). Measured on 22.11.2026: idle, the database grew about
         # 3 MB an hour (44 416 to 45 984 KB in 30 minutes); under load, about 1.8 KB a payment (SagaDrill, 16 500
         # payments in 330 s, +30 MB). What bounds it are the limits of the telemetry (env below); 1Gi is the margin
         # over them.

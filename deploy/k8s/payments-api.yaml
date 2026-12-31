@@ -84,9 +84,9 @@ spec:
             # Timeout and Command Timeout: client-side limits of Npgsql, in seconds. When the primary's node dies, its
             # packets are dropped, not refused: without them a query on an open connection waits 30 s (the default
             # Command Timeout), and opening one waits 15 s; statement_timeout cannot help, the server is gone. With them
-            # a request fails within seconds and frees its connection (docs/postgres-failover.md, «Опыт 3»).
+            # a request fails within seconds and frees its connection (docs/postgres-failover.md, "Experiment 3").
             # Straight to the primary, not through PgBouncer: through it a switchover failed more payments, not fewer
-            # (docs/postgres-failover.md, «PgBouncer: опыт»).
+            # (docs/postgres-failover.md, "PgBouncer: an experiment").
             - name: ConnectionStrings__Payments
               value: Host=pg-rw;Port=5432;Database=payments;Username=app;Password=$(PG_PASSWORD);Maximum Pool Size=16;Minimum Pool Size=16;Timeout=3;Command Timeout=5;Options=-c idle_in_transaction_session_timeout=15s -c statement_timeout=5s
             - name: ConnectionStrings__Kafka
@@ -153,7 +153,7 @@ spec:
           # readiness: the process answers, as liveness; no check of Postgres. A shared dependency in readiness takes every
           # replica out at once: when the node of the primary died, the healthy replicas left the balancer within seconds,
           # while the replica on the dead node still counted as ready until the node was NotReady, and Traefik sent it
-          # everything (docs/postgres-failover.md, «Опыт 3»). Without Postgres a request fails with 500 within the
+          # everything (docs/postgres-failover.md, "Experiment 3"). Without Postgres a request fails with 500 within the
           # connection timeout (Timeout=3), and the replica takes requests again the moment pg-rw has a new primary.
           # Postgres is checked at start: the service does not listen on HTTP until its schema is applied (Program.cs).
           # /health/ready stays for the load matrix (load/Matrix/Stand.cs).

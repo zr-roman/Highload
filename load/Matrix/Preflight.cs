@@ -117,7 +117,7 @@ public static class Preflight
 
     /// <summary>
     /// In efficiency mode Windows runs Docker's relay of the Kafka port at Idle priority, and under load the relay nearly stops
-    /// (docs/load-testing.md, "Асинхронная часть"); docs/running.md, step 8, checks it by hand. Returns what the report shows:
+    /// (docs/load-testing.md, "The asynchronous part"); docs/running.md, step 8, checks it by hand. Returns what the report shows:
     /// the processes that listen on the port, with their priorities. Null: nothing was checked.
     /// </summary>
     private static async Task<string?> CheckDockerPriorityAsync(int kafkaPort)

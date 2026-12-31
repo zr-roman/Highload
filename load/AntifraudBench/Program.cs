@@ -3,7 +3,7 @@ using AntifraudBench;
 
 // The antifraud service under load, in one command. The service, Redis and k6 all run in Linux containers on the
 // network of docker compose, as the service runs in the cluster: no Windows clock, no port forwarding of Docker Desktop
-// between them (docs/load-testing.md, «Этап 4: антифрод, первый замер»). For every number of uvicorn processes the bench
+// between them (docs/load-testing.md, "Stage 4: antifraud, first measurement"). For every number of uvicorn processes the bench
 // starts a container, checks that all its processes are alive, warms it up and runs every rate, each repeat on an empty
 // Redis, sampling the processor of every container. The result: load/reports/antifraud-bench-<time>/table.md.
 // From the repository root, with Docker Desktop running:

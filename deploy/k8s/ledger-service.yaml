@@ -71,7 +71,7 @@ spec:
             # Timeout and Command Timeout: client-side limits of Npgsql, in seconds. When the primary's node dies, its
             # packets are dropped, not refused: without them a query on an open connection waits 30 s (the default
             # Command Timeout), and opening one waits 15 s; statement_timeout cannot help, the server is gone. With them
-            # a request fails within seconds and frees its connection (docs/postgres-failover.md, «Опыт 3»).
+            # a request fails within seconds and frees its connection (docs/postgres-failover.md, "Experiment 3").
             # Up to 16 connections: a writer for each of the 8 partitions, when the other replica is gone, and as many
             # for the requests and the health check (src/Ledger.Service/appsettings.json).
             - name: ConnectionStrings__Ledger

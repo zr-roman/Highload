@@ -161,7 +161,7 @@ public sealed record K6Result(
             Overloaded: (long)Get("refusals{reason:overloaded}", "count"),
             RedisTimeouts: (long)Get("refusals{reason:redis}", "count"),
             // Checks that got allow or deny: what the service is for. Over its capacity it can answer many requests
-            // and decide few (docs/load-testing.md, «Обвал за пределом мощности»).
+            // and decide few (docs/load-testing.md, "Collapse beyond capacity").
             DecisionsPerSecond: Get("decisions", "rate"),
             Denied: (long)Get("decisions{decision:deny}", "count"),
             Dropped: (long)Get("dropped_iterations", "count"),
