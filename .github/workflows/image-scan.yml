@@ -4,6 +4,19 @@
 name: Released images
 
 on:
+  pull_request:
+    paths:
+      - ".github/scripts/image_scan.py"
+      - ".github/scripts/test_image_scan.py"
+      - ".github/workflows/image-scan.yml"
+      - "ci/trivy/Dockerfile"
+  push:
+    branches: [main]
+    paths:
+      - ".github/scripts/image_scan.py"
+      - ".github/scripts/test_image_scan.py"
+      - ".github/workflows/image-scan.yml"
+      - "ci/trivy/Dockerfile"
   schedule:
     - cron: "17 6 * * 1" # Monday, 06:17 UTC: not on the hour, when GitHub delays scheduled runs the most
   workflow_dispatch:
@@ -12,20 +25,37 @@ permissions:
   contents: read # the images are public: no login to ghcr.io is needed
 
 jobs:
+  test:
+    name: Test the scan policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        id: checkout
+        with:
+          # Test the event commit on PRs and pushes. Manual scans always use main.
+          ref: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'main' || github.sha }}
+          persist-credentials: false
+      - name: Run scan policy tests
+        working-directory: .github/scripts
+        run: python3 -m unittest -v test_image_scan
+
   scan:
     name: Trivy
+    needs: test
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main # also when started by hand from another branch
+          ref: ${{ needs.test.outputs.commit }} # Keep the tested revision even if main advances.
           persist-credentials: false
       # The only place with the version and the digest of Trivy.
       - name: Read the Trivy image
         run: awk '/^FROM /{print "TRIVY_IMAGE=" $2; found=1} END{exit !found}' ci/trivy/Dockerfile >> "$GITHUB_ENV"
-      - name: Test the scan policy
-        run: python3 -m unittest discover -s .github/scripts -p 'test_image_scan.py'
       - name: Scan the images of main
         run: |
           images=$(yq '.images[] | .newName + ":" + .newTag' deploy/k8s/kustomization.yaml)
